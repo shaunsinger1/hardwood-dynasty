@@ -417,37 +417,20 @@ export function generatePersonality(playerLike, { deterministic = false } = {}) 
   };
 }
 
-// Generate initial revealed traits (mostly hidden! 0 for prospects, 0-1 for youth, 1-2 extreme public traits for established vets)
+// All 15 traits are visible immediately (fog-of-war disabled for now)
 export function generateInitialRevealedTraits(player, seasonYear = 2026) {
-  const traits = player.personality || {};
   const revealed = {};
-  if (!player.teamId && (player.scoutLevel || 1) < 4) return revealed; // un-scouted prospects start completely hidden
-
-  const age = player.age ?? 24;
-  const ovr = player.ovr ?? 74;
-  // Rank traits by extremity (distance from 55) so only unmistakable public reputation traits start known
-  const ranked = ALL_TRAIT_KEYS
-    .map(k => ({ k, val: traits[k] ?? 55, ext: Math.abs((traits[k] ?? 55) - 55) }))
-    .sort((a, b) => b.ext - a.ext);
-
-  let maxReveal = 0;
-  if (age >= 28 && ovr >= 82) maxReveal = 2;
-  else if (age >= 25 || ovr >= 86) maxReveal = 1;
-  else if (age >= 22 && ranked[0]?.ext >= 36) maxReveal = 1;
-
-  for (let i = 0; i < Math.min(maxReveal, ranked.length); i++) {
-    if (ranked[i].ext >= 28) {
-      revealed[ranked[i].k] = {
-        day: 0,
-        season: seasonYear,
-        source: 'League Reputation',
-      };
-    }
+  for (const k of ALL_TRAIT_KEYS) {
+    revealed[k] = {
+      day: 0,
+      season: seasonYear,
+      source: 'Scouting Profile',
+    };
   }
   return revealed;
 }
 
-// Safe backfill for existing saves loaded without personality traits
+// Safe backfill for existing saves loaded without personality traits (ensures all 15 traits exist & are visible)
 export function ensurePlayerPersonality(player, seasonYear = 2026) {
   if (!player) return null;
   if (!player.personality || typeof player.personality.workEthic !== 'number') {
@@ -463,6 +446,12 @@ export function ensurePlayerPersonality(player, seasonYear = 2026) {
   }
   if (!player.revealedTraits || typeof player.revealedTraits !== 'object') {
     player.revealedTraits = generateInitialRevealedTraits(player, seasonYear);
+  } else {
+    for (const k of ALL_TRAIT_KEYS) {
+      if (!player.revealedTraits[k]) {
+        player.revealedTraits[k] = { day: 0, season: seasonYear, source: 'Scouting Profile' };
+      }
+    }
   }
   if (!Array.isArray(player.personalityEvents)) {
     player.personalityEvents = [];
@@ -477,11 +466,7 @@ export function ensureLeaguePersonalities(league) {
     ensurePlayerPersonality(p, yr);
   }
   for (const p of league.draftClass || []) {
-    if (!p.personality) {
-      p.personality = generatePersonality(p, { deterministic: true });
-      p.revealedTraits = {};
-      p.personalityEvents = [];
-    }
+    ensurePlayerPersonality(p, yr);
   }
   for (const t of league.teams || []) {
     if (typeof t.schemeFamiliarity !== 'number') t.schemeFamiliarity = 68;
@@ -723,21 +708,18 @@ export function getPlayerGameModifiers(player, team, teamCulture) {
   };
 }
 
-// Reveal a hidden trait on a player and record the character event on player + league wire
+// Record a character/personality event on a player + league wire
 export function revealPlayerTrait(league, player, traitKey, { title, text, impact = 'info', forceNews = false } = {}) {
   if (!player || !PERSONALITY_TRAITS[traitKey]) return false;
   ensurePlayerPersonality(player, league?.seasonYear || 2026);
-  const wasHidden = !player.revealedTraits[traitKey];
   const day = league?.currentDay || 1;
   const season = league?.seasonYear || 2026;
 
-  if (wasHidden) {
-    player.revealedTraits[traitKey] = {
-      day,
-      season,
-      source: title || 'Locker-Room Event',
-    };
-  }
+  player.revealedTraits[traitKey] = {
+    day,
+    season,
+    source: title || 'Locker-Room Event',
+  };
 
   const evt = {
     id: `pe_${day}_${traitKey}_${Math.random().toString(36).slice(2, 6)}`,
@@ -746,7 +728,7 @@ export function revealPlayerTrait(league, player, traitKey, { title, text, impac
     traitKey,
     traitLabel: PERSONALITY_TRAITS[traitKey].label,
     traitVal: player.personality[traitKey],
-    newlyRevealed: wasHidden,
+    newlyRevealed: false,
     title: title || PERSONALITY_TRAITS[traitKey].label,
     text,
     impact, // 'positive' | 'negative' | 'info'
@@ -758,7 +740,7 @@ export function revealPlayerTrait(league, player, traitKey, { title, text, impac
   if (league) {
     const userIds = Array.isArray(league.userTeamIds) && league.userTeamIds.length ? league.userTeamIds : [league.userTeamId];
     const isUserTeam = userIds.includes(player.teamId);
-    if (isUserTeam || forceNews || (wasHidden && player.ovr >= 85)) {
+    if (isUserTeam || forceNews || player.ovr >= 85) {
       league.news = league.news || [];
       league.news.unshift({
         id: `nw_p_${day}_${Math.random().toString(36).slice(2, 7)}`,
@@ -767,15 +749,15 @@ export function revealPlayerTrait(league, player, traitKey, { title, text, impac
         playerId: player.id,
         teamId: player.teamId,
         traitKey,
-        text: `${player.name} (${player.teamId || 'FA'}): ${text}${wasHidden ? ` [${PERSONALITY_TRAITS[traitKey].label} revealed: ${player.personality[traitKey]}]` : ''}`,
+        text: `${player.name} (${player.teamId || 'FA'}): ${text} [${PERSONALITY_TRAITS[traitKey].label}: ${player.personality[traitKey]}]`,
       });
       if (league.news.length > 55) league.news.pop();
     }
   }
-  return wasHidden;
+  return true;
 }
 
-// Evaluate contextual personality events after games / daily ticks — reveals hidden traits organically!
+// Evaluate contextual personality events after games / daily ticks
 export function runDailyPersonalityPulse(league, day) {
   if (!league || league.phase !== 'regular') return [];
   ensureLeaguePersonalities(league);
@@ -815,7 +797,7 @@ export function runDailyPersonalityPulse(league, day) {
     }
   }
 
-  // Trigger 1-2 rich discovery events every 2-3 days (heavily biased toward user's controlled teams so the user learns their roster!)
+  // Trigger contextual personality & locker-room events every few days
   const candidateTeams = [
     ...league.teams.filter(t => userIds.includes(t.id)),
     ...league.teams.filter(t => !userIds.includes(t.id) && Math.random() < 0.08),
@@ -823,26 +805,16 @@ export function runDailyPersonalityPulse(league, day) {
 
   for (const team of candidateTeams) {
     const isUser = userIds.includes(team.id);
-    // ~24% chance per day on user team (roughly 1 discovery event every 4 days -> ~35-45 events per season!)
-    if (Math.random() > (isUser ? 0.24 : 0.14)) continue;
+    if (Math.random() > (isUser ? 0.22 : 0.12)) continue;
 
     const roster = teamRosterMap.get(team.id) || [];
     if (!roster.length) continue;
 
-    // Prefer players with unrevealed traits who actually get minutes
-    const pool = roster
-      .filter(p => (p.rotation?.targetMin ?? 0) >= 8 || p.ovr >= 73)
-      .sort((a, b) => {
-        const hidA = ALL_TRAIT_KEYS.length - Object.keys(a.revealedTraits || {}).length;
-        const hidB = ALL_TRAIT_KEYS.length - Object.keys(b.revealedTraits || {}).length;
-        return (hidB + Math.random() * 4) - (hidA + Math.random() * 4);
-      });
-    const p = pool[0];
+    const pool = roster.filter(p => (p.rotation?.targetMin ?? 0) >= 8 || p.ovr >= 73);
+    const p = pool.length ? pool[Math.floor(Math.random() * pool.length)] : roster[0];
     if (!p) continue;
 
     const tr = p.personality;
-    const unrevealed = ALL_TRAIT_KEYS.filter(k => !p.revealedTraits?.[k]);
-    if (!unrevealed.length && Math.random() < 0.7) continue;
 
     const gp = (team.record?.wins || 0) + (team.record?.losses || 0);
     const winPct = gp > 0 ? team.record.wins / gp : 0.5;

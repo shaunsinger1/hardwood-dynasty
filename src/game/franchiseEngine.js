@@ -1270,7 +1270,7 @@ export function extendPlayerContract(league, playerId, salary, years) {
   const moneyPrem = (tr.moneyMotivation - 58) * 0.0035;
   const threshold = clamp(0.90 + loyaltyDisc + moneyPrem, 0.78, 1.08);
   if (salary < baseAsk * threshold) {
-    if (tr.moneyMotivation >= 78 && !p.revealedTraits?.moneyMotivation) {
+    if (tr.moneyMotivation >= 78 && !(p.personalityEvents || []).some(e => e.day === league.currentDay && e.trait === 'moneyMotivation')) {
       revealPlayerTrait(league, p, 'moneyMotivation', {
         title: 'Hardball Extension Talks',
         text: `turned down an extension offer, signaling he plans to maximize every dollar.`,
@@ -1282,7 +1282,7 @@ export function extendPlayerContract(league, playerId, salary, years) {
   p.contract.salary = Math.round(salary * 10) / 10;
   p.contract.yearsLeft = years;
   p.morale = Math.min(100, (p.morale ?? 80) + 12);
-  if (tr.loyalty >= 80 && salary <= baseAsk * 0.92 && !p.revealedTraits?.loyalty) {
+  if (tr.loyalty >= 80 && salary <= baseAsk * 0.92 && !(p.personalityEvents || []).some(e => e.day === league.currentDay && e.trait === 'loyalty')) {
     revealPlayerTrait(league, p, 'loyalty', {
       title: 'Team-Friendly Extension',
       text: `signed a hometown-discount extension to keep the core together.`,

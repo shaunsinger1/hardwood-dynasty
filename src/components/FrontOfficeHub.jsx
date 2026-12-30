@@ -320,7 +320,7 @@ export function FrontOfficeHub({
             ))}
             {recentPersonalityNews.length > 0 ? (
               <div className="stack-sm" style={{ gap: 5, marginTop: 2 }}>
-                <div className="eyebrow" style={{ fontSize: 10 }}>Recent Personality Discoveries</div>
+                <div className="eyebrow" style={{ fontSize: 10 }}>Recent Locker-Room Moments</div>
                 {recentPersonalityNews.map(n => {
                   const targetP = n.playerId ? league.players.find(x => x.id === n.playerId) : null;
                   return (
@@ -339,7 +339,7 @@ export function FrontOfficeHub({
               </div>
             ) : (
               <div className="text-muted" style={{ fontSize: 11.5 }}>
-                Players&apos; 15 hidden personality traits unlock organically as you play &amp; sim games. Click any player to inspect their scouting card.
+                Locker-room moments, mentorship, technical fouls, contract-year surges, and trade-demand chatter appear here as the season unfolds.
               </div>
             )}
           </div>

@@ -1161,8 +1161,9 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
         if ((gmSc >= 26 || (gl.pts >= 32 && fgPct >= 0.54)) && Math.random() < 0.36) {
           p.form = Math.round(rand(0.55, 0.92) * 100) / 100;
           p.formGamesLeft = randInt(4, 7);
-          // Bouncing straight back from a cold streak with a monster game reveals Resilience!
-          if (wasCold && tr.resilience >= 74 && !p.revealedTraits?.resilience && Math.random() < 0.55) {
+          // Bouncing straight back from a cold streak with a monster game logs a Resilience moment
+          const hadRecentRes = (p.personalityEvents || []).some(e => e.season === league.seasonYear && e.trait === 'resilience' && (league.currentDay - e.day) < 18);
+          if (wasCold && tr.resilience >= 74 && !hadRecentRes && Math.random() < 0.45) {
             revealPlayerTrait(league, p, 'resilience', {
               title: 'Monster Bounce-Back',
               text: `snapped right out of his slump with ${gl.pts} pts (${gl.fgm}/${gl.fga} FG), proving elite mental resilience.`,
@@ -1195,10 +1196,13 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
           }
         }
 
-        // Organic in-game trait discoveries (Temperament techs, Clutch Competitiveness, Selfless playmaking)
+        // Organic in-game character moments (Temperament techs, Clutch Competitiveness, Selfless playmaking)
         const uIds = Array.isArray(league.userTeamIds) && league.userTeamIds.length ? league.userTeamIds : [league.userTeamId];
         const isUserP = uIds.includes(p.teamId);
-        if ((gl.techs || 0) >= 1 && (!p.revealedTraits?.temperament || gl.techs >= 2)) {
+        const recentTraitEvt = (trait, days = 18) => (p.personalityEvents || []).some(
+          e => e.season === league.seasonYear && e.trait === trait && (league.currentDay - e.day) < days,
+        );
+        if ((gl.techs || 0) >= 1 && (gl.techs >= 2 || !recentTraitEvt('temperament', 12))) {
           revealPlayerTrait(league, p, 'temperament', {
             title: gl.techs >= 2 ? 'Ejected (2 Techs)!' : 'Technical Foul',
             text: gl.techs >= 2
@@ -1209,14 +1213,14 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
           });
         }
         const closeGame = Math.abs(session.homeScore - session.awayScore) <= 6;
-        if (closeGame && won && gl.pts >= 28 && tr.competitiveness >= 80 && !p.revealedTraits?.competitiveness && Math.random() < (isUserP ? 0.55 : 0.15)) {
+        if (closeGame && won && gl.pts >= 28 && tr.competitiveness >= 80 && !recentTraitEvt('competitiveness', 20) && Math.random() < (isUserP ? 0.45 : 0.12)) {
           revealPlayerTrait(league, p, 'competitiveness', {
             title: 'Clutch Closer',
             text: `took over in a nail-biter (${gl.pts} pts in a ${Math.abs(session.homeScore - session.awayScore)}-pt win) — unmistakable competitive fire.`,
             impact: 'positive',
           });
         }
-        if (gl.ast >= 11 && tr.selflessness >= 80 && !p.revealedTraits?.selflessness && Math.random() < (isUserP ? 0.5 : 0.12)) {
+        if (gl.ast >= 11 && tr.selflessness >= 80 && !recentTraitEvt('selflessness', 20) && Math.random() < (isUserP ? 0.40 : 0.10)) {
           revealPlayerTrait(league, p, 'selflessness', {
             title: 'Playmaking Spark',
             text: `dished ${gl.ast} assists while constantly swinging the extra pass vs ${sideName === 'home' ? awayTeam.abbr : homeTeam.abbr}.`,
