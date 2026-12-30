@@ -290,11 +290,16 @@ export class CourtEngine {
     this.possession = side;
     this.session.possession = side;
     this.shotClock = 24;
+    this.backcourtTimer = 8.0;
+    this.crossedHalfcourt = false;
+    this.postBackTimer = 0;
     this.lastPasserId = null;
     this.assistTimer = 0;
     this.screenActive = null;
     this.shotMeter.active = false;
     this.shootHeld = false;
+    this.iconPassMode = false;
+    this.entities.forEach(ent => { ent.offKeyTimer = 0; ent.defKeyTimer = 0; ent.isPosting = false; ent.isDefStance = false; });
 
     const atkRight = this.attackRight(side);
     const offList = this.getTeamEntities(side);
@@ -1124,6 +1129,8 @@ export class CourtEngine {
       // Bounce out for live rebound!
       this.ball.state = 'loose';
       this.ball.shotInfo = null;
+      this.ball.lastShooterSide = info.side;
+      this.ball.lastTouchedSide = info.side;
       this.ball.x = hx; this.ball.y = hy; this.ball.z = 9.0;
       const outDir = info.atkRight ? -1 : 1;
       this.ball.vx = outDir * rand(6, 17);
@@ -1314,9 +1321,14 @@ export class CourtEngine {
         if (tLine) tLine.tov += 1;
         this.ball.holderId = e.id;
         this.ball.state = 'held';
+        this.ball.lastTouchedSide = e.side;
         this.possession = e.side;
         this.session.possession = e.side;
         this.shotClock = 24;
+        const atkR = this.attackRight(e.side);
+        this.backcourtTimer = 8.0;
+        this.crossedHalfcourt = atkR ? e.x > L / 2 + 1.2 : e.x < L / 2 - 1.2;
+        this.postBackTimer = 0;
         this.addFloat(e.x, e.y - 2.2, 'STEAL!', '#35c47a', 1.15);
         sfx.crowdCheer(0.4);
         this.logPlay(e.side, `${e.player.name} picks ${holder.player.lastName}'s pocket!`, 'steal');
@@ -1327,9 +1339,11 @@ export class CourtEngine {
         const pokeSpd = 14 + Math.random() * 10;
         this.ball.state = 'loose';
         this.ball.holderId = null;
+        this.ball.pickupLock = 0.22;
         this.ball.trail = [];
         this.ball.lastShooterSide = null;
         this.ball.lastLooseFromSide = holder.side;
+        this.ball.lastTouchedSide = e.side;
         this.ball.lastTouchedBy = e.id;
         this.ball.vx = Math.cos(pokeAng) * pokeSpd;
         this.ball.vy = Math.sin(pokeAng) * pokeSpd;
@@ -1473,16 +1487,81 @@ export class CourtEngine {
     if (this.shotClock <= 0) {
       sfx.buzzer();
       const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
-      if (holder && this.session.box[holder.side]?.[holder.id]) {
-        this.session.box[holder.side][holder.id].tov += 1;
-      }
-      this.showBanner('SHOT CLOCK', 'VIOLATION', 1.2, '#e35d56');
-      this.logPlay(this.possession, `24-second shot clock violation!`, 'tov');
-      const next = this.possession === 'home' ? 'away' : 'home';
-      this.phase = 'deadball';
-      this.deadTimer = 0.85;
-      this.inboundTeam = next;
+      this.callViolation('SHOT CLOCK', this.possession, holder, '24-second shot clock violation!');
       return;
+    }
+
+    // NBA Live Rules: 8-Sec Backcourt, Over-and-Back, 5-Sec Post, 3-Sec Key (Offense & Defense)
+    if (this.phase === 'play') {
+      const atkRight = this.attackRight(this.possession);
+      const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
+      const ballX = holder ? holder.x : this.ball.x;
+
+      // 8-Second Backcourt & Over-and-Back
+      if (!this.crossedHalfcourt) {
+        const inFront = atkRight ? ballX > L / 2 + 1.2 : ballX < L / 2 - 1.2;
+        if (inFront) {
+          this.crossedHalfcourt = true;
+        } else if (this.ball.state === 'held' || this.ball.state === 'pass') {
+          this.backcourtTimer -= dt;
+          if (this.backcourtTimer <= 0) {
+            this.callViolation('8-SEC VIOLATION', this.possession, holder, '8-second backcourt violation!');
+            return;
+          }
+        }
+      } else if (holder && holder.side === this.possession) {
+        const backInBackcourt = atkRight ? holder.x < L / 2 - 1.4 : holder.x > L / 2 + 1.4;
+        if (backInBackcourt) {
+          this.callViolation('BACKCOURT', this.possession, holder, `${holder.player.lastName} commits an over-and-back violation!`);
+          return;
+        }
+      }
+
+      // 5-Second Back-to-the-Basket
+      if (holder && holder.isPosting && (atkRight ? holder.x > 66 : holder.x < 28)) {
+        this.postBackTimer = (this.postBackTimer || 0) + dt;
+        if (this.postBackTimer >= 5.0) {
+          this.callViolation('5-SEC POST', this.possession, holder, `${holder.player.lastName} called for 5-second back-to-the-basket!`);
+          return;
+        }
+      } else {
+        this.postBackTimer = 0;
+      }
+
+      // 3-Second Offensive & Defensive Key Violations (paused while shot is in the air)
+      if (this.ball.state !== 'shot') {
+        const inAtkKey = (ent) => {
+          if (ent.y < 17 || ent.y > 33) return false;
+          return atkRight ? (ent.x >= L - 19 && ent.x <= L) : (ent.x >= 0 && ent.x <= 19);
+        };
+        const offTeam = this.getTeamEntities(this.possession);
+        const ballInKey = inAtkKey({ x: this.ball.x, y: this.ball.y });
+
+        for (const ent of this.entities) {
+          if (ent.side === this.possession) {
+            if (inAtkKey(ent)) {
+              ent.offKeyTimer = (ent.offKeyTimer || 0) + dt;
+              if (ent.offKeyTimer >= 3.0) {
+                this.callViolation('3-SEC OFFENSE', this.possession, ent, `${ent.player.lastName} called for offensive 3 seconds!`);
+                return;
+              }
+            } else {
+              ent.offKeyTimer = 0;
+            }
+          } else {
+            const guardingClose = offTeam.some(o => dist(ent.x, ent.y, o.x, o.y) < 5.8);
+            if (inAtkKey(ent) && !guardingClose && !ballInKey) {
+              ent.defKeyTimer = (ent.defKeyTimer || 0) + dt;
+              if (ent.defKeyTimer >= 3.0) {
+                this.awardDefThreeSec(ent);
+                return;
+              }
+            } else {
+              ent.defKeyTimer = 0;
+            }
+          }
+        }
+      }
     }
 
     // End of quarter check
@@ -1524,11 +1603,10 @@ export class CourtEngine {
         e.isDefStance = false;
         this.updateAIEntity(e, dt);
       }
-      // Integrate position (allow inbounder to stand out-of-bounds behind baseline)
-      const minX = e.id === this.inbounderId ? 0.4 : 1.8;
-      const maxX = e.id === this.inbounderId ? L - 0.4 : L - 1.8;
+      // Integrate position (allow slight step over boundary so out-of-bounds can occur!)
+      const minX = 0.4, maxX = L - 0.4;
       e.x = clamp(e.x + e.vx * dt, minX, maxX);
-      e.y = clamp(e.y + e.vy * dt, 1.8, W - 1.8);
+      e.y = clamp(e.y + e.vy * dt, 0.4, W - 0.4);
       const spd = Math.hypot(e.vx, e.vy);
       if (e.isPosting) {
         e.facing = this.attackRight(e.side) ? Math.PI : 0;
@@ -1541,6 +1619,15 @@ export class CourtEngine {
         e.runPhase = (e.runPhase || 0) + spd * dt * 0.42;
       } else {
         e.runPhase = 0;
+      }
+    }
+
+    // Ball handler stepped out of bounds check
+    if (this.phase === 'play' && this.ball.state === 'held' && this.ball.holderId) {
+      const h = this.getEntity(this.ball.holderId);
+      if (h && (h.x < 1.05 || h.x > L - 1.05 || h.y < 1.05 || h.y > W - 1.05)) {
+        this.callViolation('OUT OF BOUNDS', h.side, h, `${h.player.lastName} stepped out of bounds!`);
+        return;
       }
     }
 
@@ -1776,6 +1863,15 @@ export class CourtEngine {
       }
     }
 
+    // Avoid 3-second key violations for AI
+    if (isOffense && (e.offKeyTimer || 0) > 1.85 && this.ball.holderId !== e.id) {
+      ty = e.y < 25 ? 14.5 : 35.5;
+    } else if (!isOffense && (e.defKeyTimer || 0) > 1.85) {
+      ty = e.y < 25 ? 14.5 : 35.5;
+    }
+    tx = clamp(tx, 2.4, L - 2.4);
+    ty = clamp(ty, 2.4, W - 2.4);
+
     const dx = tx - e.x, dy = ty - e.y;
     const d = Math.hypot(dx, dy);
     const spd = d > 1.2 ? Math.min(maxSpd * (isOffense ? 0.92 : 0.88), d * 4.5) : 0;
@@ -1792,6 +1888,7 @@ export class CourtEngine {
     if (b.state === 'held' && b.holderId) {
       const h = this.getEntity(b.holderId);
       if (!h) { b.state = 'loose'; return; }
+      b.lastTouchedSide = h.side;
       const dhf = h.dribbleHeightFactor || 1.0;
       const dribbleRate = (Math.hypot(h.vx, h.vy) > 2 ? 13.5 : 8.0) / Math.sqrt(dhf);
       b.dribblePhase += dt * dribbleRate;
@@ -1869,10 +1966,14 @@ export class CourtEngine {
           if (dOpp < 2.35 && Math.random() < touchChance) {
             if (Math.random() < 0.34 && dOpp < 1.65) {
               // Clean interception
-              b.state = 'held'; b.holderId = opp.id;
+              b.state = 'held'; b.holderId = opp.id; b.lastTouchedSide = opp.side;
               const prevSide = this.possession;
               this.possession = opp.side; this.session.possession = opp.side;
               this.shotClock = 24;
+              const atkR = this.attackRight(opp.side);
+              this.backcourtTimer = 8.0;
+              this.crossedHalfcourt = atkR ? opp.x > L / 2 + 1.2 : opp.x < L / 2 - 1.2;
+              this.postBackTimer = 0;
               const sl = this.session.box[opp.side][opp.id];
               if (sl) sl.stl += 1;
               if (b.passFromId && this.session.box[prevSide]?.[b.passFromId]) {
@@ -1892,6 +1993,7 @@ export class CourtEngine {
               b.trail = [];
               b.lastShooterSide = null;
               b.lastLooseFromSide = to.side;
+              b.lastTouchedSide = opp.side;
               b.lastTouchedBy = opp.id;
               b.vx = Math.cos(defAng) * defSpd;
               b.vy = Math.sin(defAng) * defSpd;
@@ -1945,9 +2047,12 @@ export class CourtEngine {
         b.vz = Math.abs(b.vz) * 0.58;
         b.vx *= 0.84; b.vy *= 0.84;
       }
-      // Keep inside court
-      if (b.x < 1.5 || b.x > L - 1.5) { b.vx *= -0.6; b.x = clamp(b.x, 1.6, L - 1.6); }
-      if (b.y < 1.5 || b.y > W - 1.5) { b.vy *= -0.6; b.y = clamp(b.y, 1.6, W - 1.6); }
+      // Loose ball goes out of bounds -> stop play immediately!
+      if (b.x < 0.9 || b.x > L - 0.9 || b.y < 0.9 || b.y > W - 0.9) {
+        const outSide = b.lastTouchedSide || this.possession;
+        this.callViolation('OUT OF BOUNDS', outSide, null, 'Loose ball went out of bounds!');
+        return;
+      }
 
       // De-magnetized Pickup / Rebound / Scramble recovery check
       const ballSpd = Math.hypot(b.vx, b.vy);
@@ -1978,20 +2083,81 @@ export class CourtEngine {
             this.addFloat(e.x, e.y - 2, 'RECOVERED', '#4ea5d9', 0.85);
           }
 
+          const prevPos = this.possession;
           b.state = 'held';
           b.holderId = e.id;
           b.lastShooterSide = null;
           b.lastLooseFromSide = null;
           b.lastTouchedBy = null;
+          b.lastTouchedSide = e.side;
           b.trail = [];
           this.possession = e.side;
           this.session.possession = e.side;
+          if (prevPos !== e.side) {
+            const atkR = this.attackRight(e.side);
+            this.backcourtTimer = 8.0;
+            this.crossedHalfcourt = atkR ? e.x > L / 2 + 1.2 : e.x < L / 2 - 1.2;
+            this.postBackTimer = 0;
+          }
           this.pickBestControlled();
           break;
           }
         }
       }
     }
+  }
+
+  callViolation(title, offendingSide, culprit = null, logText = '') {
+    sfx.whistle();
+    this.shotMeter.active = false;
+    this.shootHeld = false;
+    this.iconPassMode = false;
+    const victim = culprit || this.getTeamEntities(offendingSide)[0];
+    if (victim && this.session.box[offendingSide]?.[victim.id]) {
+      this.session.box[offendingSide][victim.id].tov += 1;
+    }
+    this.showBanner(title, 'TURNOVER', 1.15, '#e35d56');
+    if (logText) this.logPlay(offendingSide, logText, 'tov');
+    const next = offendingSide === 'home' ? 'away' : 'home';
+    this.phase = 'deadball';
+    this.deadTimer = 0.65;
+    this.inboundTeam = next;
+    this.ball.state = 'held';
+    this.ball.holderId = null;
+    this.ball.trail = [];
+  }
+
+  awardDefThreeSec(defender) {
+    sfx.whistle();
+    this.shotMeter.active = false;
+    this.shootHeld = false;
+    this.iconPassMode = false;
+    const offSide = defender.side === 'home' ? 'away' : 'home';
+    const shooter = [...this.getTeamEntities(offSide)].sort((a, b) => (b.player.attrs.ft || 75) - (a.player.attrs.ft || 75))[0];
+    const madeFt = shooter ? Math.random() < clamp((shooter.player.attrs.ft || 78) / 100, 0.65, 0.95) : true;
+    if (shooter && this.session.box[offSide]?.[shooter.id]) {
+      const sl = this.session.box[offSide][shooter.id];
+      sl.fta += 1;
+      if (madeFt) {
+        sl.ftm += 1;
+        sl.pts += 1;
+        const qIdx = this.session.quarter - 1;
+        if (offSide === 'home') {
+          this.session.homeScore += 1;
+          this.session.quarterScores.home[qIdx] = (this.session.quarterScores.home[qIdx] || 0) + 1;
+        } else {
+          this.session.awayScore += 1;
+          this.session.quarterScores.away[qIdx] = (this.session.quarterScores.away[qIdx] || 0) + 1;
+        }
+      }
+    }
+    this.entities.forEach(ent => { ent.defKeyTimer = 0; ent.offKeyTimer = 0; });
+    this.shotClock = Math.max(14, this.shotClock);
+    this.showBanner('DEF 3 SECONDS', madeFt ? 'TECH FT MADE (+1)' : 'TECH FT MISSED', 1.25, '#e5a343');
+    this.logPlay(offSide, `${defender.player.lastName} called for defensive 3 seconds. ${shooter?.player.lastName || 'Shooter'} ${madeFt ? 'hits' : 'misses'} the technical FT.`, 'tech');
+    this.phase = 'deadball';
+    this.deadTimer = 0.65;
+    this.inboundTeam = offSide;
   }
 
   handleQuarterEnd() {
