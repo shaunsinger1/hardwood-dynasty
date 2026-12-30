@@ -7,6 +7,7 @@ import { clamp, rand } from './playerGen.js';
 import { finalizeSession } from './simEngine.js';
 import { sfx } from './soundEngine.js';
 import { loadGamepadConfig } from './gamepadConfig.js';
+import { getPlayerAppearance } from './playerAppearance.js';
 
 const L = COURT_DIMS.LENGTH; // 94 ft
 const W = COURT_DIMS.WIDTH;  // 50 ft
@@ -201,8 +202,9 @@ export class CourtEngine {
         const skillNorm = clamp((p.attrs.handle - 35) / 62, 0, 1);
         const dribbleMoveDur = 0.21 + heightNorm * 0.085 + (1 - skillNorm) * 0.085; // ~0.22s small guard -> ~0.37s tall big
         const dribbleHeightFactor = 0.68 + heightNorm * 0.42 + (1 - skillNorm) * 0.38;
-        const skins = ['#f1c29b', '#d99b6c', '#b47449', '#7d4a2b', '#52301c'];
-        const hash = String(pid).split('').reduce((a, c) => a + c.charCodeAt(0), 0);
+        const appearance = getPlayerAppearance(p);
+        const heightScale = clamp(0.90 + ((p.heightIn - 72) / 16) * 0.24, 0.88, 1.18);
+        const widthScale = clamp(1.0 + appearance.buildRatio * 0.16, 0.86, 1.18);
         this.entities.push({
           id: pid,
           player: p,
@@ -211,7 +213,10 @@ export class CourtEngine {
           teamColor: team.primary,
           accentColor: team.secondary,
           textColor: team.text || '#FFFFFF',
-          skinTone: skins[hash % skins.length],
+          appearance,
+          skinTone: appearance.skinTone,
+          heightScale,
+          widthScale,
           x: L / 2 + (side === 'home' ? -10 : 10),
           y: 12 + slot * 6.5,
           vx: 0, vy: 0, z: 0, vz: 0,
@@ -2945,134 +2950,248 @@ export class CourtEngine {
       ctx.restore();
     }
 
-    // 1. Animated Legs & Sneakers (wider base in defensive stance / post-up / shoulder bump)
+    const ap = e.appearance || {};
+    const ws = e.widthScale || 1.0;
+    const hs = e.heightScale || 1.0;
+    const legCol = ap.legSleeve === 'both' ? (e.accentColor || '#1f232a') : (e.skinTone || '#d99b6c');
+    const shoeMap = { team: e.teamColor, white: '#f3f1ed', black: '#1b1f26', gold: '#e5a343', red: '#d64541' };
+    const shoeCol = shoeMap[ap.shoeColor] || '#f3f1ed';
+
+    // 1. Animated Legs, Compression Sleeves & Multi-Tone Sneakers
     const stanceSpread = (e.isDefStance || e.isPosting || isShoulderPost) ? r * 0.20 : 0;
     const legSwing = stride * r * 0.45;
+    const lFootX = -r * 0.24 * ws - stanceSpread - legSwing * 0.5;
+    const lFootY = r * 0.90 * hs - Math.max(0, -stride) * r * 0.18;
+    const rFootX = r * 0.24 * ws + stanceSpread + legSwing * 0.5;
+    const rFootY = r * 0.90 * hs - Math.max(0, stride) * r * 0.18;
+
     ctx.lineCap = 'round';
-    ctx.strokeStyle = e.skinTone || '#d99b6c';
-    ctx.lineWidth = Math.max(2.2, r * 0.26);
-    // Back leg
+    ctx.strokeStyle = legCol;
+    ctx.lineWidth = Math.max(2.4, r * 0.26 * ws);
     ctx.beginPath();
-    ctx.moveTo(-r * 0.22 - stanceSpread, r * 0.35);
-    ctx.lineTo(-r * 0.25 - stanceSpread - legSwing * 0.5, r * 0.88 - Math.max(0, -stride) * r * 0.18);
-    ctx.stroke();
-    // Front leg
-    ctx.beginPath();
-    ctx.moveTo(r * 0.22 + stanceSpread, r * 0.35);
-    ctx.lineTo(r * 0.25 + stanceSpread + legSwing * 0.5, r * 0.88 - Math.max(0, stride) * r * 0.18);
+    ctx.moveTo(-r * 0.22 * ws - stanceSpread, r * 0.34);
+    ctx.lineTo(lFootX, lFootY);
+    ctx.moveTo(r * 0.22 * ws + stanceSpread, r * 0.34);
+    ctx.lineTo(rFootX, rFootY);
     ctx.stroke();
 
-    // Sneakers
-    ctx.fillStyle = '#f3f1ed';
+    // Sneakers (upper + crisp white midsole)
+    ctx.fillStyle = shoeCol;
     ctx.beginPath();
-    ctx.ellipse(-r * 0.25 - stanceSpread - legSwing * 0.5 + faceDir * r * 0.08, r * 0.92, r * 0.19, r * 0.1, 0, 0, Math.PI * 2);
-    ctx.ellipse(r * 0.25 + stanceSpread + legSwing * 0.5 + faceDir * r * 0.08, r * 0.92, r * 0.19, r * 0.1, 0, 0, Math.PI * 2);
+    ctx.ellipse(lFootX + faceDir * r * 0.08, lFootY + r * 0.03, r * 0.20, r * 0.10, 0, 0, Math.PI * 2);
+    ctx.ellipse(rFootX + faceDir * r * 0.08, rFootY + r * 0.03, r * 0.20, r * 0.10, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(lFootX - r * 0.08, lFootY + r * 0.09);
+    ctx.lineTo(lFootX + faceDir * r * 0.22, lFootY + r * 0.09);
+    ctx.moveTo(rFootX - r * 0.08, rFootY + r * 0.09);
+    ctx.lineTo(rFootX + faceDir * r * 0.22, rFootY + r * 0.09);
+    ctx.stroke();
 
-    // 2. Shorts
+    // 2. Shorts with Waistband & Side Trim
+    ctx.fillStyle = e.teamColor;
+    ctx.beginPath();
+    ctx.roundRect(-r * 0.56 * ws, r * 0.12, r * 1.12 * ws, r * 0.38 * hs, r * 0.14);
+    ctx.fill();
     ctx.fillStyle = e.accentColor || '#1f232a';
-    ctx.beginPath();
-    ctx.roundRect(-r * 0.56, r * 0.12, r * 1.12, r * 0.38, r * 0.14);
-    ctx.fill();
+    ctx.fillRect(-r * 0.55 * ws, r * 0.11, r * 1.10 * ws, r * 0.08);
 
-    // 3. Jersey Torso
+    // 3. Jersey Torso with V-Neck & Side Stripes
     ctx.save();
     ctx.scale(Math.abs(spinScaleX) < 0.25 ? 0.25 : spinScaleX, 1);
     ctx.fillStyle = e.teamColor;
-    ctx.strokeStyle = isCtrl ? '#f7d188' : e.accentColor;
-    ctx.lineWidth = isCtrl ? 2.1 : 1.4;
+    ctx.strokeStyle = isCtrl ? '#f7d188' : (e.accentColor || '#1f232a');
+    ctx.lineWidth = isCtrl ? 2.1 : 1.3;
     ctx.beginPath();
-    ctx.roundRect(-r * 0.62, -r * 0.55, r * 1.24, r * 0.78, r * 0.28);
+    ctx.roundRect(-r * 0.62 * ws, -r * 0.56 * hs, r * 1.24 * ws, r * 0.78 * hs, r * 0.26);
     ctx.fill();
     ctx.stroke();
 
-    // Jersey Number
-    ctx.fillStyle = e.textColor;
-    ctx.font = `800 ${Math.round(r * 0.72)}px "Barlow Condensed", sans-serif`;
+    // Side trim stripes
+    ctx.fillStyle = e.accentColor || '#e5a343';
+    ctx.fillRect(-r * 0.60 * ws, -r * 0.32 * hs, r * 0.09, r * 0.48 * hs);
+    ctx.fillRect(r * 0.51 * ws, -r * 0.32 * hs, r * 0.09, r * 0.48 * hs);
+
+    // V-neck collar
+    ctx.strokeStyle = e.accentColor || '#ffffff';
+    ctx.lineWidth = Math.max(1.4, r * 0.10);
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.22 * ws, -r * 0.55 * hs);
+    ctx.lineTo(0, -r * 0.40 * hs);
+    ctx.lineTo(r * 0.22 * ws, -r * 0.55 * hs);
+    ctx.stroke();
+
+    // Jersey Number (with subtle shadow)
+    ctx.font = `800 ${Math.round(r * 0.70)}px "Barlow Condensed", sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(String(e.player.jersey), 0, -r * 0.16);
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillText(String(e.player.jersey), 0.8, -r * 0.14 * hs + 0.8);
+    ctx.fillStyle = e.textColor;
+    ctx.fillText(String(e.player.jersey), 0, -r * 0.14 * hs);
     ctx.restore();
 
-    // 4. Animated Arms (dribbling, shooting, pump fake, defensive stance, steal reach, shoulder bump, or running)
-    ctx.strokeStyle = e.skinTone || '#d99b6c';
-    ctx.lineWidth = Math.max(2, r * 0.22);
+    // 4. Animated Arms & Shooting Sleeves
+    const drawArm = (x0, y0, x1, y1, hasSleeve) => {
+      ctx.strokeStyle = hasSleeve ? (e.accentColor || '#1f232a') : (e.skinTone || '#d99b6c');
+      ctx.lineWidth = Math.max(2.1, r * 0.22 * ws);
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+      // Hand
+      ctx.fillStyle = e.skinTone || '#d99b6c';
+      ctx.beginPath();
+      ctx.arc(x1, y1, r * 0.11, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    const leftSlv = ap.armSleeve === 'left' || ap.armSleeve === 'both';
+    const rightSlv = ap.armSleeve === 'right' || ap.armSleeve === 'both';
     const armSwing = stride * r * 0.38;
     const isStealing = e.anim && e.anim.type === 'steal';
     const isPumpFake = e.anim && e.anim.type === 'pump_fake';
     const isJumping = e.z > 0.8;
 
     if (isShooting || isJumping || isPumpFake) {
-      // Both arms raised for jump shot / contest / pump fake
-      ctx.beginPath();
-      ctx.moveTo(-r * 0.56, -r * 0.36);
-      ctx.lineTo(-r * 0.68, -r * 1.05);
-      ctx.moveTo(r * 0.56, -r * 0.36);
-      ctx.lineTo(r * 0.65, -r * 1.12);
-      ctx.stroke();
+      drawArm(-r * 0.56 * ws, -r * 0.36 * hs, -r * 0.68 * ws, -r * 1.06 * hs, leftSlv);
+      drawArm(r * 0.56 * ws, -r * 0.36 * hs, r * 0.65 * ws, -r * 1.12 * hs, rightSlv);
     } else if (isShoulderDrive || isShoulderPost) {
-      // Lead shoulder tucked & off-arm/forearm shield
       const sd = e.anim.dir;
-      ctx.beginPath();
-      ctx.moveTo(sd * r * 0.52, -r * 0.34);
-      ctx.lineTo(sd * r * 0.92, -r * 0.18);
-      ctx.moveTo(-sd * r * 0.52, -r * 0.34);
-      ctx.lineTo(-sd * r * 0.78, 0);
-      ctx.stroke();
+      drawArm(sd * r * 0.52 * ws, -r * 0.34 * hs, sd * r * 0.92 * ws, -r * 0.18 * hs, sd < 0 ? leftSlv : rightSlv);
+      drawArm(-sd * r * 0.52 * ws, -r * 0.34 * hs, -sd * r * 0.78 * ws, 0, sd < 0 ? rightSlv : leftSlv);
     } else if (isBumped) {
-      // Recoil arms out
-      ctx.beginPath();
-      ctx.moveTo(-r * 0.56, -r * 0.36);
-      ctx.lineTo(-r * 1.02, -r * 0.68);
-      ctx.moveTo(r * 0.56, -r * 0.36);
-      ctx.lineTo(r * 1.02, -r * 0.68);
-      ctx.stroke();
+      drawArm(-r * 0.56 * ws, -r * 0.36 * hs, -r * 1.02 * ws, -r * 0.68 * hs, leftSlv);
+      drawArm(r * 0.56 * ws, -r * 0.36 * hs, r * 1.02 * ws, -r * 0.68 * hs, rightSlv);
     } else if (e.isDefStance) {
-      // Wide defensive stance arms out!
-      ctx.beginPath();
-      ctx.moveTo(-r * 0.56, -r * 0.36);
-      ctx.lineTo(-r * 1.08, -r * 0.28);
-      ctx.moveTo(r * 0.56, -r * 0.36);
-      ctx.lineTo(r * 1.08, -r * 0.28);
-      ctx.stroke();
+      drawArm(-r * 0.56 * ws, -r * 0.36 * hs, -r * 1.08 * ws, -r * 0.28 * hs, leftSlv);
+      drawArm(r * 0.56 * ws, -r * 0.36 * hs, r * 1.08 * ws, -r * 0.28 * hs, rightSlv);
     } else if (isStealing) {
-      // Steal lunge reach-in arm
       const reach = Math.sin((1 - e.anim.timer / e.anim.duration) * Math.PI) * r * 0.9;
-      ctx.beginPath();
-      ctx.moveTo(faceDir * r * 0.5, -r * 0.32);
-      ctx.lineTo(faceDir * (r * 0.7 + reach), -r * 0.12);
-      ctx.moveTo(-faceDir * r * 0.52, -r * 0.32);
-      ctx.lineTo(-faceDir * r * 0.72, r * 0.1);
-      ctx.stroke();
+      drawArm(faceDir * r * 0.5 * ws, -r * 0.32 * hs, faceDir * (r * 0.7 + reach), -r * 0.12 * hs, faceDir < 0 ? leftSlv : rightSlv);
+      drawArm(-faceDir * r * 0.52 * ws, -r * 0.32 * hs, -faceDir * r * 0.72 * ws, r * 0.1, faceDir < 0 ? rightSlv : leftSlv);
     } else {
-      // Left & right arms (dribbling hand pumps toward ball)
       const handSign = e.dribbleHand === 'left' ? -1 : 1;
       const dribblePump = hasBall ? Math.abs(Math.sin(this.ball.dribblePhase)) * r * 0.26 : 0;
-      ctx.beginPath();
-      ctx.moveTo(-r * 0.56, -r * 0.35);
-      ctx.lineTo(-r * 0.74, r * 0.08 - (hasBall && handSign < 0 ? dribblePump : armSwing * 0.5));
-      ctx.moveTo(r * 0.56, -r * 0.35);
-      ctx.lineTo(r * 0.74, r * 0.08 - (hasBall && handSign > 0 ? dribblePump : -armSwing * 0.5));
-      ctx.stroke();
+      drawArm(-r * 0.56 * ws, -r * 0.35 * hs, -r * 0.74 * ws, r * 0.08 - (hasBall && handSign < 0 ? dribblePump : armSwing * 0.5), leftSlv);
+      drawArm(r * 0.56 * ws, -r * 0.35 * hs, r * 0.74 * ws, r * 0.08 - (hasBall && handSign > 0 ? dribblePump : -armSwing * 0.5), rightSlv);
     }
 
-    // 5. Head & Hair/Headband
+    // 5. Lifelike Head, Ears, Eyes, Facial Hair, 9 Hairstyles & Headband
+    const hy = -r * 0.88 * hs;
+    const hr = r * 0.37;
+    // Ears
     ctx.fillStyle = e.skinTone || '#d99b6c';
     ctx.beginPath();
-    ctx.arc(0, -r * 0.86, r * 0.36, 0, Math.PI * 2);
+    ctx.arc(-hr * 0.95, hy + hr * 0.05, hr * 0.22, 0, Math.PI * 2);
+    ctx.arc(hr * 0.95, hy + hr * 0.05, hr * 0.22, 0, Math.PI * 2);
     ctx.fill();
-    // Hair cap
-    ctx.fillStyle = '#1b1613';
+    // Head base
     ctx.beginPath();
-    ctx.arc(0, -r * 0.94, r * 0.35, Math.PI * 1.05, Math.PI * 1.95);
+    ctx.arc(0, hy, hr, 0, Math.PI * 2);
     ctx.fill();
-    // Team headband on some players
-    if (e.slot % 2 === 0) {
-      ctx.strokeStyle = e.accentColor || '#e5a343';
-      ctx.lineWidth = Math.max(1.5, r * 0.14);
+
+    // Eyes & Brow (shifted slightly toward facing direction)
+    const eyeOff = faceDir * hr * 0.18;
+    ctx.fillStyle = '#141110';
+    ctx.beginPath();
+    ctx.arc(eyeOff - hr * 0.28, hy - hr * 0.08, hr * 0.10, 0, Math.PI * 2);
+    ctx.arc(eyeOff + hr * 0.28, hy - hr * 0.08, hr * 0.10, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Facial Hair
+    const hairCol = ap.hairColor || '#171311';
+    if (ap.facialHair === 'bushy_beard') {
+      ctx.fillStyle = hairCol;
       ctx.beginPath();
-      ctx.moveTo(-r * 0.33, -r * 0.92);
-      ctx.lineTo(r * 0.33, -r * 0.92);
+      ctx.arc(eyeOff * 0.5, hy + hr * 0.35, hr * 0.78, 0, Math.PI);
+      ctx.fill();
+    } else if (ap.facialHair === 'full_beard') {
+      ctx.fillStyle = hairCol;
+      ctx.beginPath();
+      ctx.arc(0, hy + hr * 0.16, hr * 0.88, 0.1, Math.PI - 0.1);
+      ctx.fill();
+    } else if (ap.facialHair === 'goatee') {
+      ctx.fillStyle = hairCol;
+      ctx.beginPath();
+      ctx.ellipse(eyeOff * 0.6, hy + hr * 0.58, hr * 0.32, hr * 0.26, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (ap.facialHair === 'stubble') {
+      ctx.fillStyle = 'rgba(20,16,14,0.28)';
+      ctx.beginPath();
+      ctx.arc(0, hy + hr * 0.16, hr * 0.88, 0.2, Math.PI - 0.2);
+      ctx.fill();
+    }
+
+    // Hairstyles
+    ctx.fillStyle = hairCol;
+    const hsType = ap.hairStyle || 'fade';
+    if (hsType === 'bald') {
+      // Subtle head shine
+      ctx.fillStyle = 'rgba(255,255,255,0.26)';
+      ctx.beginPath();
+      ctx.ellipse(-hr * 0.25, hy - hr * 0.45, hr * 0.24, hr * 0.12, -0.4, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (hsType === 'buzz') {
+      ctx.beginPath();
+      ctx.arc(0, hy - hr * 0.12, hr * 0.98, Math.PI, Math.PI * 2);
+      ctx.fill();
+    } else if (hsType === 'fade') {
+      ctx.beginPath();
+      ctx.roundRect(-hr * 0.88, hy - hr * 1.15, hr * 1.76, hr * 0.62, hr * 0.24);
+      ctx.fill();
+    } else if (hsType === 'fro') {
+      ctx.beginPath();
+      ctx.arc(0, hy - hr * 0.38, hr * 1.24, Math.PI * 0.88, Math.PI * 2.12);
+      ctx.fill();
+    } else if (hsType === 'curly') {
+      for (let ci = -2; ci <= 2; ci++) {
+        ctx.beginPath();
+        ctx.arc(ci * hr * 0.36, hy - hr * (0.85 - Math.abs(ci) * 0.08), hr * 0.36, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (hsType === 'wavy') {
+      ctx.beginPath();
+      ctx.ellipse(faceDir * hr * 0.12, hy - hr * 0.72, hr * 1.04, hr * 0.46, faceDir * 0.18, Math.PI, Math.PI * 2);
+      ctx.fill();
+    } else if (hsType === 'braids') {
+      ctx.beginPath();
+      ctx.arc(0, hy - hr * 0.22, hr * 1.02, Math.PI, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = hairCol;
+      ctx.lineWidth = Math.max(1.5, hr * 0.22);
+      for (let bi = -2; bi <= 2; bi++) {
+        ctx.beginPath();
+        ctx.moveTo(bi * hr * 0.34, hy - hr * 0.85);
+        ctx.lineTo(bi * hr * 0.42, hy + hr * 0.28);
+        ctx.stroke();
+      }
+    } else if (hsType === 'dreads') {
+      ctx.beginPath();
+      ctx.arc(0, hy - hr * 0.26, hr * 1.06, Math.PI, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = hairCol;
+      ctx.lineWidth = Math.max(1.8, hr * 0.26);
+      for (let di = -3; di <= 3; di++) {
+        ctx.beginPath();
+        ctx.moveTo(di * hr * 0.30, hy - hr * 0.75);
+        ctx.lineTo(di * hr * 0.38 - faceDir * hr * 0.12, hy + hr * 0.58);
+        ctx.stroke();
+      }
+    } else if (hsType === 'mohawk') {
+      ctx.beginPath();
+      ctx.roundRect(-hr * 0.28, hy - hr * 1.35, hr * 0.56, hr * 0.82, hr * 0.2);
+      ctx.fill();
+    }
+
+    // Team Headband
+    if (ap.headband) {
+      ctx.strokeStyle = e.accentColor || '#e5a343';
+      ctx.lineWidth = Math.max(1.8, r * 0.14);
+      ctx.beginPath();
+      ctx.moveTo(-hr * 0.94, hy - hr * 0.34);
+      ctx.lineTo(hr * 0.94, hy - hr * 0.34);
       ctx.stroke();
     }
 
