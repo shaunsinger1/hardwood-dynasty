@@ -8,6 +8,12 @@ import { sfx } from '../game/soundEngine.js';
 import { calcGameScore } from '../game/analytics.js';
 import { TeamSwatch, ShotChart } from './Shared.jsx';
 import { ControllerSettingsPanel } from './ControllerSettingsPanel.jsx';
+import {
+  TouchControlsOverlay,
+  getTouchControlsMode,
+  setTouchControlsMode,
+  shouldShowTouchControls,
+} from './TouchControlsOverlay.jsx';
 
 function fmtClock(sec) {
   const s = Math.max(0, Math.floor(sec));
@@ -47,6 +53,7 @@ export function LiveGameView({
   const [simSpeed, setSimSpeed] = useState(1); // possessions/sec = simSpeed * 1.6
   const [showPauseDrawer, setShowPauseDrawer] = useState(false);
   const [showControllerSetup, setShowControllerSetup] = useState(false);
+  const [touchMode, setTouchMode] = useState(() => getTouchControlsMode());
   const [, forceTick] = useState(0);
 
   const canvasRef = useRef(null);
@@ -232,8 +239,11 @@ export function LiveGameView({
       {/* Mode 1: Real-Time 5v5 Canvas */}
       {mode === 'play' && !hud.ended && (
         <>
-          <div className="court-stage">
+          <div className="court-stage" style={{ position: 'relative' }}>
             <canvas ref={canvasRef} width={1128} height={600} className="court-canvas" />
+            {shouldShowTouchControls(touchMode) && !hud.paused && userSide !== 'spectate' && (
+              <TouchControlsOverlay engineRef={engineRef} hud={hud} userSide={userSide} />
+            )}
           </div>
 
           {/* Bottom sleek control strip */}
@@ -383,6 +393,19 @@ export function LiveGameView({
                     );
                   })}
                 </div>
+              </div>
+              <div className="row-between" style={{ padding: '6px 0' }}>
+                <span className="text-secondary" style={{ fontSize: 12.5 }}>Touchscreen Controls</span>
+                <select
+                  className="select"
+                  style={{ fontSize: 12 }}
+                  value={touchMode}
+                  onChange={(e) => { setTouchMode(e.target.value); setTouchControlsMode(e.target.value); }}
+                >
+                  <option value="auto">Auto (Touch Devices)</option>
+                  <option value="on">Always On</option>
+                  <option value="off">Off (Controller / Keyboard)</option>
+                </select>
               </div>
               <div className="row-between row-wrap" style={{ gap: 8 }}>
                 <button className="btn" onClick={() => setShowControllerSetup(true)}><Gamepad2 size={14} /> Controller Setup</button>

@@ -3,6 +3,7 @@ import { Trophy, Download, Upload, Save, Keyboard, RotateCcw } from 'lucide-reac
 import { exportLeagueJSON, exportRosterJSON, importJSONFile } from '../game/storage.js';
 import { TeamSwatch } from './Shared.jsx';
 import { ControllerSettingsPanel } from './ControllerSettingsPanel.jsx';
+import { getTouchControlsMode, setTouchControlsMode } from './TouchControlsOverlay.jsx';
 
 export function HistorySettingsView({
   league,
@@ -101,6 +102,18 @@ export function HistorySettingsView({
             <button className={`btn btn-sm ${league.settings.autoSave ? 'btn-win' : ''}`} onClick={() => onUpdateSettings({ autoSave: !league.settings.autoSave })}>
               {league.settings.autoSave ? 'ON' : 'OFF'}
             </button>
+          </div>
+          <div className="row-between">
+            <span className="text-secondary">Touchscreen Controls</span>
+            <select
+              className="select"
+              defaultValue={getTouchControlsMode()}
+              onChange={(e) => { setTouchControlsMode(e.target.value); onNotify(`Touchscreen controls: ${e.target.value.toUpperCase()}`); }}
+            >
+              <option value="auto">Auto (Touch Devices)</option>
+              <option value="on">Always On</option>
+              <option value="off">Off</option>
+            </select>
           </div>
         </div>
 

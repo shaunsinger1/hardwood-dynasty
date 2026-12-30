@@ -110,6 +110,9 @@ export class CourtEngine {
     // Input state
     this.keys = new Set();
     this.shootHeld = false;
+    this.touchMove = { x: 0, y: 0 };
+    this.touchSprint = false;
+    this.touchStance = false;
 
     // Live clock scaled cleanly so shorter quarters still record ~48m box stats
     this.minScale = 12 / (options.quarterMinutes || 12);
@@ -673,6 +676,79 @@ export class CourtEngine {
     }
   }
 
+  // ---- Touchscreen Dual-Stick & Button API ----
+  setTouchMove(x, y) {
+    this.touchMove.x = clamp(x, -1, 1);
+    this.touchMove.y = clamp(y, -1, 1);
+  }
+  setTouchSprint(on) { this.touchSprint = !!on; }
+  setTouchStance(on) { this.touchStance = !!on; }
+
+  touchRightStick(rx, ry) {
+    if (this.paused || this.phase === 'ended' || this.userSide === 'spectate') return;
+    if (this.possession === this.userSide) {
+      const ctrl = this.getEntity(this.controlledId);
+      const atkR = this.attackRight(this.userSide);
+      const awayDir = atkR ? -1 : 1;
+      let move = 'crossover';
+      if (ctrl?.isPosting) {
+        if (Math.abs(rx) > Math.abs(ry)) move = (rx * awayDir > 0.35) ? 'shimmy' : 'drop_step';
+        else move = 'post_spin';
+      } else if (Math.abs(rx) > Math.abs(ry)) {
+        move = (rx * awayDir > 0.35) ? 'behind_back' : 'spin';
+      }
+      this.triggerCrossover(move);
+    } else {
+      this.triggerJumpOrContest();
+    }
+  }
+
+  touchShootDown(forceRim = false) {
+    if (this.paused || this.phase === 'ended' || this.userSide === 'spectate') return;
+    if (this.iconPassMode) { this.executeIconPass(2); return; } // X slot
+    const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
+    if (this.ball.state === 'held' && holder && holder.side === this.userSide) {
+      this.beginUserShot(holder, forceRim);
+    } else {
+      this.triggerJumpOrContest();
+    }
+  }
+  touchShootUp() {
+    if (this.shotMeter.active) this.releaseUserShot();
+  }
+  touchPass() {
+    if (this.paused || this.phase === 'ended' || this.userSide === 'spectate') return;
+    if (this.iconPassMode) { this.executeIconPass(0); return; } // A slot
+    this.triggerUserPass();
+  }
+  touchDribbleOrSteal() {
+    if (this.paused || this.phase === 'ended' || this.userSide === 'spectate') return;
+    if (this.iconPassMode) { this.executeIconPass(1); return; } // B slot
+    if (this.possession === this.userSide) this.triggerCrossover();
+    else this.triggerSteal();
+  }
+  touchScreenOrBlock() {
+    if (this.paused || this.phase === 'ended' || this.userSide === 'spectate') return;
+    if (this.iconPassMode) { this.executeIconPass(3); return; } // Y slot
+    if (this.possession === this.userSide) this.triggerScreen();
+    else this.triggerJumpOrContest();
+  }
+  touchIconPass() {
+    this.toggleIconPass();
+    this.emitHUD();
+  }
+  touchSwitchOrPlay() {
+    if (this.paused || this.phase === 'ended' || this.userSide === 'spectate') return;
+    if (this.possession === this.userSide) {
+      this.playIndex = (this.playIndex + 1) % PLAY_NAMES.length;
+      this.activePlay = PLAY_NAMES[this.playIndex];
+      this.addFloat(L / 2, 10, `PLAY: ${this.activePlay.toUpperCase()}`, '#e5a343', 1.4);
+      this.emitHUD();
+    } else {
+      this.switchDefender();
+    }
+  }
+
   start() {
     this.lastTime = performance.now();
     this.showBanner(`Q${this.session.quarter > 4 ? `OT${this.session.quarter - 4}` : this.session.quarter}`, 'TIP-OFF', 1.8);
@@ -1064,8 +1140,8 @@ export class CourtEngine {
     const mine = this.getTeamEntities(this.userSide).filter(e => e.id !== holder.id);
     if (!mine.length) return;
 
-    // Determine aim direction from movement keys
-    let ax = 0, ay = 0;
+    // Determine aim direction from movement keys or left touch stick
+    let ax = this.touchMove?.x || 0, ay = this.touchMove?.y || 0;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) ay -= 1;
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) ay += 1;
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) ax -= 1;
@@ -1543,20 +1619,21 @@ export class CourtEngine {
   }
 
   updateUserEntity(e, dt) {
-    let ix = 0, iy = 0;
+    let ix = this.touchMove?.x || 0, iy = this.touchMove?.y || 0;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) iy -= 1;
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) iy += 1;
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) ix -= 1;
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) ix += 1;
-    const len = Math.hypot(ix, iy);
+    const rawLen = Math.hypot(ix, iy);
+    const len = Math.min(1, rawLen);
     const hasBall = this.ball.holderId === e.id;
-    const zHeld = this.keys.has('KeyZ') || this.keys.has('ControlLeft');
+    const zHeld = this.keys.has('KeyZ') || this.keys.has('ControlLeft') || this.touchStance;
     const postHeld = hasBall && zHeld && !this.shotMeter.active;
     const defStanceHeld = !hasBall && e.side !== this.possession && zHeld;
     e.isPosting = postHeld;
     e.isDefStance = defStanceHeld;
 
-    const sprinting = !postHeld && !defStanceHeld && (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && len > 0.1 && e.turbo > 4 && !this.shotMeter.active;
+    const sprinting = !postHeld && !defStanceHeld && (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint) && len > 0.1 && e.turbo > 4 && !this.shotMeter.active;
     if (sprinting) e.turbo = Math.max(0, e.turbo - dt * 28);
     else if (defStanceHeld && len > 0.1) e.turbo = Math.max(0, e.turbo - dt * 12);
     else e.turbo = Math.min(100, e.turbo + dt * 19);
@@ -1568,15 +1645,16 @@ export class CourtEngine {
     let accel = 11.5;
 
     if (defStanceHeld) {
-      // Defensive slide speed & snap scale with lateral ability, hip fluidity, speed & stamina
       const staminaMult = e.turbo < 20 ? 0.62 : 1.0;
       const latSpd = 12.5 + (latAttr / 100) * 7.5 + (e.player.attrs.speed / 100) * 3.0;
       maxSpd = latSpd * staminaMult;
       accel = (11.0 + (hipAttr / 100) * 8.5) * staminaMult;
     }
 
-    const tx = len > 0 ? (ix / len) * maxSpd : 0;
-    const ty = len > 0 ? (iy / len) * maxSpd : 0;
+    const nx = rawLen > 1 ? ix / rawLen : ix;
+    const ny = rawLen > 1 ? iy / rawLen : iy;
+    const tx = rawLen > 0.05 ? nx * maxSpd : 0;
+    const ty = rawLen > 0.05 ? ny * maxSpd : 0;
     e.vx += (tx - e.vx) * Math.min(1, accel * dt);
     e.vy += (ty - e.vy) * Math.min(1, accel * dt);
 
@@ -1963,6 +2041,8 @@ export class CourtEngine {
       controlledName: controlled ? `#${controlled.player.jersey} ${controlled.player.lastName}` : '',
       controlledTurbo: controlled ? Math.round(controlled.turbo) : 100,
       hasBall: controlled && this.ball.holderId === controlled.id,
+      iconPassMode: !!this.iconPassMode,
+      iconPassMap: this.iconPassMode ? this.getIconPassMap().map(x => ({ btn: x.btn, label: x.label, color: x.color, name: x.entity.player.lastName })) : [],
       lastPbp: this.session.pbp[0]?.text || '',
     });
   }
