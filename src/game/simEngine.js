@@ -981,7 +981,8 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
       away: session.box.away,
     };
     // Keep shots & pbp on user games or recent playoff games to keep IndexedDB nimble
-    const isUserGame = homeTeam.id === league.userTeamId || awayTeam.id === league.userTeamId;
+    const userIds = Array.isArray(league.userTeamIds) && league.userTeamIds.length ? league.userTeamIds : [league.userTeamId];
+    const isUserGame = userIds.includes(homeTeam.id) || userIds.includes(awayTeam.id);
     if (isUserGame || isPlayoff) {
       game.shots = session.shots;
       game.pbp = session.pbp.slice(0, 120);
@@ -1137,7 +1138,8 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
         const capOvr = Math.max(p.potential || 92, p.ovr + 1);
         p.ovr = clamp(Math.max(p.ovr + 1, calcOvr), p.ovr, Math.min(97, capOvr));
         p.breakout.growthTicks = (p.breakout.growthTicks || 0) + 1;
-        if (p.breakout.growthTicks === 2 || p.teamId === league.userTeamId) {
+        const uIds = Array.isArray(league.userTeamIds) && league.userTeamIds.length ? league.userTeamIds : [league.userTeamId];
+        if (p.breakout.growthTicks === 2 || uIds.includes(p.teamId)) {
           league.news.unshift({
             id: nextId('nw'),
             day: league.currentDay,
@@ -1185,6 +1187,7 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
 
   // Tick down existing injuries and small chance of minor injury on played teams
   const injuries = ['Ankle Sprain', 'Sore Knee', 'Hamstring Tightness', 'Calf Strain', 'Wrist Sprain', 'Back Spasms'];
+  const controlledIds = Array.isArray(league.userTeamIds) && league.userTeamIds.length ? league.userTeamIds : [league.userTeamId];
   for (const teamId of [homeTeam.id, awayTeam.id]) {
     for (const p of league.players) {
       if (p.teamId !== teamId) continue;
@@ -1195,7 +1198,7 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
         const gLeft = Math.floor(rand(2, 11));
         const type = pick(injuries);
         p.injury = { type, gamesLeft: gLeft };
-        if (teamId === league.userTeamId || p.ovr >= 85) {
+        if (controlledIds.includes(teamId) || p.ovr >= 85) {
           league.news.unshift({
             id: nextId('nw'),
             day: league.currentDay,

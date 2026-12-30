@@ -1,8 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeftRight, Sparkles, CheckCircle2, AlertCircle } from 'lucide-react';
 import { evaluateTrade, executeTrade, findTradeOffers, TRADE_DEADLINE_DAY } from '../game/franchiseEngine.js';
 import { calcPlayerTradeValue, fmtMoney } from '../game/analytics.js';
-import { TeamSwatch, OvrPill } from './Shared.jsx';
+import { TeamSwatch, OvrPill, ConfirmDialog } from './Shared.jsx';
 
 export function TradeView({ league, preselectedShopId = null, onLeagueMutated, onNotify }) {
   const userTeam = league.teams.find(t => t.id === league.userTeamId);
@@ -15,8 +15,19 @@ export function TradeView({ league, preselectedShopId = null, onLeagueMutated, o
   const [picksB, setPicksB] = useState([]);
   const [shopResults, setShopResults] = useState(null);
   const [shopPlayerId, setShopPlayerId] = useState(preselectedShopId || '');
+  const [confirmTrade, setConfirmTrade] = useState(null);
 
-  const partner = league.teams.find(t => t.id === partnerId);
+  useEffect(() => {
+    setOutA([]);
+    setOutB([]);
+    setPicksA([]);
+    setPicksB([]);
+    setShopResults(null);
+    setShopPlayerId('');
+    setPartnerId(prev => (prev === userTeam.id ? (otherTeams[0]?.id || 'LAL') : prev));
+  }, [userTeam.id]);
+
+  const partner = league.teams.find(t => t.id === partnerId) || otherTeams[0];
   const myPlayers = league.players.filter(p => p.teamId === userTeam.id).sort((a, b) => b.ovr - a.ovr);
   const partnerPlayers = league.players.filter(p => p.teamId === partnerId).sort((a, b) => b.ovr - a.ovr);
   const myPicks = league.draftPicks.filter(pk => pk.ownerTeamId === userTeam.id).sort((a, b) => a.year - b.year || a.round - b.round);
@@ -36,13 +47,23 @@ export function TradeView({ league, preselectedShopId = null, onLeagueMutated, o
     setPicksB([]);
   };
 
-  const handleExecute = () => {
+  const doExecute = () => {
     if (!evaluation.accepted) return;
     if (executeTrade(league, evaluation, userTeam.id, partnerId)) {
       onNotify(`Trade completed with ${partner.name}!`);
       setOutA([]); setOutB([]); setPicksA([]); setPicksB([]);
       onLeagueMutated();
     }
+  };
+
+  const handleExecute = () => {
+    if (!evaluation.accepted) return;
+    setConfirmTrade({
+      title: 'Complete Trade?',
+      message: `Are you sure you want to finalize this trade between ${userTeam.abbr} and ${partner.abbr}?`,
+      confirmLabel: 'Yes, Complete Trade',
+      onConfirm: () => { setConfirmTrade(null); doExecute(); },
+    });
   };
 
   const handleShop = (pid = shopPlayerId) => {
@@ -54,12 +75,20 @@ export function TradeView({ league, preselectedShopId = null, onLeagueMutated, o
   };
 
   const handleAcceptShop = (offer) => {
-    if (executeTrade(league, offer.eval, userTeam.id, offer.teamId)) {
-      onNotify(`Accepted offer from ${offer.team.name}!`);
-      setShopResults(null);
-      setOutA([]); setOutB([]); setPicksA([]); setPicksB([]);
-      onLeagueMutated();
-    }
+    setConfirmTrade({
+      title: `Accept Offer from ${offer.team.name}?`,
+      message: `Are you sure you want to complete this trade with ${offer.team.city} ${offer.team.name}?`,
+      confirmLabel: 'Yes, Accept Trade',
+      onConfirm: () => {
+        setConfirmTrade(null);
+        if (executeTrade(league, offer.eval, userTeam.id, offer.teamId)) {
+          onNotify(`Accepted offer from ${offer.team.name}!`);
+          setShopResults(null);
+          setOutA([]); setOutB([]); setPicksA([]); setPicksB([]);
+          onLeagueMutated();
+        }
+      },
+    });
   };
 
   const deadlinePassed = league.phase === 'regular' && league.currentDay > TRADE_DEADLINE_DAY;
@@ -276,6 +305,15 @@ export function TradeView({ league, preselectedShopId = null, onLeagueMutated, o
           ))}
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(confirmTrade)}
+        title={confirmTrade?.title}
+        message={confirmTrade?.message}
+        confirmLabel={confirmTrade?.confirmLabel}
+        danger={confirmTrade?.danger}
+        onConfirm={() => confirmTrade?.onConfirm?.()}
+        onCancel={() => setConfirmTrade(null)}
+      />
     </div>
   );
 }

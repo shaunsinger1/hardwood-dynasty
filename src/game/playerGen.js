@@ -743,7 +743,11 @@ export function seedSeasonBreakouts(players, seasonYear) {
   }
 }
 
-export function createNewLeague({ userTeamId = 'BOS', seasonYear = 2026, difficulty = 'Pro', quarterMinutes = 12 } = {}) {
+export function createNewLeague({ userTeamId = 'BOS', userTeamIds = null, seasonYear = 2026, difficulty = 'Pro', quarterMinutes = 12 } = {}) {
+  const controlledIds = Array.from(new Set(
+    Array.isArray(userTeamIds) && userTeamIds.length > 0 ? userTeamIds : [userTeamId]
+  ));
+  const activeTeamId = controlledIds[0] || userTeamId || 'BOS';
   const usedNames = new Set();
   const offKeys = Object.keys(OFF_SCHEMES);
   const defKeys = Object.keys(DEF_SCHEMES);
@@ -823,7 +827,8 @@ export function createNewLeague({ userTeamId = 'BOS', seasonYear = 2026, difficu
     seasonYear,
     currentDay: 1,
     phase: 'regular', // 'regular' | 'playin' | 'playoffs' | 'awards' | 'lottery' | 'draft' | 'freeagency' | 'progression'
-    userTeamId,
+    userTeamId: activeTeamId,
+    userTeamIds: controlledIds,
     settings: {
       difficulty,      // 'Rookie' | 'Pro' | 'All-Star' | 'Hall of Fame'
       quarterMinutes,  // 2 | 4 | 6 | 12 (live playable clock)

@@ -41,8 +41,45 @@ export function getMaxRegularDay(league) {
   return m;
 }
 
-export function getNextUserGame(league) {
-  const uid = league.userTeamId;
+export function getUserTeamIds(league) {
+  if (!league) return [];
+  if (Array.isArray(league.userTeamIds) && league.userTeamIds.length > 0) {
+    return league.userTeamIds;
+  }
+  return league.userTeamId ? [league.userTeamId] : [];
+}
+
+export function isUserControlledTeam(league, teamId) {
+  return getUserTeamIds(league).includes(teamId);
+}
+
+export function switchActiveUserTeam(league, teamId) {
+  if (!league || !teamId) return false;
+  const ids = getUserTeamIds(league);
+  if (!ids.includes(teamId)) return false;
+  league.userTeamIds = ids;
+  league.userTeamId = teamId;
+  return true;
+}
+
+export function toggleControlledTeam(league, teamId) {
+  if (!league || !teamId) return { ok: false, msg: 'Invalid team.' };
+  const ids = [...getUserTeamIds(league)];
+  if (ids.includes(teamId)) {
+    if (ids.length <= 1) return { ok: false, msg: 'You must control at least 1 franchise.' };
+    const next = ids.filter(id => id !== teamId);
+    league.userTeamIds = next;
+    if (league.userTeamId === teamId) league.userTeamId = next[0];
+    return { ok: true, controlled: false, msg: `Handed ${teamId} back to AI GM.` };
+  }
+  ids.push(teamId);
+  league.userTeamIds = ids;
+  league.userTeamId = teamId;
+  return { ok: true, controlled: true, msg: `Now controlling ${teamId} (${ids.length} franchises active)!` };
+}
+
+export function getNextUserGame(league, teamId = null) {
+  const uid = teamId || league.userTeamId;
   return league.schedule
     .filter(g => !g.played && (g.homeId === uid || g.awayId === uid))
     .sort((a, b) => a.day - b.day)[0] || null;
@@ -86,10 +123,11 @@ export function simCurrentDay(league) {
 
 export function simDays(league, n = 7, stopAtUserGame = false) {
   let total = 0;
+  const userIds = getUserTeamIds(league);
   for (let i = 0; i < n; i++) {
     if (league.phase !== 'regular') break;
     if (stopAtUserGame && i > 0) {
-      const hasUserToday = league.schedule.some(g => g.type === 'regular' && !g.played && g.day === league.currentDay && (g.homeId === league.userTeamId || g.awayId === league.userTeamId));
+      const hasUserToday = league.schedule.some(g => g.type === 'regular' && !g.played && g.day === league.currentDay && (userIds.includes(g.homeId) || userIds.includes(g.awayId)));
       if (hasUserToday) break;
     }
     const r = simCurrentDay(league);
@@ -382,12 +420,14 @@ export function evaluateTrade(league, teamAId, teamBId, outAPlayerIds = [], outB
   const valOutForB = outB.reduce((s, p) => s + calcPlayerTradeValue(p, teamB.status), 0) +
                      picksB.reduce((s, pk) => s + calcPickTradeValue(pk, league.teams, league.seasonYear), 0);
 
+  const bothUserControlled = isUserControlledTeam(league, teamAId) && isUserControlledTeam(league, teamBId);
   const ratio = valOutForB > 0 ? valInForB / valOutForB : 1.5;
-  const accepted = capErrors.length === 0 && ratio >= 0.96;
+  const accepted = capErrors.length === 0 && (bothUserControlled || ratio >= 0.96);
 
   let reason = capErrors[0] || '';
   if (!reason) {
-    if (ratio >= 1.15) reason = `${teamB.name} love this package and would accept immediately.`;
+    if (bothUserControlled) reason = `Both ${teamA.abbr} and ${teamB.abbr} are user-controlled — trade approved!`;
+    else if (ratio >= 1.15) reason = `${teamB.name} love this package and would accept immediately.`;
     else if (ratio >= 0.96) reason = `Fair value for ${teamB.name} (${teamB.status}). They agree to the deal!`;
     else if (ratio >= 0.80) reason = `Close! ${teamB.name} want slightly more value (add a pick or upgrade talent).`;
     else reason = `${teamB.name} decline — incoming value falls short of what they're giving up.`;
@@ -441,9 +481,10 @@ export function findTradeOffers(league, userPlayerId) {
   if (!userP || userP.teamId !== league.userTeamId) return [];
   const offers = [];
   const mySal = userP.contract?.salary || 0;
+  const userIds = getUserTeamIds(league);
 
   for (const t of league.teams) {
-    if (t.id === league.userTeamId) continue;
+    if (userIds.includes(t.id)) continue;
     const tVal = calcPlayerTradeValue(userP, t.status);
     const roster = league.players.filter(p => p.teamId === t.id).sort((a, b) => b.ovr - a.ovr);
     // Find a similar-salary player or combo
@@ -472,8 +513,9 @@ export function findTradeOffers(league, userPlayerId) {
 }
 
 function runMinorAITrade(league) {
-  const buyers = league.teams.filter(t => t.id !== league.userTeamId && (t.status === 'Contender' || t.status === 'Buyer'));
-  const sellers = league.teams.filter(t => t.id !== league.userTeamId && t.status === 'Rebuilder');
+  const userIds = getUserTeamIds(league);
+  const buyers = league.teams.filter(t => !userIds.includes(t.id) && (t.status === 'Contender' || t.status === 'Buyer'));
+  const sellers = league.teams.filter(t => !userIds.includes(t.id) && t.status === 'Rebuilder');
   if (!buyers.length || !sellers.length) return;
   const b = pick(buyers);
   const s = pick(sellers);
@@ -515,25 +557,65 @@ export function finalizeAwardsAndArchive(league) {
   if (awards.finalsMvpId) stamp(awards.finalsMvpId, 'Finals MVP');
   awards.allNbaIds.slice(0, 5).forEach(id => stamp(id, 'All-NBA 1st'));
 
+  const teamStatsMap = new Map(league.teams.map(t => [t.id, t.stats ? {
+    gp: t.stats.gp || 0,
+    fgm: t.stats.fgm || 0,
+    fga: t.stats.fga || 0,
+    fta: t.stats.fta || 0,
+    oreb: t.stats.oreb || 0,
+    dreb: t.stats.dreb || 0,
+    tov: t.stats.tov || 0,
+    oppFga: t.stats.oppFga || 0,
+    oppTpa: t.stats.oppTpa || 0,
+    oppOreb: t.stats.oppOreb || 0,
+    oppDreb: t.stats.oppDreb || 0,
+    poss: t.stats.poss || 0,
+  } : null]));
+
   for (const p of league.players) {
     if (p.seasonStats && p.seasonStats.gp > 0) {
+      const s = p.seasonStats;
       p.careerStats.push({
         year: league.seasonYear,
+        age: p.age,
+        pos: p.pos,
         teamId: p.teamId,
-        gp: p.seasonStats.gp,
-        min: p.seasonStats.min,
-        pts: p.seasonStats.pts,
-        reb: p.seasonStats.reb,
-        ast: p.seasonStats.ast,
-        stl: p.seasonStats.stl,
-        blk: p.seasonStats.blk,
-        tov: p.seasonStats.tov,
-        fgm: p.seasonStats.fgm,
-        fga: p.seasonStats.fga,
-        tpm: p.seasonStats.tpm,
-        tpa: p.seasonStats.tpa,
-        ftm: p.seasonStats.ftm,
-        fta: p.seasonStats.fta,
+        gp: s.gp || 0,
+        gs: s.gs || 0,
+        min: s.min || 0,
+        pts: s.pts || 0,
+        oreb: s.oreb || 0,
+        dreb: s.dreb || 0,
+        reb: s.reb || 0,
+        ast: s.ast || 0,
+        stl: s.stl || 0,
+        blk: s.blk || 0,
+        tov: s.tov || 0,
+        pf: s.pf || 0,
+        fgm: s.fgm || 0,
+        fga: s.fga || 0,
+        tpm: s.tpm || 0,
+        tpa: s.tpa || 0,
+        ftm: s.ftm || 0,
+        fta: s.fta || 0,
+        plusMinus: s.plusMinus || 0,
+        defFga: s.defFga || 0,
+        defFgm: s.defFgm || 0,
+        defRimFga: s.defRimFga || 0,
+        defRimFgm: s.defRimFgm || 0,
+        def3Fga: s.def3Fga || 0,
+        def3Fgm: s.def3Fgm || 0,
+        blowByAllowed: s.blowByAllowed || 0,
+        poaMatchups: s.poaMatchups || 0,
+        deflections: s.deflections || 0,
+        contestedShots: s.contestedShots || 0,
+        drives: s.drives || 0,
+        blowBys: s.blowBys || 0,
+        potentialAst: s.potentialAst || 0,
+        looseBallsRecovered: s.looseBallsRecovered || 0,
+        andOnes: s.andOnes || 0,
+        dunks: s.dunks || 0,
+        teamStats: teamStatsMap.get(p.teamId) || null,
       });
     }
   }
@@ -664,7 +746,7 @@ export function makeDraftSelection(league, prospectId) {
   slot.selectedOvr = prospect.ovr;
   league.draftPickIndex += 1;
 
-  if (slot.pick <= 5 || slot.teamId === league.userTeamId) {
+  if (slot.pick <= 5 || isUserControlledTeam(league, slot.teamId)) {
     league.news.unshift({
       id: nextId('nw'),
       day: league.currentDay,
@@ -697,7 +779,12 @@ export function simUntilUserPick(league) {
   let safety = 0;
   while (league.phase === 'draft' && safety < 65) {
     const slot = league.draftOrder?.[league.draftPickIndex];
-    if (!slot || slot.teamId === league.userTeamId) break;
+    if (!slot || isUserControlledTeam(league, slot.teamId)) {
+      if (slot && isUserControlledTeam(league, slot.teamId)) {
+        league.userTeamId = slot.teamId;
+      }
+      break;
+    }
     simNextDraftPick(league);
     safety++;
   }
@@ -813,10 +900,11 @@ export function simFreeAgencyAI(league) {
   // AI teams aggressively fill rosters and sign top remaining FAs
   const freeAgents = league.players.filter(p => !p.teamId).sort((a, b) => b.ovr - a.ovr);
   let signed = 0;
+  const userIds = getUserTeamIds(league);
   for (const fa of freeAgents) {
     if (fa.ovr < 68 && Math.random() < 0.5) continue;
     const suitors = league.teams
-      .filter(t => t.id !== league.userTeamId)
+      .filter(t => !userIds.includes(t.id))
       .filter(t => league.players.filter(x => x.teamId === t.id).length < CAP.ROSTER_MAX)
       .sort((a, b) => getTeamPayroll(league.players, a.id) - getTeamPayroll(league.players, b.id));
     if (!suitors.length) break;
@@ -847,7 +935,7 @@ export function simFreeAgencyAI(league) {
       }
       need--;
     }
-    if (t.id !== league.userTeamId) autoAssignRotation(league.players.filter(x => x.teamId === t.id));
+    if (!userIds.includes(t.id)) autoAssignRotation(league.players.filter(x => x.teamId === t.id));
   }
 
   league.faDay = (league.faDay || 1) + 1;
@@ -910,7 +998,7 @@ export function runProgressionAndStartNextSeason(league) {
     p.injury = null;
     p.fatigue = 0;
 
-    if (p.teamId === league.userTeamId || Math.abs(p.ovr - oldOvr) >= 4) {
+    if (isUserControlledTeam(league, p.teamId) || Math.abs(p.ovr - oldOvr) >= 4) {
       progressionLog.push({ id: p.id, name: p.name, teamId: p.teamId, pos: p.pos, age: p.age, oldOvr, newOvr: p.ovr, diff: p.ovr - oldOvr });
     }
     return true;
@@ -964,7 +1052,7 @@ export function runProgressionAndStartNextSeason(league) {
   league.awardsThisYear = null;
   seedSeasonBreakouts(league.players, newYear);
   league.lastProgression = progressionLog
-    .filter(x => x.teamId === league.userTeamId)
+    .filter(x => isUserControlledTeam(league, x.teamId))
     .sort((a, b) => b.diff - a.diff);
 
   league.news.unshift({

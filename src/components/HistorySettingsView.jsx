@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
-import { Trophy, Download, Upload, Save, Keyboard, RotateCcw } from 'lucide-react';
+import { Trophy, Download, Upload, Save, Keyboard, RotateCcw, Users } from 'lucide-react';
 import { exportLeagueJSON, exportRosterJSON, importJSONFile } from '../game/storage.js';
+import { getUserTeamIds } from '../game/franchiseEngine.js';
 import { TeamSwatch } from './Shared.jsx';
 import { ControllerSettingsPanel } from './ControllerSettingsPanel.jsx';
 import { getTouchControlsMode, setTouchControlsMode } from './TouchControlsOverlay.jsx';
@@ -9,12 +10,15 @@ export function HistorySettingsView({
   league,
   onSaveNow,
   onUpdateSettings,
+  onSwitchTeam,
+  onToggleControlledTeam,
   onImportRosterOrSave,
   onReturnToTitle,
   onNotify,
 }) {
   const fileRef = useRef(null);
   const champsBoard = [...league.teams].filter(t => (t.championships || 0) > 0).sort((a, b) => b.championships - a.championships);
+  const controlledIds = getUserTeamIds(league);
 
   const handleImport = async (e) => {
     const file = e.target.files?.[0];
@@ -33,6 +37,64 @@ export function HistorySettingsView({
 
   return (
     <div className="stack-lg">
+      {/* Multi-Team Franchise Control */}
+      <div className="panel panel-pad stack-md">
+        <div className="row-between row-wrap">
+          <div>
+            <div className="panel-title"><Users size={16} className="text-gold" /> Controlled Franchises ({controlledIds.length})</div>
+            <div className="text-muted" style={{ fontSize: 12, marginTop: 2 }}>
+              Control multiple teams in the same franchise. Click a team below to add/remove user control, or click an active pill in the top bar to switch anytime.
+            </div>
+          </div>
+          <div className="row-wrap" style={{ gap: 6 }}>
+            {controlledIds.map(id => {
+              const t = getTeam(id);
+              const isActive = league.userTeamId === id;
+              return (
+                <button
+                  key={id}
+                  className={`btn btn-sm ${isActive ? 'btn-primary' : ''}`}
+                  onClick={() => onSwitchTeam?.(id)}
+                  title={isActive ? 'Currently active team' : `Switch active control to ${id}`}
+                >
+                  <TeamSwatch team={t} size="sm" />
+                  <span>{id}</span>
+                  {isActive && <span style={{ fontSize: 9.5, opacity: 0.9 }}>ACTIVE</span>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 8, maxHeight: 220, overflowY: 'auto', paddingRight: 4 }}>
+          {league.teams.map(t => {
+            const isCtrl = controlledIds.includes(t.id);
+            const isAct = league.userTeamId === t.id;
+            return (
+              <button
+                key={t.id}
+                onClick={() => onToggleControlledTeam?.(t.id)}
+                style={{
+                  display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6,
+                  padding: '6px 9px', borderRadius: 8, cursor: 'pointer', textAlign: 'left',
+                  background: isAct ? 'var(--accent-gold-soft)' : isCtrl ? 'rgba(66,184,131,0.12)' : 'rgba(255,250,240,0.025)',
+                  border: isAct ? '1px solid rgba(229,163,67,0.7)' : isCtrl ? '1px solid rgba(66,184,131,0.5)' : '1px solid var(--border-subtle)',
+                }}
+              >
+                <div className="row" style={{ gap: 6, minWidth: 0 }}>
+                  <TeamSwatch team={t} size="sm" />
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {t.abbr} {t.record.wins}-{t.record.losses}
+                  </span>
+                </div>
+                <span className={`tag ${isCtrl ? 'tag-win' : ''}`} style={{ fontSize: 9, padding: '1px 5px' }}>
+                  {isCtrl ? 'USER' : 'AI'}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* League History */}
       <div className="grid-asymmetric">
         <div className="panel">

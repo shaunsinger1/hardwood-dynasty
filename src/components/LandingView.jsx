@@ -10,6 +10,7 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
   const [mode, setMode] = useState('home'); // 'home' | 'new' | 'quick'
   const [showControls, setShowControls] = useState(false);
   const [selectedTeam, setSelectedTeam] = useState('BOS');
+  const [selectedTeams, setSelectedTeams] = useState(['BOS']);
   const [oppTeam, setOppTeam] = useState('LAL');
   const [difficulty, setDifficulty] = useState('Pro');
   const [quarterMinutes, setQuarterMinutes] = useState(12);
@@ -17,6 +18,16 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
   const fileRef = useRef(null);
 
   const visibleTeams = TEAM_TEMPLATES.filter(t => confFilter === 'All' || t.conf === confFilter);
+
+  const toggleFranchiseTeam = (teamId) => {
+    setSelectedTeams(prev => {
+      if (prev.includes(teamId)) {
+        if (prev.length <= 1) return prev;
+        return prev.filter(id => id !== teamId);
+      }
+      return [...prev, teamId];
+    });
+  };
 
   const handleImport = async (e) => {
     const file = e.target.files?.[0];
@@ -28,6 +39,11 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
       alert('Could not parse JSON file. Make sure it is a valid Hardwood Dynasty save or roster file.');
     }
     e.target.value = '';
+  };
+
+  const formatSaveTeams = (s) => {
+    const ids = Array.isArray(s.userTeamIds) && s.userTeamIds.length ? s.userTeamIds : [s.userTeamId];
+    return ids.join(' + ');
   };
 
   return (
@@ -79,7 +95,7 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
                 )}
                 {saves.length > 0 && (
                   <button className="btn btn-lg btn-win" onClick={() => onLoadSave(saves[0].id)}>
-                    <Play size={16} /> Continue ({saves[0].userTeamId} · {saves[0].seasonYear})
+                    <Play size={16} /> Continue ({formatSaveTeams(saves[0])} · {saves[0].seasonYear})
                   </button>
                 )}
               </div>
@@ -95,8 +111,8 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
 
               <div className="row-wrap" style={{ gap: 22, paddingTop: 4, color: 'rgba(243,241,237,0.6)', fontSize: 12.5 }}>
                 <span>Spacing &amp; Shooter Gravity</span>
-                <span>Full NBA Fouls &amp; Bonus</span>
-                <span>Controller, Keyboard &amp; Touch</span>
+                <span>Multi-Team Franchise Control</span>
+                <span>Editable Ratings &amp; Tendencies</span>
               </div>
             </div>
 
@@ -105,12 +121,16 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
                 <div className="eyebrow">Saved Dynasties</div>
                 {saves.slice(0, 4).map(s => {
                   const t = TEAM_TEMPLATES.find(x => x.id === s.userTeamId);
+                  const teamIds = Array.isArray(s.userTeamIds) && s.userTeamIds.length ? s.userTeamIds : [s.userTeamId];
                   return (
                     <div key={s.id} className="row-between" style={{ padding: '10px 12px', borderRadius: 8, background: 'rgba(255,250,240,0.035)', border: '1px solid var(--border-subtle)' }}>
                       <div className="row" style={{ gap: 10, cursor: 'pointer', flex: 1 }} onClick={() => onLoadSave(s.id)}>
                         <TeamSwatch team={t} />
                         <div>
-                          <div style={{ fontWeight: 600, fontSize: 13 }}>{t ? `${t.city} ${t.name}` : s.name}</div>
+                          <div style={{ fontWeight: 600, fontSize: 13 }}>
+                            {teamIds.length > 1 ? teamIds.join(' & ') : (t ? `${t.city} ${t.name}` : s.name)}
+                            {teamIds.length > 1 && <span className="tag tag-gold" style={{ marginLeft: 6, fontSize: 9.5 }}>{teamIds.length} Teams</span>}
+                          </div>
                           <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                             {s.seasonYear} · {s.phase.toUpperCase()} · Day {s.currentDay}
                           </div>
@@ -132,8 +152,10 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
           <div className="panel panel-pad stack-md" style={{ background: 'rgba(18,22,28,0.92)', backdropFilter: 'blur(16px)' }}>
             <div className="row-between row-wrap">
               <div>
-                <h2 className="font-display" style={{ fontSize: 32, fontWeight: 800, textTransform: 'uppercase' }}>Select Your Franchise</h2>
-                <p className="text-secondary" style={{ fontSize: 13 }}>Every team has its own market size, arena, coach ratings, cap situation, and championship window.</p>
+                <h2 className="font-display" style={{ fontSize: 32, fontWeight: 800, textTransform: 'uppercase' }}>Select Your Franchise{selectedTeams.length > 1 ? 's' : ''}</h2>
+                <p className="text-secondary" style={{ fontSize: 13 }}>
+                  Click one team—or click multiple teams to run 2+ franchises at once and toggle between them anytime.
+                </p>
               </div>
               <div className="row" style={{ gap: 10 }}>
                 <div className="seg-tabs">
@@ -145,25 +167,53 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(195px, 1fr))', gap: 10, maxHeight: 410, overflowY: 'auto', paddingRight: 4 }}>
+            <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+              <span className="eyebrow">Controlled ({selectedTeams.length}):</span>
+              {selectedTeams.map((tid, idx) => {
+                const t = TEAM_TEMPLATES.find(x => x.id === tid);
+                return (
+                  <span
+                    key={tid}
+                    className="tag tag-gold"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 8px', cursor: selectedTeams.length > 1 ? 'pointer' : 'default' }}
+                    onClick={() => selectedTeams.length > 1 && toggleFranchiseTeam(tid)}
+                    title={selectedTeams.length > 1 ? 'Click to remove team' : 'Primary team'}
+                  >
+                    <TeamSwatch team={t} size="sm" />
+                    <strong>{tid}</strong>{idx === 0 ? ' (Primary)' : ''} {selectedTeams.length > 1 ? '×' : ''}
+                  </span>
+                );
+              })}
+              <span className="text-muted" style={{ fontSize: 11.5 }}>
+                (You can also add or remove teams anytime during your franchise)
+              </span>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(195px, 1fr))', gap: 10, maxHeight: 370, overflowY: 'auto', paddingRight: 4 }}>
               {visibleTeams.map(t => {
-                const active = selectedTeam === t.id;
+                const idx = selectedTeams.indexOf(t.id);
+                const active = idx >= 0;
                 return (
                   <button
                     key={t.id}
-                    onClick={() => setSelectedTeam(t.id)}
+                    onClick={() => toggleFranchiseTeam(t.id)}
                     style={{
-                      display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', textAlign: 'left',
+                      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '10px 12px', textAlign: 'left',
                       borderRadius: 10, cursor: 'pointer',
                       background: active ? 'var(--accent-gold-soft)' : 'rgba(255,250,240,0.03)',
-                      border: active ? '1px solid rgba(229,163,67,0.6)' : '1px solid var(--border-subtle)',
+                      border: active ? '1px solid rgba(229,163,67,0.7)' : '1px solid var(--border-subtle)',
                     }}
                   >
-                    <TeamSwatch team={t} />
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--text-primary)' }}>{t.city}</div>
-                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{t.name} · <span style={{ textTransform: 'capitalize' }}>{t.tier}</span></div>
+                    <div className="row" style={{ gap: 10, minWidth: 0 }}>
+                      <TeamSwatch team={t} />
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--text-primary)' }}>{t.city}</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{t.name} · <span style={{ textTransform: 'capitalize' }}>{t.tier}</span></div>
+                      </div>
                     </div>
+                    {active && (
+                      <span className="tag tag-gold" style={{ fontSize: 9.5, flexShrink: 0 }}>#{idx + 1}</span>
+                    )}
                   </button>
                 );
               })}
@@ -190,8 +240,11 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
                   </select>
                 </div>
               </div>
-              <button className="btn btn-primary btn-lg" onClick={() => onStartNew({ userTeamId: selectedTeam, difficulty, quarterMinutes })}>
-                <Trophy size={16} /> Launch {selectedTeam} Dynasty
+              <button
+                className="btn btn-primary btn-lg"
+                onClick={() => onStartNew({ userTeamId: selectedTeams[0], userTeamIds: selectedTeams, difficulty, quarterMinutes })}
+              >
+                <Trophy size={16} /> Launch {selectedTeams.join(' + ')} Dynasty
               </button>
             </div>
           </div>

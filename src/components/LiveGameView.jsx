@@ -7,7 +7,7 @@ import { CourtEngine, PLAY_NAMES, CAMERA_ANGLES, loadCameraConfig } from '../gam
 import { simPossession, simQuarter, simToEnd, finalizeSession } from '../game/simEngine.js';
 import { sfx } from '../game/soundEngine.js';
 import { calcGameScore } from '../game/analytics.js';
-import { TeamSwatch, ShotChart } from './Shared.jsx';
+import { TeamSwatch, ShotChart, ConfirmDialog } from './Shared.jsx';
 import { ControllerSettingsPanel } from './ControllerSettingsPanel.jsx';
 import { ControlsGuideModal } from './ControlsGuideModal.jsx';
 import {
@@ -72,6 +72,7 @@ export function LiveGameView({
   const [showPauseDrawer, setShowPauseDrawer] = useState(false);
   const [showControllerSetup, setShowControllerSetup] = useState(false);
   const [showControlsGuide, setShowControlsGuide] = useState(false);
+  const [confirmAction, setConfirmAction] = useState(null);
   const [tutDone, setTutDone] = useState({});
   const [showTutorialPanel, setShowTutorialPanel] = useState(isTutorial);
   const [touchMode, setTouchMode] = useState(() => getTouchControlsMode());
@@ -210,7 +211,23 @@ export function LiveGameView({
       {/* Broadcast Scoreboard Bar */}
       <div className="scoreboard-bar">
         <div className="score-bug-team">
-          <button className="btn btn-sm btn-ghost" onClick={onExitWithoutSave} title="Back to Front Office">
+          <button
+            className="btn btn-sm btn-ghost"
+            onClick={() => {
+              if (hud.ended) {
+                onExitWithoutSave();
+              } else {
+                setConfirmAction({
+                  title: 'Exit Game Without Saving?',
+                  message: 'Are you sure you want to leave this game? Current game progress will not be saved.',
+                  confirmLabel: 'Yes, Exit Game',
+                  danger: true,
+                  onConfirm: () => { setConfirmAction(null); onExitWithoutSave(); },
+                });
+              }
+            }}
+            title="Back to Front Office"
+          >
             <ArrowLeft size={16} />
           </button>
           <TeamSwatch team={away} size="lg" />
@@ -263,7 +280,16 @@ export function LiveGameView({
               </button>
             )}
             {!hud.ended && (
-              <button className="btn btn-sm" onClick={handleSimRest}>
+              <button
+                className="btn btn-sm"
+                onClick={() => setConfirmAction({
+                  title: 'Sim Rest of Game?',
+                  message: 'Are you sure you want to simulate the rest of this game to the final buzzer?',
+                  confirmLabel: 'Yes, Sim Rest of Game',
+                  danger: true,
+                  onConfirm: () => { setConfirmAction(null); handleSimRest(); },
+                })}
+              >
                 <FastForward size={13} /> Sim End
               </button>
             )}
@@ -595,7 +621,18 @@ export function LiveGameView({
                 <button className="btn" onClick={() => setShowControllerSetup(true)}><Gamepad2 size={14} /> Controller Setup</button>
                 <button className="btn" onClick={() => setShowControlsGuide(true)}><BookOpen size={14} /> Controls &amp; Combos</button>
                 <button className="btn" onClick={() => { setShowPauseDrawer(false); setMode('simcast'); setSimRunning(true); }}>Switch to Simcast</button>
-                <button className="btn btn-danger" onClick={handleSimRest}>Sim Rest of Game</button>
+                <button
+                  className="btn btn-danger"
+                  onClick={() => setConfirmAction({
+                    title: 'Sim Rest of Game?',
+                    message: 'Are you sure you want to simulate the rest of this game to the final buzzer?',
+                    confirmLabel: 'Yes, Sim Rest of Game',
+                    danger: true,
+                    onConfirm: () => { setConfirmAction(null); handleSimRest(); },
+                  })}
+                >
+                  Sim Rest of Game
+                </button>
               </div>
             </div>
           </div>
@@ -680,6 +717,15 @@ export function LiveGameView({
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(confirmAction)}
+        title={confirmAction?.title}
+        message={confirmAction?.message}
+        confirmLabel={confirmAction?.confirmLabel}
+        danger={confirmAction?.danger}
+        onConfirm={() => confirmAction?.onConfirm?.()}
+        onCancel={() => setConfirmAction(null)}
+      />
     </div>
   );
 }

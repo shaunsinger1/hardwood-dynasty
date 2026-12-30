@@ -5,15 +5,17 @@ import {
   advanceToLottery, runDraftLottery, startDraft, scoutProspect, makeDraftSelection,
   simNextDraftPick, simUntilUserPick, simRemainingDraft,
   calcFreeAgentInterest, offerFreeAgentContract, simFreeAgencyAI, runProgressionAndStartNextSeason,
+  isUserControlledTeam,
 } from '../game/franchiseEngine.js';
 import { getScoutedProspectView, getTeamPayroll, fmtMoney, fmtHeight } from '../game/analytics.js';
 import { estimateFairSalary } from '../game/playerGen.js';
-import { TeamSwatch, OvrPill } from './Shared.jsx';
+import { TeamSwatch, OvrPill, ConfirmDialog } from './Shared.jsx';
 
 export function OffseasonView({ league, onLeagueMutated, onNotify, onSeasonStarted }) {
   const [offerAmounts, setOfferAmounts] = useState({});
   const [offerYears, setOfferYears] = useState({});
   const [faPos, setFaPos] = useState('ALL');
+  const [confirmCfg, setConfirmCfg] = useState(null);
 
   const phase = league.phase;
   const userTeam = league.teams.find(t => t.id === league.userTeamId);
@@ -185,7 +187,7 @@ export function OffseasonView({ league, onLeagueMutated, onNotify, onSeasonStart
                 {league.lotteryResults.map(r => {
                   const t = getTeam(r.teamId);
                   return (
-                    <tr key={r.slot} className={r.teamId === league.userTeamId ? 'user-row' : ''}>
+                    <tr key={r.slot} className={isUserControlledTeam(league, r.teamId) ? 'user-row' : ''}>
                       <td className="num font-display" style={{ fontSize: 20, fontWeight: 800, color: r.slot <= 4 ? 'var(--accent-gold)' : 'inherit' }}>#{r.slot}</td>
                       <td><div className="row" style={{ gap: 8 }}><TeamSwatch team={t} size="sm" /><span style={{ fontWeight: 600 }}>{t?.city} {t?.name}</span></div></td>
                       <td className="num text-muted">#{r.origRank}</td>
@@ -208,7 +210,7 @@ export function OffseasonView({ league, onLeagueMutated, onNotify, onSeasonStart
   if (phase === 'draft') {
     const slot = league.draftOrder?.[league.draftPickIndex];
     const onClockTeam = slot ? getTeam(slot.teamId) : null;
-    const isUserTurn = slot && slot.teamId === league.userTeamId;
+    const isUserTurn = slot && isUserControlledTeam(league, slot.teamId);
     const recentPicks = (league.draftOrder || []).slice(Math.max(0, league.draftPickIndex - 10), league.draftPickIndex).reverse();
     const avail = [...league.draftClass].sort((a, b) => a.mockRank - b.mockRank);
 
@@ -219,7 +221,7 @@ export function OffseasonView({ league, onLeagueMutated, onNotify, onSeasonStart
           <div className="row" style={{ gap: 14 }}>
             <TeamSwatch team={onClockTeam} size="lg" />
             <div>
-              <div className="eyebrow">{isUserTurn ? 'YOU ARE ON THE CLOCK!' : 'On The Clock'}</div>
+              <div className="eyebrow">{isUserTurn ? `YOU ARE ON THE CLOCK (${onClockTeam?.abbr})!` : 'On The Clock'}</div>
               <div className="font-display" style={{ fontSize: 28, fontWeight: 800 }}>
                 Pick #{slot?.pick} (R{slot?.round}) — {onClockTeam?.city} {onClockTeam?.name}
               </div>
@@ -228,8 +230,27 @@ export function OffseasonView({ league, onLeagueMutated, onNotify, onSeasonStart
           <div className="row-wrap">
             {!isUserTurn && <button className="btn btn-sm" onClick={() => { simNextDraftPick(league); onLeagueMutated(); }}>Sim Pick</button>}
             {!isUserTurn && <button className="btn btn-sm btn-primary" onClick={() => { simUntilUserPick(league); onLeagueMutated(); }}>Sim to My Pick</button>}
-            <button className="btn btn-sm" onClick={() => { simRemainingDraft(league); onLeagueMutated(); }}><FastForward size={13} /> Finish Draft</button>
+            <button
+              className="btn btn-sm"
+              onClick={() => setConfirmCfg({
+                title: 'Finish Entire Draft?',
+                message: 'Are you sure you want to auto-sim all remaining draft picks (including your teams’ remaining picks)?',
+                confirmLabel: 'Yes, Finish Draft',
+                onConfirm: () => { setConfirmCfg(null); simRemainingDraft(league); onLeagueMutated(); },
+              })}
+            >
+              <FastForward size={13} /> Finish Draft
+            </button>
           </div>
+          <ConfirmDialog
+            open={Boolean(confirmCfg)}
+            title={confirmCfg?.title}
+            message={confirmCfg?.message}
+            confirmLabel={confirmCfg?.confirmLabel}
+            danger={confirmCfg?.danger}
+            onConfirm={() => confirmCfg?.onConfirm?.()}
+            onCancel={() => setConfirmCfg(null)}
+          />
         </div>
 
         <div className="grid-asymmetric">

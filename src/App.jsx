@@ -1,16 +1,17 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import {
   LayoutDashboard, Users, Sliders, Calendar, BarChart3, ArrowLeftRight, Sparkles, History,
-  Menu, X, FastForward, Gamepad2, Save, CheckCircle2, ArrowLeft,
+  Menu, X, FastForward, Gamepad2, Save, CheckCircle2, ArrowLeft, Plus, Repeat,
 } from 'lucide-react';
 import { createNewLeague, autoAssignRotation, calcOverall, detectArchetype, deriveBadges, deriveTendencies, emptyStatsLine } from './game/playerGen.js';
 import { createGameSession, simulateGameInstant, commitGameResult } from './game/simEngine.js';
 import {
   simDays, simToEndOfRegular, simPlayInRound, simPlayoffRound, simEntirePlayoffs,
   simPlayoffGameInSeries, TRADE_DEADLINE_DAY, waivePlayer, extendPlayerContract, getNextUserGame,
+  getUserTeamIds, switchActiveUserTeam, toggleControlledTeam,
 } from './game/franchiseEngine.js';
 import { saveLeague, listLeagues, loadLeague, deleteLeague } from './game/storage.js';
-import { TeamSwatch, PlayerModal, BoxScoreModal } from './components/Shared.jsx';
+import { TeamSwatch, PlayerModal, BoxScoreModal, ConfirmDialog } from './components/Shared.jsx';
 import { LandingView } from './components/LandingView.jsx';
 import { LiveGameView } from './components/LiveGameView.jsx';
 import { FrontOfficeHub } from './components/FrontOfficeHub.jsx';
@@ -72,10 +73,22 @@ export default function App() {
 
   // Modals & UI helpers
   const [selectedPlayer, setSelectedPlayer] = useState(null);
+  const [selectedPlayerTab, setSelectedPlayerTab] = useState('overview');
   const [selectedGame, setSelectedGame] = useState(null);
   const [shopPreselect, setShopPreselect] = useState(null);
   const [progModal, setProgModal] = useState(null);
+  const [teamManagerOpen, setTeamManagerOpen] = useState(false);
+  const [confirmModal, setConfirmModal] = useState(null);
   const [toasts, setToasts] = useState([]);
+
+  const askConfirm = useCallback(({ title, message, confirmLabel = 'Yes, Continue', danger = false, onConfirm }) => {
+    setConfirmModal({ title, message, confirmLabel, danger, onConfirm });
+  }, []);
+
+  const openPlayerProfile = useCallback((p, tab = 'overview') => {
+    setSelectedPlayerTab(tab);
+    setSelectedPlayer(p);
+  }, []);
 
   const notify = useCallback((text) => {
     const id = Date.now() + Math.random();
@@ -125,30 +138,86 @@ export default function App() {
     }
   }, [refreshSaves]);
 
+  const handleSwitchTeam = useCallback((teamId) => {
+    mutateLeague(lg => {
+      switchActiveUserTeam(lg, teamId);
+    });
+    const t = leagueRef.current?.teams?.find(x => x.id === teamId);
+    notify(`Switched active control to ${t ? `${t.city} ${t.name}` : teamId}`);
+  }, [mutateLeague, notify]);
+
+  const handleCycleTeam = useCallback(() => {
+    const cur = leagueRef.current;
+    if (!cur) return;
+    const ids = getUserTeamIds(cur);
+    if (ids.length <= 1) {
+      setTeamManagerOpen(true);
+      return;
+    }
+    const idx = ids.indexOf(cur.userTeamId);
+    const nextId = ids[(idx + 1) % ids.length];
+    handleSwitchTeam(nextId);
+  }, [handleSwitchTeam]);
+
+  const handleToggleControlledTeam = useCallback((teamId) => {
+    let res = null;
+    mutateLeague(lg => {
+      res = toggleControlledTeam(lg, teamId);
+    });
+    if (res?.msg) notify(res.msg);
+  }, [mutateLeague, notify]);
+
+  const handleSavePlayer = useCallback((pid, patch) => {
+    let updatedName = '';
+    let updatedOvr = 0;
+    mutateLeague(lg => {
+      const p = lg.players.find(x => x.id === pid);
+      if (!p) return;
+      Object.assign(p, patch);
+      updatedName = p.name;
+      updatedOvr = p.ovr;
+    });
+    if (updatedName) notify(`Saved ratings & tendencies for ${updatedName} (${updatedOvr} OVR)!`);
+  }, [mutateLeague, notify]);
+
   // Start new dynasty
-  const handleStartNew = async ({ userTeamId, difficulty, quarterMinutes }) => {
-    const lg = createNewLeague({ userTeamId, difficulty, quarterMinutes });
+  const handleStartNew = async ({ userTeamId, userTeamIds, difficulty, quarterMinutes }) => {
+    const lg = createNewLeague({ userTeamId, userTeamIds, difficulty, quarterMinutes });
     await saveLeague(lg);
     await refreshSaves();
     setLeague(lg);
     setNav('hub');
-    notify(`Dynasty launched with ${userTeamId}!`);
+    const ids = getUserTeamIds(lg);
+    notify(`Dynasty launched with ${ids.join(' + ')}!`);
   };
 
   // Load saved dynasty
   const handleLoadSave = async (id) => {
     const lg = await loadLeague(id);
     if (lg) {
+      if (!Array.isArray(lg.userTeamIds) || lg.userTeamIds.length === 0) {
+        lg.userTeamIds = [lg.userTeamId];
+      }
       setLeague(lg);
       setNav('hub');
-      notify(`Loaded ${lg.userTeamId} (${lg.seasonYear})`);
+      notify(`Loaded ${lg.userTeamIds.join(' + ')} (${lg.seasonYear})`);
     }
   };
 
-  const handleDeleteSave = async (id) => {
-    await deleteLeague(id);
-    await refreshSaves();
-    notify('Save deleted.');
+  const handleDeleteSave = (id) => {
+    const target = saves.find(s => s.id === id);
+    askConfirm({
+      title: 'Delete Saved Dynasty?',
+      message: `Are you sure you want to permanently delete "${target ? `${target.userTeamId} (${target.seasonYear})` : 'this save'}"? This cannot be undone.`,
+      confirmLabel: 'Yes, Delete Save',
+      danger: true,
+      onConfirm: async () => {
+        setConfirmModal(null);
+        await deleteLeague(id);
+        await refreshSaves();
+        notify('Save deleted.');
+      },
+    });
   };
 
   // Import custom roster JSON or full save JSON
@@ -198,6 +267,9 @@ export default function App() {
       notify(`Imported custom roster (${lg.players.length} players)!`);
     } else if (data?.teams && data?.players && data?.schedule) {
       data.id = data.id || `imp_${Date.now()}`;
+      if (!Array.isArray(data.userTeamIds) || data.userTeamIds.length === 0) {
+        data.userTeamIds = [data.userTeamId];
+      }
       await saveLeague(data);
       await refreshSaves();
       setLeague(data);
@@ -232,7 +304,12 @@ export default function App() {
     const homeTeam = league.teams.find(t => t.id === game.homeId);
     const awayTeam = league.teams.find(t => t.id === game.awayId);
     const session = createGameSession({ game, homeTeam, awayTeam, allPlayers: league.players });
-    const userSide = game.homeId === league.userTeamId ? 'home' : game.awayId === league.userTeamId ? 'away' : 'spectate';
+    const controlledIds = getUserTeamIds(league);
+    let userSide = 'spectate';
+    if (game.homeId === league.userTeamId) userSide = 'home';
+    else if (game.awayId === league.userTeamId) userSide = 'away';
+    else if (controlledIds.includes(game.homeId)) userSide = 'home';
+    else if (controlledIds.includes(game.awayId)) userSide = 'away';
     setLiveSession({
       session,
       game,
@@ -321,19 +398,32 @@ export default function App() {
   // Show Title / Landing Screen
   if (!league) {
     return (
-      <LandingView
-        saves={saves}
-        onStartNew={handleStartNew}
-        onLoadSave={handleLoadSave}
-        onDeleteSave={handleDeleteSave}
-        onQuickPlay={handleQuickPlay}
-        onStartTutorial={handleStartTutorial}
-        onImportLeague={handleImport}
-      />
+      <>
+        <LandingView
+          saves={saves}
+          onStartNew={handleStartNew}
+          onLoadSave={handleLoadSave}
+          onDeleteSave={handleDeleteSave}
+          onQuickPlay={handleQuickPlay}
+          onStartTutorial={handleStartTutorial}
+          onImportLeague={handleImport}
+        />
+        <ConfirmDialog
+          open={Boolean(confirmModal)}
+          title={confirmModal?.title}
+          message={confirmModal?.message}
+          confirmLabel={confirmModal?.confirmLabel}
+          danger={confirmModal?.danger}
+          onConfirm={() => confirmModal?.onConfirm?.()}
+          onCancel={() => setConfirmModal(null)}
+        />
+      </>
     );
   }
 
-  const userTeam = league.teams.find(t => t.id === league.userTeamId);
+  const controlledIds = getUserTeamIds(league);
+  const controlledTeams = controlledIds.map(id => league.teams.find(t => t.id === id)).filter(Boolean);
+  const userTeam = league.teams.find(t => t.id === league.userTeamId) || controlledTeams[0] || league.teams[0];
   const nextGame = getNextUserGame(league);
   const isOffseason = ['awards', 'lottery', 'draft', 'freeagency'].includes(league.phase);
 
@@ -385,14 +475,34 @@ export default function App() {
         </div>
 
         <div className="sidebar-footer">
-          <div className="team-chip">
-            <TeamSwatch team={userTeam} />
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontWeight: 700, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{userTeam.name}</div>
-              <div className="tabular" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                {userTeam.record.wins}-{userTeam.record.losses} · Day {league.currentDay}
-              </div>
-            </div>
+          <div className="stack-sm" style={{ gap: 6 }}>
+            {controlledTeams.map(ct => {
+              const isAct = ct.id === userTeam.id;
+              return (
+                <div
+                  key={ct.id}
+                  className="team-chip"
+                  onClick={() => !isAct && handleSwitchTeam(ct.id)}
+                  style={{
+                    cursor: isAct ? 'default' : 'pointer',
+                    borderColor: isAct ? 'rgba(229,163,67,0.65)' : 'var(--border-subtle)',
+                    background: isAct ? 'rgba(229,163,67,0.10)' : 'rgba(255,250,240,0.025)',
+                  }}
+                  title={isAct ? 'Active franchise' : `Switch to ${ct.city} ${ct.name}`}
+                >
+                  <TeamSwatch team={ct} />
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontWeight: 700, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ct.name}</div>
+                    <div className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                      {ct.record.wins}-{ct.record.losses} {isAct ? `· Day ${league.currentDay}` : '· Tap to switch'}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+            <button className="btn btn-sm" style={{ width: '100%' }} onClick={() => setTeamManagerOpen(true)}>
+              <Plus size={12} /> {controlledTeams.length > 1 ? `Manage Teams (${controlledTeams.length})` : 'Add 2nd Team'}
+            </button>
           </div>
           <button className="btn btn-sm btn-ghost" style={{ width: '100%' }} onClick={async () => { await saveLeague(league); await refreshSaves(); notify('Dynasty saved to IndexedDB.'); }}>
             <Save size={13} /> Quick Save
@@ -421,12 +531,69 @@ export default function App() {
             </div>
           </div>
           <div className="topbar-right">
+            {/* Always-accessible Multi-Team Switcher / Instant Toggle */}
+            <div className="row" style={{ gap: 4, alignItems: 'center' }}>
+              {controlledTeams.length > 1 ? (
+                <>
+                  {controlledTeams.map(ct => {
+                    const isAct = ct.id === userTeam.id;
+                    return (
+                      <button
+                        key={ct.id}
+                        className={`btn btn-sm ${isAct ? 'btn-primary' : ''}`}
+                        style={{ padding: '4px 8px', gap: 5 }}
+                        onClick={() => !isAct && handleSwitchTeam(ct.id)}
+                        title={`Control ${ct.city} ${ct.name}`}
+                      >
+                        <TeamSwatch team={ct} size="sm" />
+                        <span>{ct.abbr}</span>
+                      </button>
+                    );
+                  })}
+                  <button
+                    className="btn btn-sm"
+                    style={{ padding: '4px 7px' }}
+                    onClick={handleCycleTeam}
+                    title="Quick Toggle Between Controlled Teams"
+                  >
+                    <Repeat size={13} />
+                  </button>
+                  <button
+                    className="btn btn-sm btn-ghost"
+                    style={{ padding: '4px 7px' }}
+                    onClick={() => setTeamManagerOpen(true)}
+                    title="Add or Remove Controlled Teams"
+                  >
+                    <Plus size={13} />
+                  </button>
+                </>
+              ) : (
+                <button
+                  className="btn btn-sm"
+                  onClick={() => setTeamManagerOpen(true)}
+                  title="Control a 2nd team in this franchise and toggle between them anytime"
+                >
+                  <TeamSwatch team={userTeam} size="sm" />
+                  <span>{userTeam.abbr}</span>
+                  <Plus size={12} />
+                  <span>2nd Team</span>
+                </button>
+              )}
+            </div>
             {league.phase === 'regular' && nextGame && (
               <>
                 <button className="btn btn-sm btn-primary" onClick={() => launchFranchiseGame(nextGame, 'play')}>
                   <Gamepad2 size={13} /> Play Next
                 </button>
-                <button className="btn btn-sm" onClick={() => { mutateLeague(lg => simDays(lg, 7, false)); notify('Simulated 1 week.'); }}>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => askConfirm({
+                    title: 'Simulate 1 Week?',
+                    message: 'Are you sure you want to simulate the next 7 days across the league?',
+                    confirmLabel: 'Yes, Sim Week',
+                    onConfirm: () => { setConfirmModal(null); mutateLeague(lg => simDays(lg, 7, false)); notify('Simulated 1 week.'); },
+                  })}
+                >
                   <FastForward size={13} /> Sim Week
                 </button>
               </>
@@ -436,7 +603,7 @@ export default function App() {
 
         <main className="page-body">
           <FranchiseErrorBoundary
-            resetKey={`${nav}_${selectedPlayer?.id || ''}_${selectedGame?.id || ''}`}
+            resetKey={`${nav}_${userTeam.id}_${selectedPlayer?.id || ''}_${selectedGame?.id || ''}`}
             onRecover={() => { setSelectedPlayer(null); setSelectedGame(null); setNav('hub'); }}
           >
           {nav === 'hub' && (
@@ -444,14 +611,48 @@ export default function App() {
               league={league}
               onPlayGame={(g) => launchFranchiseGame(g, 'play')}
               onSimcastGame={(g) => launchFranchiseGame(g, 'simcast')}
-              onQuickSimGame={handleQuickSimGame}
-              onSimDays={(n, stop) => { mutateLeague(lg => simDays(lg, n, stop)); notify(`Simulated ${n} day${n > 1 ? 's' : ''}.`); }}
-              onSimToDeadline={() => {
-                const days = Math.max(1, TRADE_DEADLINE_DAY - league.currentDay);
-                mutateLeague(lg => simDays(lg, days, false));
-                notify('Advanced to Trade Deadline!');
+              onQuickSimGame={(g) => askConfirm({
+                title: 'Quick Sim This Game?',
+                message: `Are you sure you want to simulate ${g.awayId} @ ${g.homeId} instead of playing it live?`,
+                confirmLabel: 'Yes, Quick Sim',
+                onConfirm: () => { setConfirmModal(null); handleQuickSimGame(g); },
+              })}
+              onSimDays={(n, stop) => {
+                if (n >= 7) {
+                  askConfirm({
+                    title: `Simulate ${n} Days?`,
+                    message: `Are you sure you want to simulate the next ${n} days of the regular season?`,
+                    confirmLabel: `Yes, Sim ${n} Days`,
+                    onConfirm: () => { setConfirmModal(null); mutateLeague(lg => simDays(lg, n, stop)); notify(`Simulated ${n} days.`); },
+                  });
+                } else {
+                  mutateLeague(lg => simDays(lg, n, stop));
+                  notify(`Simulated ${n} day${n > 1 ? 's' : ''}.`);
+                }
               }}
-              onSimToEndRegular={() => { mutateLeague(lg => simToEndOfRegular(lg)); notify('Regular season complete! Play-In Tournament set.'); setNav('standings'); }}
+              onSimToDeadline={() => askConfirm({
+                title: 'Sim to Trade Deadline?',
+                message: `Are you sure you want to simulate ahead to the Trade Deadline (Day ${TRADE_DEADLINE_DAY})?`,
+                confirmLabel: 'Yes, Sim to Deadline',
+                onConfirm: () => {
+                  setConfirmModal(null);
+                  const days = Math.max(1, TRADE_DEADLINE_DAY - league.currentDay);
+                  mutateLeague(lg => simDays(lg, days, false));
+                  notify('Advanced to Trade Deadline!');
+                },
+              })}
+              onSimToEndRegular={() => askConfirm({
+                title: 'Sim to End of Regular Season?',
+                message: 'Are you sure you want to simulate all remaining regular-season games straight to the Play-In Tournament?',
+                confirmLabel: 'Yes, Sim to Playoffs',
+                danger: true,
+                onConfirm: () => {
+                  setConfirmModal(null);
+                  mutateLeague(lg => simToEndOfRegular(lg));
+                  notify('Regular season complete! Play-In Tournament set.');
+                  setNav('standings');
+                },
+              })}
               onApplyAdaptiveRec={(rec) => {
                 mutateLeague(lg => {
                   const t = lg.teams.find(x => x.id === lg.userTeamId);
@@ -460,7 +661,7 @@ export default function App() {
                 notify('Applied Adaptive AI gameplan adjustments!');
               }}
               onOpenBoxScore={(g) => setSelectedGame(g)}
-              onOpenPlayer={(p) => setSelectedPlayer(p)}
+              onOpenPlayer={(p) => openPlayerProfile(p, 'overview')}
               onNavigate={(dest) => setNav(dest)}
             />
           )}
@@ -468,7 +669,8 @@ export default function App() {
           {nav === 'roster' && (
             <RosterView
               league={league}
-              onOpenPlayer={(p) => setSelectedPlayer(p)}
+              onOpenPlayer={(p) => openPlayerProfile(p, 'overview')}
+              onEditPlayer={(p) => openPlayerProfile(p, 'edit')}
               onToggleStarter={(pid) => {
                 mutateLeague(lg => {
                   const p = lg.players.find(x => x.id === pid);
@@ -487,9 +689,18 @@ export default function App() {
                   }
                 }, false);
               }}
-              onAutoBalance={() => {
-                mutateLeague(lg => autoAssignRotation(lg.players.filter(p => p.teamId === lg.userTeamId)));
-                notify('Rotation auto-balanced to 240 minutes.');
+              onAutoBalance={(tid) => {
+                const targetId = tid || league.userTeamId;
+                askConfirm({
+                  title: 'Auto-Balance Rotation?',
+                  message: `Are you sure you want to reset ${targetId}'s custom minutes and auto-balance the rotation to 240 minutes?`,
+                  confirmLabel: 'Yes, Auto-Balance',
+                  onConfirm: () => {
+                    setConfirmModal(null);
+                    mutateLeague(lg => autoAssignRotation(lg.players.filter(p => p.teamId === targetId)));
+                    notify('Rotation auto-balanced to 240 minutes.');
+                  },
+                });
               }}
               onUpdateFocus={(pid, focus) => {
                 mutateLeague(lg => {
@@ -517,9 +728,30 @@ export default function App() {
               league={league}
               onOpenBoxScore={(g) => setSelectedGame(g)}
               onPlayGame={(g) => launchFranchiseGame(g, 'play')}
-              onSimPlayIn={() => { mutateLeague(lg => simPlayInRound(lg)); notify('Play-In complete! Playoffs bracket locked.'); }}
-              onSimPlayoffRound={() => { mutateLeague(lg => simPlayoffRound(lg)); notify('Playoff round simulated.'); }}
-              onSimAllPlayoffs={() => { mutateLeague(lg => simEntirePlayoffs(lg)); notify('Champion crowned! Awards Ceremony ready.'); setNav('offseason'); }}
+              onSimPlayIn={() => askConfirm({
+                title: 'Sim Play-In Tournament?',
+                message: 'Are you sure you want to simulate the entire Play-In round?',
+                confirmLabel: 'Yes, Sim Play-In',
+                onConfirm: () => { setConfirmModal(null); mutateLeague(lg => simPlayInRound(lg)); notify('Play-In complete! Playoffs bracket locked.'); },
+              })}
+              onSimPlayoffRound={() => askConfirm({
+                title: 'Sim Current Playoff Round?',
+                message: 'Are you sure you want to simulate the rest of the current playoff round?',
+                confirmLabel: 'Yes, Sim Round',
+                onConfirm: () => { setConfirmModal(null); mutateLeague(lg => simPlayoffRound(lg)); notify('Playoff round simulated.'); },
+              })}
+              onSimAllPlayoffs={() => askConfirm({
+                title: 'Sim Entire Playoffs?',
+                message: 'Are you sure you want to simulate the entire postseason straight to the NBA Finals champion?',
+                confirmLabel: 'Yes, Sim Playoffs',
+                danger: true,
+                onConfirm: () => {
+                  setConfirmModal(null);
+                  mutateLeague(lg => simEntirePlayoffs(lg));
+                  notify('Champion crowned! Awards Ceremony ready.');
+                  setNav('offseason');
+                },
+              })}
               onSimSeriesGame={(sid) => {
                 mutateLeague(lg => {
                   const g = simPlayoffGameInSeries(lg, sid);
@@ -530,7 +762,7 @@ export default function App() {
           )}
 
           {nav === 'analytics' && (
-            <AnalyticsView league={league} onOpenPlayer={(p) => setSelectedPlayer(p)} />
+            <AnalyticsView league={league} onOpenPlayer={(p) => openPlayerProfile(p, 'overview')} />
           )}
 
           {nav === 'trades' && (
@@ -561,8 +793,16 @@ export default function App() {
               league={league}
               onSaveNow={async () => { await saveLeague(league); await refreshSaves(); notify('Dynasty saved.'); }}
               onUpdateSettings={(patch) => mutateLeague(lg => Object.assign(lg.settings, patch))}
+              onSwitchTeam={handleSwitchTeam}
+              onToggleControlledTeam={handleToggleControlledTeam}
               onImportRosterOrSave={handleImport}
-              onReturnToTitle={() => { setLeague(null); refreshSaves(); }}
+              onReturnToTitle={() => askConfirm({
+                title: 'Return to Title Screen?',
+                message: 'Are you sure you want to exit to the Title Screen? Your franchise is auto-saved.',
+                confirmLabel: 'Yes, Return to Title',
+                danger: true,
+                onConfirm: () => { setConfirmModal(null); setLeague(null); refreshSaves(); },
+              })}
               onNotify={notify}
             />
           )}
@@ -570,16 +810,18 @@ export default function App() {
         </main>
       </div>
 
-      {/* Global Player Modal */}
+      {/* Global Player Modal (with Full Attributes & Tendencies Editor) */}
       {selectedPlayer && (
         <FranchiseErrorBoundary
-          resetKey={`player_${selectedPlayer.id}`}
+          resetKey={`player_${selectedPlayer.id}_${selectedPlayerTab}`}
           onRecover={() => setSelectedPlayer(null)}
         >
           <PlayerModal
             player={league.players.find(p => p.id === selectedPlayer.id) || selectedPlayer}
             league={league}
+            initialTab={selectedPlayerTab}
             onClose={() => setSelectedPlayer(null)}
+            onSavePlayer={handleSavePlayer}
             onUpdateFocus={(pid, focus) => {
               mutateLeague(lg => {
                 const p = lg.players.find(x => x.id === pid);
@@ -606,6 +848,71 @@ export default function App() {
             }}
           />
         </FranchiseErrorBoundary>
+      )}
+
+      {/* Controlled Franchises Manager Modal */}
+      {teamManagerOpen && (
+        <div className="modal-backdrop" onClick={() => setTeamManagerOpen(false)}>
+          <div className="modal-card wide" onClick={e => e.stopPropagation()}>
+            <div className="panel-header" style={{ padding: '16px 20px' }}>
+              <div>
+                <div className="panel-title"><Users size={16} className="text-gold" /> Controlled Franchises ({controlledTeams.length})</div>
+                <div className="text-muted" style={{ fontSize: 12, marginTop: 2 }}>
+                  Toggle any team ON to control multiple franchises simultaneously, then switch between them anytime from the top bar.
+                </div>
+              </div>
+              <button className="btn btn-sm btn-primary" onClick={() => setTeamManagerOpen(false)}>Done</button>
+            </div>
+            <div className="panel-pad stack-md">
+              <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+                <span className="eyebrow">Active Switching:</span>
+                {controlledTeams.map(ct => {
+                  const isAct = ct.id === userTeam.id;
+                  return (
+                    <button
+                      key={ct.id}
+                      className={`btn btn-sm ${isAct ? 'btn-primary' : ''}`}
+                      onClick={() => handleSwitchTeam(ct.id)}
+                    >
+                      <TeamSwatch team={ct} size="sm" />
+                      <span>{ct.city} {ct.name}</span>
+                      {isAct && <span style={{ fontSize: 9.5, opacity: 0.9 }}>ACTIVE</span>}
+                    </button>
+                  );
+                })}
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(175px, 1fr))', gap: 8, maxHeight: 360, overflowY: 'auto', paddingRight: 4 }}>
+                {league.teams.map(t => {
+                  const isCtrl = controlledIds.includes(t.id);
+                  const isAct = t.id === userTeam.id;
+                  return (
+                    <button
+                      key={t.id}
+                      onClick={() => handleToggleControlledTeam(t.id)}
+                      style={{
+                        display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+                        padding: '8px 10px', borderRadius: 9, cursor: 'pointer', textAlign: 'left',
+                        background: isAct ? 'var(--accent-gold-soft)' : isCtrl ? 'rgba(66,184,131,0.12)' : 'rgba(255,250,240,0.03)',
+                        border: isAct ? '1px solid rgba(229,163,67,0.75)' : isCtrl ? '1px solid rgba(66,184,131,0.55)' : '1px solid var(--border-subtle)',
+                      }}
+                    >
+                      <div className="row" style={{ gap: 8, minWidth: 0 }}>
+                        <TeamSwatch team={t} size="sm" />
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 700, fontSize: 12.5, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.city} {t.name}</div>
+                          <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>{t.record.wins}-{t.record.losses} · {t.conf}</div>
+                        </div>
+                      </div>
+                      <span className={`tag ${isCtrl ? 'tag-win' : ''}`} style={{ fontSize: 9.5, flexShrink: 0 }}>
+                        {isCtrl ? 'USER' : 'AI'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Global Box Score Modal */}
@@ -642,6 +949,17 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Global Confirmation Dialog */}
+      <ConfirmDialog
+        open={Boolean(confirmModal)}
+        title={confirmModal?.title}
+        message={confirmModal?.message}
+        confirmLabel={confirmModal?.confirmLabel}
+        danger={confirmModal?.danger}
+        onConfirm={() => confirmModal?.onConfirm?.()}
+        onCancel={() => setConfirmModal(null)}
+      />
 
       {/* Toast Stack */}
       <div className="toast-container">

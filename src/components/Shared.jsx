@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
-import { X, ArrowLeft, Award, TrendingUp, Activity, ShieldAlert, ArrowLeftRight, UserMinus } from 'lucide-react';
-import { BADGE_DEFS, TRAINING_FOCUS } from '../game/constants.js';
+import React, { useState, useEffect } from 'react';
+import { X, ArrowLeft, Award, TrendingUp, Activity, ShieldAlert, ArrowLeftRight, UserMinus, Sliders, RotateCcw, Save, Sparkles } from 'lucide-react';
+import { BADGE_DEFS, TRAINING_FOCUS, POSITIONS } from '../game/constants.js';
 import {
   fmtPct, fmtNum, fmtMoney, fmtHeight, ovrClass, calcSeasonDerived, calcGameScore, calcGameAdvancedLine, safeDiv,
 } from '../game/analytics.js';
-import { estimateFairSalary } from '../game/playerGen.js';
+import { estimateFairSalary, calcOverall, detectArchetype, deriveBadges, deriveTendencies, clamp } from '../game/playerGen.js';
 import { sumBoxSide } from '../game/simEngine.js';
 
 export function TeamSwatch({ team, size = '' }) {
@@ -34,6 +34,53 @@ function shadeColor(hex, pct) {
 
 export function OvrPill({ ovr }) {
   return <span className={`ovr-pill ${ovrClass(ovr)}`}>{ovr}</span>;
+}
+
+export function ConfirmDialog({
+  open,
+  title = 'Are you sure?',
+  message = '',
+  confirmLabel = 'Yes, Continue',
+  cancelLabel = 'Cancel',
+  danger = false,
+  onConfirm,
+  onCancel,
+}) {
+  if (!open) return null;
+  return (
+    <div
+      className="modal-backdrop"
+      style={{ zIndex: 1200 }}
+      onClick={onCancel}
+    >
+      <div
+        className="modal-card narrow"
+        style={{ maxWidth: 440, borderColor: danger ? 'rgba(235,87,87,0.55)' : 'rgba(229,163,67,0.55)' }}
+        onClick={e => e.stopPropagation()}
+      >
+        <div className="panel-header" style={{ padding: '14px 18px' }}>
+          <div className="panel-title">{title}</div>
+          <button className="btn btn-ghost btn-sm" onClick={onCancel} aria-label="Close"><X size={16} /></button>
+        </div>
+        <div className="panel-pad stack-md">
+          {message && (
+            <p className="text-secondary" style={{ fontSize: 13.5, lineHeight: 1.5, margin: 0 }}>
+              {message}
+            </p>
+          )}
+          <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+            <button className="btn btn-sm" onClick={onCancel}>{cancelLabel}</button>
+            <button
+              className={`btn btn-sm ${danger ? 'btn-danger' : 'btn-primary'}`}
+              onClick={onConfirm}
+            >
+              {confirmLabel}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 // Crisp SVG Half-Court Shot Chart showing shot locations & zone efficiency
@@ -123,17 +170,257 @@ export function ShotChart({ shots = [], zones = null, title = 'Shot Chart', comp
   );
 }
 
+const EDIT_ATTR_GROUPS = [
+  {
+    title: 'Scoring & Shooting',
+    items: [
+      ['three', '3PT Shot'],
+      ['mid', 'Mid-Range'],
+      ['layup', 'Layup / Drive'],
+      ['close', 'Close Shot'],
+      ['shotCreation', 'Shot Creation'],
+      ['drawFoul', 'Draw Foul'],
+      ['ft', 'Free Throw'],
+      ['post', 'Post Control'],
+    ],
+  },
+  {
+    title: 'Playmaking & IQ',
+    items: [
+      ['pass', 'Passing'],
+      ['handle', 'Ball Handle'],
+      ['firstStep', 'First Step'],
+      ['screenSetting', 'Screen Setting'],
+      ['offIQ', 'Offense IQ'],
+      ['defIQ', 'Defense IQ'],
+    ],
+  },
+  {
+    title: 'Defense & Glass',
+    items: [
+      ['perimD', 'Perimeter D'],
+      ['poaD', 'Point of Attack D'],
+      ['screenNav', 'Screen Navigation'],
+      ['lateral', 'Lateral Ability'],
+      ['intD', 'Interior D'],
+      ['rimContest', 'Rim Contest'],
+      ['helpDef', 'Help Defense'],
+      ['defDiscipline', 'Def Discipline'],
+      ['steal', 'Steal'],
+      ['block', 'Block'],
+      ['orb', 'Off Rebound'],
+      ['drb', 'Def Rebound'],
+      ['boxOut', 'Box Out'],
+    ],
+  },
+  {
+    title: 'Physical & Hustle',
+    items: [
+      ['speed', 'Speed'],
+      ['hipFluidity', 'Hip Fluidity'],
+      ['vert', 'Vertical'],
+      ['strength', 'Strength'],
+      ['stamina', 'Stamina'],
+      ['hustle', 'Hustle'],
+    ],
+  },
+];
+
+const EDIT_TENDENCY_GROUPS = [
+  {
+    title: 'Offensive Tendencies',
+    color: 'var(--accent-gold)',
+    items: [
+      ['three', '3-Point Attempt', 30],
+      ['pullUp3', 'Pull-Up 3 vs Catch & Shoot', 40],
+      ['drive', 'Drive to Rim', 30],
+      ['mid', 'Mid-Range Pull-Up', 20],
+      ['post', 'Post-Up Frequency', 10],
+      ['passFreq', 'Pass-First / Playmaking', 50],
+      ['foulDraw', 'Draw Foul Craft', 45],
+      ['dunkRate', 'Dunk vs Layup', 35],
+      ['pickAndPop', 'Pick & Pop vs Roll', 30],
+      ['rescreenFreq', 'Rescreen Frequency', 45],
+    ],
+  },
+  {
+    title: 'Defensive & Hustle Tendencies',
+    color: 'var(--accent-info)',
+    items: [
+      ['contestFreq', 'Shot Contest Aggression', 55],
+      ['rimDeterrence', 'Rim Protection / Help', 45],
+      ['gambleSteal', 'Steal / Passing-Lane Gamble', 45],
+      ['crashGlass', 'Crash Offensive Glass', 45],
+    ],
+  },
+];
+
+function buildEditableAttrs(attrs = {}) {
+  return {
+    three: attrs.three ?? 60,
+    mid: attrs.mid ?? 60,
+    layup: attrs.layup ?? 65,
+    close: attrs.close ?? 65,
+    shotCreation: attrs.shotCreation ?? attrs.handle ?? 60,
+    drawFoul: attrs.drawFoul ?? 60,
+    ft: attrs.ft ?? 72,
+    post: attrs.post ?? 50,
+    pass: attrs.pass ?? 60,
+    handle: attrs.handle ?? 60,
+    firstStep: attrs.firstStep ?? attrs.speed ?? 65,
+    screenSetting: attrs.screenSetting ?? attrs.strength ?? 60,
+    offIQ: attrs.offIQ ?? 65,
+    defIQ: attrs.defIQ ?? 65,
+    perimD: attrs.perimD ?? 65,
+    poaD: attrs.poaD ?? attrs.perimD ?? 65,
+    screenNav: attrs.screenNav ?? attrs.perimD ?? 65,
+    lateral: attrs.lateral ?? attrs.speed ?? 65,
+    intD: attrs.intD ?? 60,
+    rimContest: attrs.rimContest ?? attrs.intD ?? 60,
+    helpDef: attrs.helpDef ?? attrs.defIQ ?? 65,
+    defDiscipline: attrs.defDiscipline ?? attrs.defIQ ?? 65,
+    steal: attrs.steal ?? 60,
+    block: attrs.block ?? 55,
+    orb: attrs.orb ?? 50,
+    drb: attrs.drb ?? 60,
+    boxOut: attrs.boxOut ?? attrs.strength ?? 60,
+    speed: attrs.speed ?? 68,
+    hipFluidity: attrs.hipFluidity ?? attrs.speed ?? 65,
+    vert: attrs.vert ?? 68,
+    strength: attrs.strength ?? 65,
+    stamina: attrs.stamina ?? 78,
+    hustle: attrs.hustle ?? 65,
+  };
+}
+
+function buildEditableTendencies(tend = {}) {
+  return {
+    three: tend.three ?? 30,
+    pullUp3: tend.pullUp3 ?? 40,
+    drive: tend.drive ?? 30,
+    mid: tend.mid ?? 20,
+    post: tend.post ?? 10,
+    passFreq: tend.passFreq ?? 50,
+    foulDraw: tend.foulDraw ?? 45,
+    dunkRate: tend.dunkRate ?? 35,
+    pickAndPop: tend.pickAndPop ?? 30,
+    rescreenFreq: tend.rescreenFreq ?? 45,
+    contestFreq: tend.contestFreq ?? 55,
+    rimDeterrence: tend.rimDeterrence ?? 45,
+    gambleSteal: tend.gambleSteal ?? 45,
+    crashGlass: tend.crashGlass ?? 45,
+  };
+}
+
 // Detailed Player Profile Modal
-export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, onWaive, onShop }) {
-  const [tab, setTab] = useState('overview');
+export function PlayerModal({ player, league, initialTab = 'overview', onClose, onUpdateFocus, onExtend, onWaive, onShop, onSavePlayer }) {
+  const [tab, setTab] = useState(initialTab);
+  const [careerView, setCareerView] = useState('traditional'); // 'traditional' | 'advanced'
+  const [careerMode, setCareerMode] = useState('perGame'); // 'perGame' | 'totals'
+  const [confirmCfg, setConfirmCfg] = useState(null);
+  const [editSubTab, setEditSubTab] = useState('attrs'); // 'attrs' | 'tendencies' | 'bio'
+  const [editAttrs, setEditAttrs] = useState(() => buildEditableAttrs(player.attrs));
+  const [editTend, setEditTend] = useState(() => buildEditableTendencies(player.tendencies));
+  const [editBio, setEditBio] = useState(() => ({
+    name: player.name || '',
+    pos: player.pos || 'SF',
+    secondaryPos: player.secondaryPos || player.pos || 'SF',
+    age: player.age ?? 25,
+    jersey: player.jersey ?? 0,
+    potential: player.potential ?? player.ovr ?? 75,
+    heightIn: player.heightIn ?? 78,
+    wingspanIn: player.wingspanIn ?? ((player.heightIn ?? 78) + 3),
+    weight: player.weight ?? 215,
+  }));
   const [extYears, setExtYears] = useState(3);
   const [logSeason, setLogSeason] = useState('all');
   const [boxGame, setBoxGame] = useState(null);
+
+  useEffect(() => {
+    setTab(initialTab);
+    setEditAttrs(buildEditableAttrs(player.attrs));
+    setEditTend(buildEditableTendencies(player.tendencies));
+    setEditBio({
+      name: player.name || '',
+      pos: player.pos || 'SF',
+      secondaryPos: player.secondaryPos || player.pos || 'SF',
+      age: player.age ?? 25,
+      jersey: player.jersey ?? 0,
+      potential: player.potential ?? player.ovr ?? 75,
+      heightIn: player.heightIn ?? 78,
+      wingspanIn: player.wingspanIn ?? ((player.heightIn ?? 78) + 3),
+      weight: player.weight ?? 215,
+    });
+  }, [player.id, initialTab]);
+
   const team = league.teams.find(t => t.id === player.teamId);
   const fairSal = estimateFairSalary(player.ovr, player.age, player.potential);
   const [extSal, setExtSal] = useState(Math.round(fairSal * 10) / 10);
   const d = calcSeasonDerived(player.seasonStats, team?.stats);
   const isMine = player.teamId === league.userTeamId;
+
+  const liveOvr = calcOverall(editAttrs, editBio.pos);
+  const liveArchetype = detectArchetype(editAttrs, editBio.pos);
+  const liveBadges = deriveBadges(editAttrs, liveOvr);
+
+  const resetEdits = () => {
+    setEditAttrs(buildEditableAttrs(player.attrs));
+    setEditTend(buildEditableTendencies(player.tendencies));
+    setEditBio({
+      name: player.name || '',
+      pos: player.pos || 'SF',
+      secondaryPos: player.secondaryPos || player.pos || 'SF',
+      age: player.age ?? 25,
+      jersey: player.jersey ?? 0,
+      potential: player.potential ?? player.ovr ?? 75,
+      heightIn: player.heightIn ?? 78,
+      wingspanIn: player.wingspanIn ?? ((player.heightIn ?? 78) + 3),
+      weight: player.weight ?? 215,
+    });
+  };
+
+  const nudgeAllAttrs = (delta) => {
+    setEditAttrs(prev => {
+      const next = {};
+      for (const [k, v] of Object.entries(prev)) {
+        next[k] = clamp(Number(v) + delta, 1, 99);
+      }
+      return next;
+    });
+  };
+
+  const handleSaveEdits = () => {
+    if (!onSavePlayer) return;
+    const cleanName = (editBio.name || '').trim() || player.name;
+    const parts = cleanName.split(/\s+/);
+    const cleanAttrs = {};
+    for (const [k, v] of Object.entries(editAttrs)) {
+      cleanAttrs[k] = clamp(Math.round(Number(v) || 0), 1, 99);
+    }
+    const cleanTend = {};
+    for (const [k, v] of Object.entries(editTend)) {
+      cleanTend[k] = clamp(Math.round(Number(v) || 0), 0, 99);
+    }
+    const newOvr = calcOverall(cleanAttrs, editBio.pos);
+    onSavePlayer(player.id, {
+      name: cleanName,
+      firstName: parts[0] || cleanName,
+      lastName: parts.slice(1).join(' ') || cleanName,
+      pos: editBio.pos,
+      secondaryPos: editBio.secondaryPos,
+      age: clamp(Math.round(Number(editBio.age) || 25), 18, 45),
+      jersey: clamp(Math.round(Number(editBio.jersey) || 0), 0, 99),
+      potential: clamp(Math.round(Number(editBio.potential) || newOvr), newOvr, 99),
+      heightIn: clamp(Math.round(Number(editBio.heightIn) || 78), 66, 92),
+      wingspanIn: clamp(Math.round(Number(editBio.wingspanIn) || 81), 68, 98),
+      weight: clamp(Math.round(Number(editBio.weight) || 215), 155, 330),
+      attrs: cleanAttrs,
+      tendencies: cleanTend,
+      ovr: newOvr,
+      archetype: detectArchetype(cleanAttrs, editBio.pos),
+      badges: deriveBadges(cleanAttrs, newOvr),
+    });
+  };
 
   const findArchiveGame = (gameId) => {
     if (!gameId) return null;
@@ -267,6 +554,7 @@ export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, 
                 ['attributes', 'Attributes'],
                 ['shots', 'Shots'],
                 ['career', 'Career'],
+                ...(onSavePlayer ? [['edit', 'Edit Ratings']] : []),
                 ...(isMine ? [['contract', 'Contract']] : []),
               ].map(([t, lbl]) => (
                 <button key={t} className={`seg-tab ${tab === t ? 'active' : ''}`} onClick={() => setTab(t)}>
@@ -274,20 +562,32 @@ export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, 
                 </button>
               ))}
             </div>
-            {isMine && (
-              <div className="row">
-                {onShop && (
-                  <button className="btn btn-sm" onClick={() => { onShop(player.id); onClose(); }}>
-                    <ArrowLeftRight size={13} /> Shop Player
-                  </button>
-                )}
-                {onWaive && (
-                  <button className="btn btn-sm btn-danger" onClick={() => { onWaive(player.id); onClose(); }}>
-                    <UserMinus size={13} /> Waive
-                  </button>
-                )}
-              </div>
-            )}
+            <div className="row" style={{ gap: 6 }}>
+              {onSavePlayer && tab !== 'edit' && (
+                <button className="btn btn-sm btn-primary" onClick={() => setTab('edit')}>
+                  <Sliders size={13} /> Edit Ratings
+                </button>
+              )}
+              {isMine && onShop && (
+                <button className="btn btn-sm" onClick={() => { onShop(player.id); onClose(); }}>
+                  <ArrowLeftRight size={13} /> Shop Player
+                </button>
+              )}
+              {isMine && onWaive && (
+                <button
+                  className="btn btn-sm btn-danger"
+                  onClick={() => setConfirmCfg({
+                    title: 'Waive Player?',
+                    message: `Are you sure you want to waive ${player.name} (${player.ovr} OVR) to Free Agency?`,
+                    confirmLabel: 'Yes, Waive Player',
+                    danger: true,
+                    onConfirm: () => { setConfirmCfg(null); onWaive(player.id); onClose(); },
+                  })}
+                >
+                  <UserMinus size={13} /> Waive
+                </button>
+              )}
+            </div>
           </div>
 
           {tab === 'overview' && (
@@ -504,36 +804,518 @@ export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, 
             </div>
           )}
 
-          {tab === 'career' && (
-            <div className="panel table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Year</th><th>Team</th><th className="num">GP</th><th className="num">MPG</th>
-                    <th className="num">PPG</th><th className="num">RPG</th><th className="num">APG</th>
-                    <th className="num">FG%</th><th className="num">3P%</th><th className="num">FT%</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[...(player.careerStats || []), ...(player.seasonStats.gp > 0 ? [{ year: `${league.seasonYear}*`, teamId: player.teamId, ...player.seasonStats }] : [])].map((row, idx) => (
-                    <tr key={idx}>
-                      <td className="font-mono">{row.year}</td>
-                      <td>{row.teamId || 'FA'}</td>
-                      <td className="num">{row.gp}</td>
-                      <td className="num">{fmtNum(row.min / Math.max(1, row.gp))}</td>
-                      <td className="num" style={{ fontWeight: 600 }}>{fmtNum(row.pts / Math.max(1, row.gp))}</td>
-                      <td className="num">{fmtNum(row.reb / Math.max(1, row.gp))}</td>
-                      <td className="num">{fmtNum(row.ast / Math.max(1, row.gp))}</td>
-                      <td className="num">{fmtPct(row.fga > 0 ? row.fgm / row.fga : 0)}%</td>
-                      <td className="num">{fmtPct(row.tpa > 0 ? row.tpm / row.tpa : 0)}%</td>
-                      <td className="num">{fmtPct(row.fta > 0 ? row.ftm / row.fta : 0)}%</td>
-                    </tr>
+          {tab === 'career' && (() => {
+            const currentRow = player.seasonStats?.gp > 0
+              ? {
+                year: `${league.seasonYear}*`,
+                age: player.age,
+                pos: player.pos,
+                teamId: player.teamId,
+                ...player.seasonStats,
+                teamStats: team?.stats || null,
+              }
+              : null;
+            const rows = [...(player.careerStats || []), ...(currentRow ? [currentRow] : [])];
+
+            // Compute aggregated career totals across all seasons
+            const sumKeys = [
+              'gp', 'gs', 'min', 'pts', 'oreb', 'dreb', 'reb', 'ast', 'stl', 'blk', 'tov', 'pf',
+              'fgm', 'fga', 'tpm', 'tpa', 'ftm', 'fta', 'plusMinus',
+              'defFga', 'defFgm', 'defRimFga', 'defRimFgm', 'def3Fga', 'def3Fgm',
+              'blowByAllowed', 'poaMatchups', 'deflections', 'contestedShots',
+              'drives', 'blowBys', 'potentialAst', 'looseBallsRecovered', 'andOnes', 'dunks',
+            ];
+            const careerTot = {};
+            sumKeys.forEach(k => { careerTot[k] = 0; });
+            const careerTeamTot = { gp: 0, fgm: 0, fga: 0, fta: 0, oreb: 0, dreb: 0, tov: 0, oppFga: 0, oppTpa: 0, oppOreb: 0, oppDreb: 0, poss: 0 };
+            let hasTeamSnap = false;
+            rows.forEach(r => {
+              sumKeys.forEach(k => { careerTot[k] += (r[k] || 0); });
+              if (r.teamStats) {
+                hasTeamSnap = true;
+                Object.keys(careerTeamTot).forEach(tk => { careerTeamTot[tk] += (r.teamStats[tk] || 0); });
+              }
+            });
+            const careerDerived = rows.length ? calcSeasonDerived(careerTot, hasTeamSnap ? careerTeamTot : null) : null;
+            const isPerGame = careerMode === 'perGame';
+
+            const fmtVal = (total, g) => isPerGame ? fmtNum(total / Math.max(1, g)) : Math.round(total);
+
+            return (
+              <div className="stack-sm">
+                <div className="row-between row-wrap" style={{ gap: 8 }}>
+                  <div className="seg-tabs">
+                    <button className={`seg-tab ${careerView === 'traditional' ? 'active' : ''}`} onClick={() => setCareerView('traditional')}>
+                      Traditional Stats
+                    </button>
+                    <button className={`seg-tab ${careerView === 'advanced' ? 'active' : ''}`} onClick={() => setCareerView('advanced')}>
+                      Advanced &amp; Tracking
+                    </button>
+                  </div>
+                  <div className="row" style={{ gap: 8 }}>
+                    {careerView === 'traditional' && (
+                      <div className="seg-tabs">
+                        <button className={`seg-tab ${careerMode === 'perGame' ? 'active' : ''}`} onClick={() => setCareerMode('perGame')}>Per Game</button>
+                        <button className={`seg-tab ${careerMode === 'totals' ? 'active' : ''}`} onClick={() => setCareerMode('totals')}>Totals</button>
+                      </div>
+                    )}
+                    <span className="text-muted" style={{ fontSize: 11.5 }}>{rows.length} season{rows.length === 1 ? '' : 's'} tracked</span>
+                  </div>
+                </div>
+
+                {careerView === 'traditional' ? (
+                  <div className="panel table-wrap">
+                    <table className="data-table" style={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>
+                      <thead>
+                        <tr>
+                          <th>Year</th><th>Age</th><th>Team</th>
+                          <th className="num">GP</th><th className="num">GS</th>
+                          <th className="num">{isPerGame ? 'MPG' : 'MP'}</th>
+                          <th className="num">{isPerGame ? 'PPG' : 'PTS'}</th>
+                          <th className="num">FG</th><th className="num">FGA</th><th className="num">FG%</th>
+                          <th className="num">3P</th><th className="num">3PA</th><th className="num">3P%</th>
+                          <th className="num">2P</th><th className="num">2PA</th><th className="num">2P%</th>
+                          <th className="num">FT</th><th className="num">FTA</th><th className="num">FT%</th>
+                          <th className="num">ORB</th><th className="num">DRB</th><th className="num">TRB</th>
+                          <th className="num">AST</th><th className="num">STL</th><th className="num">BLK</th>
+                          <th className="num">TOV</th><th className="num">PF</th>
+                          <th className="num">+/-</th><th className="num">AND1</th><th className="num">DNK</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rows.map((row, idx) => {
+                          const g = Math.max(1, row.gp || 0);
+                          const twoM = Math.max(0, (row.fgm || 0) - (row.tpm || 0));
+                          const twoA = Math.max(0, (row.fga || 0) - (row.tpa || 0));
+                          const pm = isPerGame ? (row.plusMinus || 0) / g : (row.plusMinus || 0);
+                          return (
+                            <tr key={idx}>
+                              <td className="font-mono" style={{ fontWeight: 600 }}>{row.year}</td>
+                              <td className="text-secondary">{row.age ?? '—'}</td>
+                              <td>{row.teamId || 'FA'}</td>
+                              <td className="num">{row.gp || 0}</td>
+                              <td className="num">{row.gs ?? 0}</td>
+                              <td className="num">{fmtVal(row.min || 0, g)}</td>
+                              <td className="num text-gold" style={{ fontWeight: 700 }}>{fmtVal(row.pts || 0, g)}</td>
+                              <td className="num">{fmtVal(row.fgm || 0, g)}</td>
+                              <td className="num">{fmtVal(row.fga || 0, g)}</td>
+                              <td className="num">{fmtPct(safeDiv(row.fgm || 0, row.fga || 0))}%</td>
+                              <td className="num">{fmtVal(row.tpm || 0, g)}</td>
+                              <td className="num">{fmtVal(row.tpa || 0, g)}</td>
+                              <td className="num">{fmtPct(safeDiv(row.tpm || 0, row.tpa || 0))}%</td>
+                              <td className="num">{fmtVal(twoM, g)}</td>
+                              <td className="num">{fmtVal(twoA, g)}</td>
+                              <td className="num">{fmtPct(safeDiv(twoM, twoA))}%</td>
+                              <td className="num">{fmtVal(row.ftm || 0, g)}</td>
+                              <td className="num">{fmtVal(row.fta || 0, g)}</td>
+                              <td className="num">{fmtPct(safeDiv(row.ftm || 0, row.fta || 0))}%</td>
+                              <td className="num">{fmtVal(row.oreb || 0, g)}</td>
+                              <td className="num">{fmtVal(row.dreb || 0, g)}</td>
+                              <td className="num" style={{ fontWeight: 600 }}>{fmtVal(row.reb || 0, g)}</td>
+                              <td className="num" style={{ fontWeight: 600 }}>{fmtVal(row.ast || 0, g)}</td>
+                              <td className="num">{fmtVal(row.stl || 0, g)}</td>
+                              <td className="num">{fmtVal(row.blk || 0, g)}</td>
+                              <td className="num">{fmtVal(row.tov || 0, g)}</td>
+                              <td className="num">{fmtVal(row.pf || 0, g)}</td>
+                              <td className={`num ${pm > 0 ? 'text-win' : pm < 0 ? 'text-loss' : ''}`}>
+                                {pm > 0 ? '+' : ''}{isPerGame ? fmtNum(pm) : Math.round(pm)}
+                              </td>
+                              <td className="num">{row.andOnes ?? 0}</td>
+                              <td className="num">{row.dunks ?? 0}</td>
+                            </tr>
+                          );
+                        })}
+                        {rows.length > 0 && (() => {
+                          const g = Math.max(1, careerTot.gp);
+                          const twoM = Math.max(0, careerTot.fgm - careerTot.tpm);
+                          const twoA = Math.max(0, careerTot.fga - careerTot.tpa);
+                          const pm = isPerGame ? careerTot.plusMinus / g : careerTot.plusMinus;
+                          return (
+                            <tr className="user-row" style={{ fontWeight: 700, borderTop: '2px solid var(--border-default)' }}>
+                              <td className="font-mono">Career</td>
+                              <td>—</td>
+                              <td>{rows.length}y</td>
+                              <td className="num">{careerTot.gp}</td>
+                              <td className="num">{careerTot.gs}</td>
+                              <td className="num">{fmtVal(careerTot.min, g)}</td>
+                              <td className="num text-gold">{fmtVal(careerTot.pts, g)}</td>
+                              <td className="num">{fmtVal(careerTot.fgm, g)}</td>
+                              <td className="num">{fmtVal(careerTot.fga, g)}</td>
+                              <td className="num">{fmtPct(safeDiv(careerTot.fgm, careerTot.fga))}%</td>
+                              <td className="num">{fmtVal(careerTot.tpm, g)}</td>
+                              <td className="num">{fmtVal(careerTot.tpa, g)}</td>
+                              <td className="num">{fmtPct(safeDiv(careerTot.tpm, careerTot.tpa))}%</td>
+                              <td className="num">{fmtVal(twoM, g)}</td>
+                              <td className="num">{fmtVal(twoA, g)}</td>
+                              <td className="num">{fmtPct(safeDiv(twoM, twoA))}%</td>
+                              <td className="num">{fmtVal(careerTot.ftm, g)}</td>
+                              <td className="num">{fmtVal(careerTot.fta, g)}</td>
+                              <td className="num">{fmtPct(safeDiv(careerTot.ftm, careerTot.fta))}%</td>
+                              <td className="num">{fmtVal(careerTot.oreb, g)}</td>
+                              <td className="num">{fmtVal(careerTot.dreb, g)}</td>
+                              <td className="num">{fmtVal(careerTot.reb, g)}</td>
+                              <td className="num">{fmtVal(careerTot.ast, g)}</td>
+                              <td className="num">{fmtVal(careerTot.stl, g)}</td>
+                              <td className="num">{fmtVal(careerTot.blk, g)}</td>
+                              <td className="num">{fmtVal(careerTot.tov, g)}</td>
+                              <td className="num">{fmtVal(careerTot.pf, g)}</td>
+                              <td className={`num ${pm > 0 ? 'text-win' : pm < 0 ? 'text-loss' : ''}`}>
+                                {pm > 0 ? '+' : ''}{isPerGame ? fmtNum(pm) : Math.round(pm)}
+                              </td>
+                              <td className="num">{careerTot.andOnes}</td>
+                              <td className="num">{careerTot.dunks}</td>
+                            </tr>
+                          );
+                        })()}
+                        {rows.length === 0 && (
+                          <tr><td colSpan={30} className="text-center text-muted" style={{ padding: 20 }}>No game data recorded yet.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="panel table-wrap">
+                    <table className="data-table" style={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>
+                      <thead>
+                        <tr>
+                          <th>Year</th><th>Age</th><th>Team</th>
+                          <th className="num">GP</th><th className="num">MP</th>
+                          <th className="num">PER</th><th className="num">TS%</th><th className="num">eFG%</th>
+                          <th className="num">3PAr</th><th className="num">FTr</th>
+                          <th className="num">ORB%</th><th className="num">DRB%</th><th className="num">TRB%</th>
+                          <th className="num">AST%</th><th className="num">STL%</th><th className="num">BLK%</th>
+                          <th className="num">TOV%</th><th className="num">USG%</th><th className="num">AST/TO</th>
+                          <th className="num">ORtg</th><th className="num">GmSc</th>
+                          <th className="num">OBPM</th><th className="num">DBPM</th><th className="num">BPM</th>
+                          <th className="num">VORP</th><th className="num">WS</th>
+                          <th className="num">DFG%</th><th className="num">RimDFG%</th><th className="num">RimDef/G</th>
+                          <th className="num">D3P%</th><th className="num">BlowBy%</th><th className="num">OffBB%</th>
+                          <th className="num">Defl/G</th><th className="num">Cont/G</th><th className="num">Drv/G</th>
+                          <th className="num">PotAst/G</th><th className="num">Loose/G</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rows.map((row, idx) => {
+                          const adv = calcSeasonDerived(row, row.teamStats || null);
+                          return (
+                            <tr key={idx}>
+                              <td className="font-mono" style={{ fontWeight: 600 }}>{row.year}</td>
+                              <td className="text-secondary">{row.age ?? '—'}</td>
+                              <td>{row.teamId || 'FA'}</td>
+                              <td className="num">{row.gp || 0}</td>
+                              <td className="num">{Math.round(row.min || 0)}</td>
+                              <td className="num text-gold" style={{ fontWeight: 700 }}>{fmtNum(adv.per)}</td>
+                              <td className="num">{fmtPct(adv.tsPct)}%</td>
+                              <td className="num">{fmtPct(adv.efgPct)}%</td>
+                              <td className="num">{fmtPct(adv.tpar)}%</td>
+                              <td className="num">{fmtPct(adv.ftr)}%</td>
+                              <td className="num">{fmtPct(adv.orbPct)}%</td>
+                              <td className="num">{fmtPct(adv.drbPct)}%</td>
+                              <td className="num">{fmtPct(adv.trbPct)}%</td>
+                              <td className="num">{fmtPct(adv.astPct)}%</td>
+                              <td className="num">{fmtPct(adv.stlPct)}%</td>
+                              <td className="num">{fmtPct(adv.blkPct)}%</td>
+                              <td className="num">{fmtPct(adv.tovPct)}%</td>
+                              <td className="num">{fmtPct(adv.usgPct)}%</td>
+                              <td className="num">{fmtNum(adv.astTo, 2)}</td>
+                              <td className="num">{fmtNum(adv.ortgInd)}</td>
+                              <td className="num">{fmtNum(adv.gmSc)}</td>
+                              <td className={`num ${adv.obpm >= 0 ? 'text-win' : 'text-loss'}`}>{adv.obpm >= 0 ? '+' : ''}{fmtNum(adv.obpm)}</td>
+                              <td className={`num ${adv.dbpm >= 0 ? 'text-win' : 'text-loss'}`}>{adv.dbpm >= 0 ? '+' : ''}{fmtNum(adv.dbpm)}</td>
+                              <td className={`num ${adv.bpm >= 0 ? 'text-win' : 'text-loss'}`} style={{ fontWeight: 700 }}>{adv.bpm >= 0 ? '+' : ''}{fmtNum(adv.bpm)}</td>
+                              <td className="num">{fmtNum(adv.vorp)}</td>
+                              <td className="num">{fmtNum(adv.ws)}</td>
+                              <td className="num">{row.defFga ? `${fmtPct(adv.defFgPct)}%` : '—'}</td>
+                              <td className="num">{row.defRimFga ? `${fmtPct(adv.defRimFgPct)}%` : '—'}</td>
+                              <td className="num">{row.defRimFga ? fmtNum(adv.rimDefPg) : '—'}</td>
+                              <td className="num">{row.def3Fga ? `${fmtPct(adv.def3pPct)}%` : '—'}</td>
+                              <td className="num">{row.poaMatchups ? `${fmtPct(adv.blowByPct)}%` : '—'}</td>
+                              <td className="num">{row.drives ? `${fmtPct(adv.offBlowByPct)}%` : '—'}</td>
+                              <td className="num">{fmtNum(adv.deflPg)}</td>
+                              <td className="num">{fmtNum(adv.contestPg)}</td>
+                              <td className="num">{fmtNum(adv.drivesPg)}</td>
+                              <td className="num">{fmtNum(adv.potAstPg)}</td>
+                              <td className="num">{fmtNum(adv.loosePg)}</td>
+                            </tr>
+                          );
+                        })}
+                        {careerDerived && (
+                          <tr className="user-row" style={{ fontWeight: 700, borderTop: '2px solid var(--border-default)' }}>
+                            <td className="font-mono">Career</td>
+                            <td>—</td>
+                            <td>{rows.length}y</td>
+                            <td className="num">{careerTot.gp}</td>
+                            <td className="num">{Math.round(careerTot.min)}</td>
+                            <td className="num text-gold">{fmtNum(careerDerived.per)}</td>
+                            <td className="num">{fmtPct(careerDerived.tsPct)}%</td>
+                            <td className="num">{fmtPct(careerDerived.efgPct)}%</td>
+                            <td className="num">{fmtPct(careerDerived.tpar)}%</td>
+                            <td className="num">{fmtPct(careerDerived.ftr)}%</td>
+                            <td className="num">{fmtPct(careerDerived.orbPct)}%</td>
+                            <td className="num">{fmtPct(careerDerived.drbPct)}%</td>
+                            <td className="num">{fmtPct(careerDerived.trbPct)}%</td>
+                            <td className="num">{fmtPct(careerDerived.astPct)}%</td>
+                            <td className="num">{fmtPct(careerDerived.stlPct)}%</td>
+                            <td className="num">{fmtPct(careerDerived.blkPct)}%</td>
+                            <td className="num">{fmtPct(careerDerived.tovPct)}%</td>
+                            <td className="num">{fmtPct(careerDerived.usgPct)}%</td>
+                            <td className="num">{fmtNum(careerDerived.astTo, 2)}</td>
+                            <td className="num">{fmtNum(careerDerived.ortgInd)}</td>
+                            <td className="num">{fmtNum(careerDerived.gmSc)}</td>
+                            <td className={`num ${careerDerived.obpm >= 0 ? 'text-win' : 'text-loss'}`}>{careerDerived.obpm >= 0 ? '+' : ''}{fmtNum(careerDerived.obpm)}</td>
+                            <td className={`num ${careerDerived.dbpm >= 0 ? 'text-win' : 'text-loss'}`}>{careerDerived.dbpm >= 0 ? '+' : ''}{fmtNum(careerDerived.dbpm)}</td>
+                            <td className={`num ${careerDerived.bpm >= 0 ? 'text-win' : 'text-loss'}`}>{careerDerived.bpm >= 0 ? '+' : ''}{fmtNum(careerDerived.bpm)}</td>
+                            <td className="num">{fmtNum(careerDerived.vorp)}</td>
+                            <td className="num">{fmtNum(careerDerived.ws)}</td>
+                            <td className="num">{careerTot.defFga ? `${fmtPct(careerDerived.defFgPct)}%` : '—'}</td>
+                            <td className="num">{careerTot.defRimFga ? `${fmtPct(careerDerived.defRimFgPct)}%` : '—'}</td>
+                            <td className="num">{careerTot.defRimFga ? fmtNum(careerDerived.rimDefPg) : '—'}</td>
+                            <td className="num">{careerTot.def3Fga ? `${fmtPct(careerDerived.def3pPct)}%` : '—'}</td>
+                            <td className="num">{careerTot.poaMatchups ? `${fmtPct(careerDerived.blowByPct)}%` : '—'}</td>
+                            <td className="num">{careerTot.drives ? `${fmtPct(careerDerived.offBlowByPct)}%` : '—'}</td>
+                            <td className="num">{fmtNum(careerDerived.deflPg)}</td>
+                            <td className="num">{fmtNum(careerDerived.contestPg)}</td>
+                            <td className="num">{fmtNum(careerDerived.drivesPg)}</td>
+                            <td className="num">{fmtNum(careerDerived.potAstPg)}</td>
+                            <td className="num">{fmtNum(careerDerived.loosePg)}</td>
+                          </tr>
+                        )}
+                        {rows.length === 0 && (
+                          <tr><td colSpan={37} className="text-center text-muted" style={{ padding: 20 }}>No game data recorded yet.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {tab === 'edit' && onSavePlayer && (
+            <div className="stack-md">
+              {/* Live OVR & Save Bar */}
+              <div className="panel panel-pad row-between row-wrap" style={{ borderColor: 'rgba(229,163,67,0.45)', background: 'rgba(229,163,67,0.06)' }}>
+                <div className="row-wrap" style={{ gap: 12, alignItems: 'center' }}>
+                  <div>
+                    <div className="eyebrow">Live Preview OVR</div>
+                    <div className="row" style={{ gap: 8, marginTop: 2 }}>
+                      <OvrPill ovr={liveOvr} />
+                      <span style={{ fontSize: 12.5, fontWeight: 600 }}>{liveArchetype}</span>
+                      <span className="text-muted" style={{ fontSize: 11.5 }}>({liveBadges.length} badges)</span>
+                    </div>
+                  </div>
+                  <div className="row" style={{ gap: 6 }}>
+                    <span className="eyebrow">POT</span>
+                    <input
+                      type="number"
+                      min={liveOvr}
+                      max={99}
+                      value={editBio.potential}
+                      onChange={e => setEditBio(b => ({ ...b, potential: clamp(Number(e.target.value) || liveOvr, 1, 99) }))}
+                      style={{ width: 56, padding: '4px 6px', borderRadius: 6, background: 'var(--bg-input)', color: 'var(--text-primary)', border: '1px solid var(--border-subtle)', fontFamily: 'var(--font-mono)', fontSize: 12.5 }}
+                    />
+                  </div>
+                </div>
+                <div className="row-wrap" style={{ gap: 6 }}>
+                  <button className="btn btn-sm" onClick={() => nudgeAllAttrs(-5)} title="Lower all attributes by 5">-5 All</button>
+                  <button className="btn btn-sm" onClick={() => nudgeAllAttrs(5)} title="Raise all attributes by 5">+5 All</button>
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => setEditTend(buildEditableTendencies(deriveTendencies(editAttrs, editBio.pos)))}
+                    title="Recalculate realistic tendencies from current attributes"
+                  >
+                    <Sparkles size={12} /> Auto-Tendencies
+                  </button>
+                  <button
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => setConfirmCfg({
+                      title: 'Reset Player Edits?',
+                      message: `Are you sure you want to discard your unsaved edits for ${player.name}?`,
+                      confirmLabel: 'Yes, Reset',
+                      danger: true,
+                      onConfirm: () => { setConfirmCfg(null); resetEdits(); },
+                    })}
+                  >
+                    <RotateCcw size={12} /> Reset
+                  </button>
+                  <button
+                    className="btn btn-sm btn-primary"
+                    onClick={() => setConfirmCfg({
+                      title: 'Save Player Changes?',
+                      message: `Are you sure you want to save your edited attributes & tendencies for ${editBio.name || player.name} (OVR ${player.ovr} → ${liveOvr})?`,
+                      confirmLabel: 'Yes, Save Changes',
+                      onConfirm: () => { setConfirmCfg(null); handleSaveEdits(); },
+                    })}
+                  >
+                    <Save size={13} /> Save Changes
+                  </button>
+                </div>
+              </div>
+
+              {/* Editor Sub-Tabs */}
+              <div className="row-between row-wrap">
+                <div className="seg-tabs">
+                  {[
+                    ['attrs', 'Attributes (33)'],
+                    ['tendencies', 'Tendencies (14)'],
+                    ['bio', 'Bio & Physical'],
+                  ].map(([st, lbl]) => (
+                    <button key={st} className={`seg-tab ${editSubTab === st ? 'active' : ''}`} onClick={() => setEditSubTab(st)}>
+                      {lbl}
+                    </button>
                   ))}
-                  {(!player.careerStats?.length && player.seasonStats.gp === 0) && (
-                    <tr><td colSpan={10} className="text-center text-muted" style={{ padding: 20 }}>No game data recorded yet.</td></tr>
-                  )}
-                </tbody>
-              </table>
+                </div>
+                <span className="text-muted" style={{ fontSize: 11.5 }}>Drag sliders or type exact 0–99 values, then click Save Changes</span>
+              </div>
+
+              {editSubTab === 'attrs' && (
+                <div className="grid-2">
+                  {EDIT_ATTR_GROUPS.map(g => (
+                    <div key={g.title} className="panel panel-pad stack-sm">
+                      <div className="eyebrow">{g.title}</div>
+                      {g.items.map(([key, label]) => {
+                        const val = editAttrs[key] ?? 60;
+                        return (
+                          <div key={key} className="row" style={{ gap: 8, alignItems: 'center' }}>
+                            <span className="text-secondary" style={{ fontSize: 12, minWidth: 118 }}>{label}</span>
+                            <input
+                              type="range"
+                              className="slider"
+                              style={{ flex: 1 }}
+                              min={1}
+                              max={99}
+                              step={1}
+                              value={val}
+                              onChange={e => setEditAttrs(prev => ({ ...prev, [key]: Number(e.target.value) }))}
+                            />
+                            <input
+                              type="number"
+                              min={1}
+                              max={99}
+                              value={val}
+                              onChange={e => setEditAttrs(prev => ({ ...prev, [key]: clamp(Number(e.target.value) || 1, 1, 99) }))}
+                              style={{
+                                width: 48, padding: '2px 5px', textAlign: 'center', borderRadius: 5,
+                                background: 'var(--bg-input)', color: barColor(val),
+                                border: '1px solid var(--border-subtle)', fontFamily: 'var(--font-mono)', fontSize: 12, fontWeight: 700,
+                              }}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {editSubTab === 'tendencies' && (
+                <div className="grid-2">
+                  {EDIT_TENDENCY_GROUPS.map(g => (
+                    <div key={g.title} className="panel panel-pad stack-sm">
+                      <div className="eyebrow">{g.title}</div>
+                      {g.items.map(([key, label]) => {
+                        const val = editTend[key] ?? 40;
+                        return (
+                          <div key={key} className="row" style={{ gap: 8, alignItems: 'center' }}>
+                            <span className="text-secondary" style={{ fontSize: 12, minWidth: 155 }}>{label}</span>
+                            <input
+                              type="range"
+                              className="slider"
+                              style={{ flex: 1 }}
+                              min={0}
+                              max={99}
+                              step={1}
+                              value={val}
+                              onChange={e => setEditTend(prev => ({ ...prev, [key]: Number(e.target.value) }))}
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              max={99}
+                              value={val}
+                              onChange={e => setEditTend(prev => ({ ...prev, [key]: clamp(Number(e.target.value) || 0, 0, 99) }))}
+                              style={{
+                                width: 48, padding: '2px 5px', textAlign: 'center', borderRadius: 5,
+                                background: 'var(--bg-input)', color: g.color,
+                                border: '1px solid var(--border-subtle)', fontFamily: 'var(--font-mono)', fontSize: 12, fontWeight: 700,
+                              }}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {editSubTab === 'bio' && (
+                <div className="panel panel-pad grid-2" style={{ gap: 14 }}>
+                  <div className="stack-sm">
+                    <span className="eyebrow">Player Name</span>
+                    <input
+                      type="text"
+                      value={editBio.name}
+                      onChange={e => setEditBio(b => ({ ...b, name: e.target.value }))}
+                      style={{ padding: '7px 10px', borderRadius: 7, background: 'var(--bg-input)', color: 'var(--text-primary)', border: '1px solid var(--border-subtle)', fontSize: 13 }}
+                    />
+                  </div>
+                  <div className="grid-2" style={{ gap: 10 }}>
+                    <div className="stack-sm">
+                      <span className="eyebrow">Primary Pos</span>
+                      <select className="select" value={editBio.pos} onChange={e => setEditBio(b => ({ ...b, pos: e.target.value }))}>
+                        {POSITIONS.map(pos => <option key={pos} value={pos}>{pos}</option>)}
+                      </select>
+                    </div>
+                    <div className="stack-sm">
+                      <span className="eyebrow">Secondary Pos</span>
+                      <select className="select" value={editBio.secondaryPos} onChange={e => setEditBio(b => ({ ...b, secondaryPos: e.target.value }))}>
+                        {POSITIONS.map(pos => <option key={pos} value={pos}>{pos}</option>)}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="grid-3" style={{ gap: 10 }}>
+                    <div className="stack-sm">
+                      <span className="eyebrow">Age</span>
+                      <input type="number" min={18} max={45} value={editBio.age} onChange={e => setEditBio(b => ({ ...b, age: Number(e.target.value) }))} style={{ padding: '6px 8px', borderRadius: 7, background: 'var(--bg-input)', color: 'var(--text-primary)', border: '1px solid var(--border-subtle)', fontFamily: 'var(--font-mono)' }} />
+                    </div>
+                    <div className="stack-sm">
+                      <span className="eyebrow">Jersey #</span>
+                      <input type="number" min={0} max={99} value={editBio.jersey} onChange={e => setEditBio(b => ({ ...b, jersey: Number(e.target.value) }))} style={{ padding: '6px 8px', borderRadius: 7, background: 'var(--bg-input)', color: 'var(--text-primary)', border: '1px solid var(--border-subtle)', fontFamily: 'var(--font-mono)' }} />
+                    </div>
+                    <div className="stack-sm">
+                      <span className="eyebrow">Weight (lb)</span>
+                      <input type="number" min={155} max={330} value={editBio.weight} onChange={e => setEditBio(b => ({ ...b, weight: Number(e.target.value) }))} style={{ padding: '6px 8px', borderRadius: 7, background: 'var(--bg-input)', color: 'var(--text-primary)', border: '1px solid var(--border-subtle)', fontFamily: 'var(--font-mono)' }} />
+                    </div>
+                  </div>
+                  <div className="grid-2" style={{ gap: 10 }}>
+                    <div className="stack-sm">
+                      <span className="eyebrow">Height ({fmtHeight(editBio.heightIn)})</span>
+                      <input type="range" className="slider" min={66} max={92} value={editBio.heightIn} onChange={e => setEditBio(b => ({ ...b, heightIn: Number(e.target.value) }))} />
+                    </div>
+                    <div className="stack-sm">
+                      <span className="eyebrow">Wingspan ({fmtHeight(editBio.wingspanIn)})</span>
+                      <input type="range" className="slider" min={68} max={98} value={editBio.wingspanIn} onChange={e => setEditBio(b => ({ ...b, wingspanIn: Number(e.target.value) }))} />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="row-between" style={{ paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+                <span className="text-muted" style={{ fontSize: 12 }}>
+                  Edits take effect immediately in both live 5v5 gameplay and franchise simulations.
+                </span>
+                <button
+                  className="btn btn-primary"
+                  onClick={() => setConfirmCfg({
+                    title: 'Save Player Changes?',
+                    message: `Are you sure you want to save your edited attributes & tendencies for ${editBio.name || player.name} (OVR ${player.ovr} → ${liveOvr})?`,
+                    confirmLabel: 'Yes, Save Changes',
+                    onConfirm: () => { setConfirmCfg(null); handleSaveEdits(); },
+                  })}
+                >
+                  <Save size={14} /> Save Player Ratings &amp; Tendencies
+                </button>
+              </div>
             </div>
           )}
 
@@ -564,7 +1346,15 @@ export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, 
               </div>
               <div className="row-between">
                 <span className="text-muted" style={{ fontSize: 12 }}>Total commitment: {fmtMoney(extSal * extYears)}</span>
-                <button className="btn btn-primary" onClick={() => onExtend && onExtend(player.id, extSal, extYears)}>
+                <button
+                  className="btn btn-primary"
+                  onClick={() => setConfirmCfg({
+                    title: 'Sign Contract Extension?',
+                    message: `Are you sure you want to extend ${player.name} for ${extYears} years at ${fmtMoney(extSal)}/yr (${fmtMoney(extSal * extYears)} total)?`,
+                    confirmLabel: 'Yes, Sign Extension',
+                    onConfirm: () => { setConfirmCfg(null); onExtend && onExtend(player.id, extSal, extYears); },
+                  })}
+                >
                   Sign Extension
                 </button>
               </div>
@@ -575,6 +1365,15 @@ export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, 
       {boxGame && (
         <BoxScoreModal game={boxGame} league={league} onClose={() => setBoxGame(null)} />
       )}
+      <ConfirmDialog
+        open={Boolean(confirmCfg)}
+        title={confirmCfg?.title}
+        message={confirmCfg?.message}
+        confirmLabel={confirmCfg?.confirmLabel}
+        danger={confirmCfg?.danger}
+        onConfirm={() => confirmCfg?.onConfirm?.()}
+        onCancel={() => setConfirmCfg(null)}
+      />
     </div>
   );
 }
