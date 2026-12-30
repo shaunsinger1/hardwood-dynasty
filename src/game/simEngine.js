@@ -516,10 +516,62 @@ export function simPossession(session) {
     }
   }
 
+  // Ball-Screen / Pick-and-Roll Battle: Screen Setting (strength, tightness, rescreen, roll/pop) vs Navigation (skinny, over/under, dying on screens)
+  let screenLaneMod = 0;
+  let screenThreeMod = 0;
+  const runScreen = offPlayers.length >= 2 && Math.random() < clamp(0.32 + ((offGP.ballMovement ?? 55) - 55) * 0.002, 0.22, 0.44);
+  if (runScreen) {
+    const screener = offPlayers
+      .filter(p => p.id !== handler.id)
+      .reduce((best, p) => {
+        const sc = (p.attrs.screenSetting ?? p.attrs.strength) * 0.65 + p.attrs.strength * 0.35;
+        return sc > best.s ? { p, s: sc } : best;
+      }, { p: offPlayers[0], s: -1 }).p;
+    const hDef = defPlayers.find(d => d.pos === handler.pos) || defender;
+    const scrLine = offBox[screener.id];
+    const scrSet = screener.attrs.screenSetting ?? screener.attrs.strength;
+
+    // Illegal Moving Screen risk (inversely proportional to screenSetting & offIQ)
+    const illegalProb = clamp(0.024 - (scrSet - 58) * 0.00045 - (screener.attrs.offIQ - 60) * 0.0002, 0.004, 0.042);
+    if (Math.random() < illegalProb) {
+      scrLine.pf += 1;
+      scrLine.tov += 1;
+      if (scrLine.pf >= 6) logPbp(session, offSide, `${screener.name} fouls out (6 PF)!`, 'foul');
+      logPbp(session, defSide, `ILLEGAL SCREEN! ${screener.name} wasn't set — offensive foul!`, 'tov');
+      advanceClock(session, possSec * 0.65, true);
+      return session;
+    }
+
+    const screenPower = scrSet * 0.60 + screener.attrs.strength * 0.25 + screener.attrs.offIQ * 0.15;
+    const navPower = (hDef.attrs.screenNav ?? hDef.attrs.perimD) * 0.55 + (hDef.attrs.hipFluidity ?? hDef.attrs.speed) * 0.20 + (hDef.attrs.lateral ?? hDef.attrs.speed) * 0.15 + hDef.attrs.defIQ * 0.10;
+
+    // Intelligent Over vs Under read
+    const smartRead = Math.random() < clamp(0.45 + (hDef.attrs.defIQ - 55) * 0.01, 0.35, 0.94);
+    const wentOver = handler.attrs.three >= 73 ? smartRead : !smartRead;
+    if (wentOver && handler.attrs.three < 65) screenLaneMod += 0.065; // went over on non-shooter -> driving lane!
+    if (!wentOver && handler.attrs.three >= 73) screenThreeMod += 0.065; // went under on sniper -> open pull-up 3!
+
+    // Dying on screen vs Getting Skinny vs Rescreen
+    let beatScreen = navPower >= screenPower + 4;
+    if (beatScreen && Math.random() < ((screener.tendencies?.rescreenFreq ?? 45) / 115)) {
+      // Rescreen! Forces defender to navigate a second angle
+      beatScreen = (navPower - 6) >= screenPower;
+    }
+    if (!beatScreen) {
+      // Defender died on the screen!
+      screenLaneMod += 0.075;
+      screenThreeMod += 0.04;
+      if (shooter.id !== handler.id && Math.random() < 0.32) {
+        // Quick roll or pop by screener
+        shooter = screener;
+      }
+    }
+  }
+
   // Off-ball Gravity & Spacing: 3PT threats pull defenders out of the paint and open driving lanes!
   const offBallMates = offPlayers.filter(p => p.id !== shooter.id);
   const avgOffGravity = offBallMates.reduce((s, p) => s + clamp((p.attrs.three - 45) / 45 + (hasBadge(p, 'Deep Range') ? 0.2 : 0), 0, 1.2), 0) / Math.max(1, offBallMates.length);
-  const gravityLaneMod = (avgOffGravity - 0.55) * 0.07; // +3-5% open lanes with 4-out/5-out spacing; -3% clogged paint!
+  const gravityLaneMod = (avgOffGravity - 0.55) * 0.07 + screenLaneMod;
 
   // Track Drives, POA Matchups, and Blow-By % using firstStep, handle, speed vs poaD, lateral, hipFluidity, defDiscipline, gambleSteal
   const driveFreq = (shooter.tendencies?.drive ?? 32) / 100;
@@ -571,7 +623,7 @@ export function simPossession(session) {
     const base = 0.135 + (shooter.attrs.three / 100) * 0.265 + (zone === 'c3' ? 0.028 : 0);
     const badge = hasBadge(shooter, 'Deep Range') ? 0.022 : 0;
     const dMod = -((perimDef - 66) * 0.0022) - contestEdge - (defAdj.perimMod * 0.0065) - (hasBadge(defender, 'Clamps') ? 0.018 : 0);
-    makeProb = base + badge + dMod + creationBonus + (homeCourtBonus * 0.004) + (offCoach - defCoach) * 0.0012;
+    makeProb = base + badge + dMod + creationBonus + screenThreeMod + (homeCourtBonus * 0.004) + (offCoach - defCoach) * 0.0012;
   } else if (zone === 'mid') {
     const base = 0.255 + (shooter.attrs.mid / 100) * 0.265;
     const badge = hasBadge(shooter, 'Mid-Range Maestro') ? 0.03 : 0;

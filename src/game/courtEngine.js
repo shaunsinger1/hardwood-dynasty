@@ -1275,19 +1275,30 @@ export class CourtEngine {
   triggerScreen() {
     const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
     if (!holder || holder.side !== this.userSide) return;
-    const bigs = this.getTeamEntities(this.userSide).filter(e => e.id !== holder.id).sort((a, b) => (b.player.attrs.strength + b.player.heightIn) - (a.player.attrs.strength + a.player.heightIn));
+    const bigs = this.getTeamEntities(this.userSide)
+      .filter(e => e.id !== holder.id)
+      .sort((a, b) => ((b.player.attrs.screenSetting ?? b.player.attrs.strength) * 0.65 + b.player.attrs.strength * 0.35)
+        - ((a.player.attrs.screenSetting ?? a.player.attrs.strength) * 0.65 + a.player.attrs.strength * 0.35));
     if (!bigs.length) return;
     const screener = bigs[0];
     const atkRight = this.attackRight(holder.side);
+    const scrSet = screener.player.attrs.screenSetting ?? screener.player.attrs.strength ?? 65;
+    const tightnessDist = clamp(4.8 - ((scrSet - 40) / 60) * 1.7, 3.0, 4.9);
+    const isRescreen = !!(this.screenActive && this.screenActive.screenerId === screener.id);
+    const flipSide = isRescreen ? -(this.screenActive.flipSide || 1) : (holder.y > 25 ? -1 : 1);
+    const popOut = (screener.player.tendencies?.pickAndPop ?? 30) >= 52;
     this.screenActive = {
       screenerId: screener.id,
-      x: holder.x + (atkRight ? 4.2 : -4.2),
-      y: holder.y + (holder.y > 25 ? -3.4 : 3.4),
+      x: clamp(holder.x + (atkRight ? tightnessDist * 0.85 : -tightnessDist * 0.85), 3, L - 3),
+      y: clamp(holder.y + flipSide * tightnessDist * 0.82, 3, W - 3),
       timer: 4.5,
       rolled: false,
+      popOut,
+      flipSide,
+      tightness: scrSet,
     };
     this.onTutorialEvent?.('screen');
-    this.addFloat(screener.x, screener.y - 2, 'SCREEN!', '#e5a343', 0.95);
+    this.addFloat(screener.x, screener.y - 2, isRescreen ? 'RESCREEN!' : (popOut ? 'SCREEN & POP!' : 'SCREEN & ROLL!'), '#e5a343', 1.0);
   }
 
   triggerCrossover(moveType = null) {
@@ -1891,7 +1902,9 @@ export class CourtEngine {
       this.screenActive.timer -= dt;
       const scr = this.getEntity(this.screenActive.screenerId);
       const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
-      if (scr && holder && dist(scr.x, scr.y, holder.x, holder.y) < 3.5 && !this.screenActive.rolled && this.screenActive.timer < 3.2) {
+      const scrSet = scr?.player.attrs.screenSetting ?? 65;
+      const rollReadyTime = 3.0 + (scrSet / 100) * 0.7;
+      if (scr && holder && dist(scr.x, scr.y, holder.x, holder.y) < 3.8 && !this.screenActive.rolled && this.screenActive.timer < rollReadyTime) {
         this.screenActive.rolled = true;
       }
       if (this.screenActive.timer <= 0) this.screenActive = null;
@@ -1963,14 +1976,35 @@ export class CourtEngine {
           if (screenerLock && a.side !== b.side) {
             const scr = a.id === this.screenActive.screenerId ? a : b;
             const def = scr === a ? b : a;
-            if (Math.hypot(scr.vx, scr.vy) > 4.2 && this.bumpCooldown <= 0 && Math.random() < clamp(0.18 - ((scr.player.attrs.offIQ - 65) * 0.002), 0.08, 0.28)) {
+            const scrSet = scr.player.attrs.screenSetting ?? scr.player.attrs.strength ?? 65;
+            if (Math.hypot(scr.vx, scr.vy) > 4.2 && this.bumpCooldown <= 0 && Math.random() < clamp(0.20 - ((scrSet - 60) * 0.0022), 0.05, 0.30)) {
               this.bumpCooldown = 0.8;
               this.screenActive = null;
               this.callFoul(scr, def, 'charging');
               return;
             }
-            if (a.id === this.screenActive.screenerId) { b.x += nx * push * 1.9; b.y += ny * push * 1.9; }
-            else { a.x -= nx * push * 1.9; a.y -= ny * push * 1.9; }
+            const scrPower = scrSet * 0.60 + scr.player.attrs.strength * 0.30 + scr.player.attrs.offIQ * 0.10;
+            const defNav = (def.player.attrs.screenNav ?? def.player.attrs.perimD) * 0.58 + (def.player.attrs.hipFluidity ?? def.player.attrs.speed) * 0.24 + def.player.attrs.defIQ * 0.18;
+            const skinnyChance = defNav >= scrPower - 4 ? clamp(0.24 + (defNav - scrPower) * 0.016, 0.12, 0.72) : 0.05;
+            if (Math.random() < skinnyChance) {
+              // Defender gets skinny and slips through!
+              def.x += (def === b ? 1 : -1) * nx * push * 0.9;
+              def.y += (def === b ? 1 : -1) * ny * push * 0.9;
+              if (this.bumpCooldown <= 0) {
+                this.bumpCooldown = 0.55;
+                this.addFloat(def.x, def.y - 2.1, 'GETS SKINNY!', '#4ea5d9', 0.85);
+              }
+            } else {
+              // Defender hits the brick wall / dies on screen!
+              const pushMult = clamp(1.6 + (scrPower - defNav) * 0.02, 1.3, 2.5);
+              if (a.id === this.screenActive.screenerId) { b.x += nx * push * pushMult; b.y += ny * push * pushMult; }
+              else { a.x -= nx * push * pushMult; a.y -= ny * push * pushMult; }
+              const stunDur = clamp(0.38 + (scrPower - defNav) * 0.014, 0.32, 0.95);
+              if (def.stunTimer < 0.2) {
+                def.stunTimer = stunDur;
+                this.addFloat(def.x, def.y - 2.2, scrPower > defNav + 10 ? 'DIED ON SCREEN!' : 'SCREENED!', '#e5a343', 0.95);
+              }
+            }
           } else if (a.side !== b.side && (a.id === this.ball.holderId || b.id === this.ball.holderId)) {
             // Physical body contact between ball handler and defender!
             const off = a.id === this.ball.holderId ? a : b;
@@ -2115,11 +2149,16 @@ export class CourtEngine {
     let tx = e.x, ty = e.y;
 
     if (isOffense) {
-      // Pick & Roll screener override
+      // Pick & Roll / Pick & Pop screener override
       if (this.screenActive && this.screenActive.screenerId === e.id) {
         if (this.screenActive.rolled) {
-          tx = hoopX + (atkRight ? -4.5 : 4.5);
-          ty = hoopY;
+          if (this.screenActive.popOut) {
+            tx = hoopX + (atkRight ? -24.5 : 24.5);
+            ty = this.screenActive.y < 25 ? 11 : 39;
+          } else {
+            tx = hoopX + (atkRight ? -4.5 : 4.5);
+            ty = hoopY;
+          }
         } else {
           tx = this.screenActive.x;
           ty = this.screenActive.y;
@@ -2204,6 +2243,19 @@ export class CourtEngine {
         }
         tx = mark.x + (defHoopX - mark.x) * helpSag;
         ty = mark.y + (25 - mark.y) * (isBallMark ? 0.06 : helpSag * 0.72);
+        // Intelligent Screen Navigation: Go OVER on shooters, Go UNDER on non-shooters!
+        if (isBallMark && this.screenActive && dist(mark.x, mark.y, this.screenActive.x, this.screenActive.y) < 7.5) {
+          const smartRead = (e.player.attrs.defIQ ?? 65) >= 62;
+          const goOver = mark.player.attrs.three >= 73 ? smartRead : !smartRead;
+          if (goOver) {
+            // Fight over the top to take away the 3PT pull-up
+            ty = mark.y - (this.screenActive.flipSide || 1) * 1.4;
+          } else {
+            // Duck under the screener toward the paint to cut off the drive
+            tx = this.screenActive.x + (defHoopX - this.screenActive.x) * 0.28;
+            ty = this.screenActive.y + (25 - this.screenActive.y) * 0.25;
+          }
+        }
       }
     }
 
