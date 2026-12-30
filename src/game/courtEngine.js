@@ -1260,6 +1260,7 @@ export class CourtEngine {
     this.ball.holderId = null;
     this.ball.passFromId = from.id;
     this.ball.passTargetId = to.id;
+    this.ball.passDist = dist(from.x, from.y, to.x, to.y);
     this.lastPasserId = from.id;
     this.assistTimer = 3.2;
     this.shotMeter.active = false;
@@ -1369,6 +1370,18 @@ export class CourtEngine {
           if (eLine) eLine.blowBys = (eLine.blowBys || 0) + 1;
           if (dLine) dLine.blowByAllowed = (dLine.blowByAllowed || 0) + 1;
           this.addFloat(d.x, d.y - 2, move === 'behind_back' ? 'SAUCE!' : 'ANKLES!', '#4ea5d9', 0.9);
+        } else if (d.isDefStance && (e.turbo < 20 || e.player.attrs.handle < 66) && Math.random() < 0.24) {
+          // Risk: tired or loose-handle crossover into a set defender jars the ball loose!
+          this.ball.state = 'loose';
+          this.ball.holderId = null;
+          this.ball.pickupLock = 0.26;
+          this.ball.lastLooseFromSide = e.side;
+          this.ball.lastTouchedBy = d.id;
+          this.ball.vx = (Math.random() - 0.5) * 14;
+          this.ball.vy = (Math.random() - 0.5) * 14;
+          this.ball.vz = 5.5;
+          this.addFloat(e.x, e.y - 2.2, 'LOSE HANDLE!', '#e35d56', 1.0);
+          break;
         }
       }
     }
@@ -1381,6 +1394,7 @@ export class CourtEngine {
     const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
     if (!e || !holder || holder.side === e.side) return;
     this.stealCooldown = 0.75;
+    e.turbo = Math.max(0, e.turbo - 7);
     e.anim = { type: 'steal', timer: 0.24, duration: 0.24, dir: 1 };
 
     const dx = holder.x - e.x;
@@ -1461,6 +1475,9 @@ export class CourtEngine {
           : (inTransition && Math.random() < 0.45) ? 'take'
           : 'reaching';
         this.callFoul(e, holder, foulType);
+      } else {
+        // Whiffing a steal lunge leaves the defender out of position for a blow-by!
+        e.stunTimer = Math.max(e.stunTimer || 0, 0.36);
       }
     }
   }
@@ -1661,6 +1678,7 @@ export class CourtEngine {
     const e = this.getEntity(this.controlledId);
     if (!e || e.z > 0.1) return;
     this.onTutorialEvent?.('block');
+    e.turbo = Math.max(0, e.turbo - 6);
     e.vz = 11.5;
   }
 
@@ -1884,7 +1902,10 @@ export class CourtEngine {
       if (e.z > 0 || e.vz > 0) {
         e.z += e.vz * dt;
         e.vz -= 28 * dt;
-        if (e.z <= 0) { e.z = 0; e.vz = 0; }
+        if (e.z <= 0) {
+          e.z = 0; e.vz = 0;
+          if (e.side !== this.possession) e.stunTimer = Math.max(e.stunTimer || 0, 0.25);
+        }
       }
       if (e.id === this.inbounderId) {
         e.vx = 0; e.vy = 0;
@@ -1935,6 +1956,14 @@ export class CourtEngine {
           const nx = dx / d, ny = dy / d;
           const screenerLock = this.screenActive && (a.id === this.screenActive.screenerId || b.id === this.screenActive.screenerId);
           if (screenerLock && a.side !== b.side) {
+            const scr = a.id === this.screenActive.screenerId ? a : b;
+            const def = scr === a ? b : a;
+            if (Math.hypot(scr.vx, scr.vy) > 4.2 && this.bumpCooldown <= 0 && Math.random() < clamp(0.18 - ((scr.player.attrs.offIQ - 65) * 0.002), 0.08, 0.28)) {
+              this.bumpCooldown = 0.8;
+              this.screenActive = null;
+              this.callFoul(scr, def, 'charging');
+              return;
+            }
             if (a.id === this.screenActive.screenerId) { b.x += nx * push * 1.9; b.y += ny * push * 1.9; }
             else { a.x -= nx * push * 1.9; a.y -= ny * push * 1.9; }
           } else if (a.side !== b.side && (a.id === this.ball.holderId || b.id === this.ball.holderId)) {
@@ -2270,10 +2299,12 @@ export class CourtEngine {
       const isInboundPass = fromEnt && (fromEnt.x < 1.5 || fromEnt.x > L - 1.5);
       if (!isInboundPass) {
         const opps = this.getTeamEntities(to.side === 'home' ? 'away' : 'home');
+        const isSkipPass = (b.passDist || 12) > 24;
+        const laneRadius = isSkipPass ? 2.85 : 2.15;
         for (const opp of opps) {
           const dOpp = dist(b.x, b.y, opp.x, opp.y);
-          const touchChance = (opp.player.attrs.steal / 100) * 0.28 + 0.08;
-          if (dOpp < 2.35 && Math.random() < touchChance) {
+          const touchChance = (opp.player.attrs.steal / 100) * 0.28 + 0.06 + (isSkipPass ? 0.08 : 0);
+          if (dOpp < laneRadius && Math.random() < touchChance) {
             if (Math.random() < 0.34 && dOpp < 1.65) {
               // Clean interception
               b.state = 'held'; b.holderId = opp.id; b.lastTouchedSide = opp.side;

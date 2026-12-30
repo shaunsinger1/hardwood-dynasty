@@ -79,9 +79,13 @@ const KEYBOARD_MAP = [
 
 const MECHANICS_CODES = [
   { title: 'Gravity & Spacing', detail: 'High-3PT shooters (80+ 3PT, Deep Range) pull defenders tight to the arc, opening driving lanes. Non-shooters (<55 3PT) get sagged off, clogging the paint!' },
-  { title: 'Creating Space', detail: 'Crossovers, step-backs, screens, and shoulder bumps create separation. Open shots (<0.25 contest) get a +5.5% Space Created accuracy boost & wider green window.' },
+  { title: 'Creating Space & Dribble Moves', detail: 'Crossovers/spins create blow-bys, but expose the ball mid-move and drain Turbo. Crossing over with low Turbo (<20) or low Handle into a set defender risks a Lost-Ball turnover!' },
+  { title: 'Pick & Roll / Screens (Risk vs Reward)', detail: 'Screens wall off defenders and free rollers to the rim. Risk: if your screener is still moving when colliding with a defender, an Illegal Moving Screen offensive foul is called!' },
+  { title: 'Passing (Skip Pass vs Short Pass)', detail: 'Cross-court skip passes punish help defenders for wide-open 3s, but spend longer in the air with higher interception/deflection risk than short crisp passes.' },
+  { title: 'Block Jumps & Steal Gambles', detail: 'Blocks & steals create instant turnovers, but whiffing a steal lunge (0.36s stun) or mistiming a jump contest (0.25s landing recovery) opens an immediate blow-by lane!' },
+  { title: 'Playbook Identity (5-Out · PnR · Horns · Post · Iso)', detail: '5-Out maximizes spacing (-ORB presence). PnR creates rim/roll pressure (screen foul risk). Horns opens elbow/corner reads (tighter lanes). Post-Up draws fouls & doubles (5s back-to-basket risk). Iso clears a side for 1v1 stars (low assist / high fatigue).' },
   { title: 'Dribble Height & Steals', detail: 'Shorter guards with high Ball Handle have lower, tighter dribbles that are harder to steal. Tall players dribble higher and are more vulnerable during crossovers.' },
-  { title: 'NBA Fouls & Bonus', detail: '5th team foul in a quarter = 2 Bonus FTs. 6 personal fouls = Foul Out. Includes Reaching, Blocking, Charging, Transition Take (1 FT + Ball), Clear Path (2 FTs + Ball), and Flagrant 1/2.' },
+  { title: 'NBA Fouls, Hard vs Touch & Bonus', detail: '5th team foul in a quarter = 2 Bonus FTs. 6 PFs = Foul Out. Includes Touch, Hard, Reaching, Blocking, Charging, Transition Take (1 FT + Ball), Clear Path (2 FTs + Ball), and Flagrant 1/2.' },
   { title: 'NBA Violations', detail: '24s Shot Clock (14s on OREB), 8s Backcourt, 5s Back-to-Basket, 3s Offensive & Defensive Key, Out-of-Bounds on loose balls & dribbles.' },
 ];
 
