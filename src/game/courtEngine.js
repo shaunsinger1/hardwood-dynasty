@@ -860,8 +860,9 @@ export class CourtEngine {
     const rating = isThree ? shooter.player.attrs.three : zone === 'mid' ? shooter.player.attrs.mid : shooter.player.attrs.layup;
     const wasDriving = Math.hypot(shooter.vx, shooter.vy) > 5.5;
 
-    // Green window scales with rating & openness!
-    const winWidth = clamp(0.11 + (rating - 60) * 0.0028 - contest * 0.075 + (shooter.player.badges?.includes('Deep Range') && isThree ? 0.03 : 0), 0.06, 0.24);
+    // Green window scales with rating, openness & drive-and-kick catch-and-shoot rhythm!
+    const dkWin = (shooter.driveKickBoostTimer || 0) > 0 ? 0.035 : 0;
+    const winWidth = clamp(0.11 + (rating - 60) * 0.0028 - contest * 0.075 + dkWin + (shooter.player.badges?.includes('Deep Range') && isThree ? 0.03 : 0), 0.06, 0.27);
     const center = 0.74;
 
     this.shotMeter = {
@@ -1012,10 +1013,12 @@ export class CourtEngine {
     const creationResist = ((shooter.player.attrs.shotCreation ?? shooter.player.attrs.handle) - 65) * 0.002;
     const contestResist = ((shotType === 'fadeaway' || shotType === 'post_hook' || shotType === 'floater') ? 0.68 : 1.0) - clamp(creationResist, -0.08, 0.12);
     const spaceBonus = contest < 0.25 ? 0.055 : contest < 0.45 ? 0.015 : -0.025;
+    const dkBonus = (shooter.driveKickBoostTimer || 0) > 0 ? 0.065 : 0;
+    shooter.driveKickBoostTimer = 0;
 
     const fatigueMod = line ? (line.stamina - 85) * 0.0014 : 0;
     const contestPen = contest * 0.21 * contestResist;
-    const finalProb = clamp(baseProb + typeBonus + spaceBonus + timingMod + userBoost + fatigueMod - contestPen + (guaranteedBoost ? 0.18 : 0), 0.05, guaranteedBoost && contest < 0.7 ? 0.96 : 0.92);
+    const finalProb = clamp(baseProb + typeBonus + spaceBonus + dkBonus + timingMod + userBoost + fatigueMod - contestPen + (guaranteedBoost ? 0.18 : 0), 0.05, guaranteedBoost && contest < 0.7 ? 0.96 : 0.94);
 
     // Check close-range block (hooks & floaters are harder to block)
     const defList = this.getTeamEntities(shooter.side === 'home' ? 'away' : 'home');
@@ -1263,11 +1266,16 @@ export class CourtEngine {
 
   passBall(from, to) {
     if (!from || !to || from.id === to.id) return;
+    const atkR = this.attackRight(from.side);
+    const hx = atkR ? COURT_DIMS.HOOP_X_RIGHT : COURT_DIMS.HOOP_X_LEFT;
+    const fromPaint = dist(from.x, from.y, hx, COURT_DIMS.HOOP_Y) < 16.5;
+    const toPerim = isThreePointSpot(to.x, to.y, atkR) || dist(to.x, to.y, hx, COURT_DIMS.HOOP_Y) >= 18.5;
     this.ball.state = 'pass';
     this.ball.holderId = null;
     this.ball.passFromId = from.id;
     this.ball.passTargetId = to.id;
     this.ball.passDist = dist(from.x, from.y, to.x, to.y);
+    this.ball.isDriveAndKick = fromPaint && toPerim;
     this.lastPasserId = from.id;
     this.assistTimer = 3.2;
     this.shotMeter.active = false;
@@ -1915,6 +1923,7 @@ export class CourtEngine {
     // Update entities
     for (const e of this.entities) {
       e.stunTimer = Math.max(0, e.stunTimer - dt);
+      if (e.driveKickBoostTimer > 0) e.driveKickBoostTimer = Math.max(0, e.driveKickBoostTimer - dt);
       if (e.anim) {
         e.anim.timer -= dt;
         if (e.anim.timer <= 0) e.anim = null;
@@ -1936,10 +1945,32 @@ export class CourtEngine {
         e.isDefStance = false;
         this.updateAIEntity(e, dt);
       }
-      // Integrate position (allow slight step over boundary so out-of-bounds can occur!)
-      const minX = 0.4, maxX = L - 0.4;
+
+      // Soft invisible boundary barrier for ball handlers so it's hard to accidentally dribble out of bounds
+      const isDribbler = this.phase === 'play' && this.ball.state === 'held' && this.ball.holderId === e.id && e.id !== this.inbounderId;
+      if (isDribbler && e.stunTimer <= 0) {
+        const margin = 2.1;
+        const pushingEdge = (e.x <= margin && e.vx < -2.5) || (e.x >= L - margin && e.vx > 2.5)
+          || (e.y <= margin && e.vy < -2.5) || (e.y >= W - margin && e.vy > 2.5);
+        e.edgePushTimer = pushingEdge ? (e.edgePushTimer || 0) + dt : 0;
+        if (e.edgePushTimer < 0.72) {
+          if (e.x < margin && e.vx < 0) e.vx *= 0.08;
+          if (e.x > L - margin && e.vx > 0) e.vx *= 0.08;
+          if (e.y < margin && e.vy < 0) e.vy *= 0.08;
+          if (e.y > W - margin && e.vy > 0) e.vy *= 0.08;
+        }
+      } else {
+        e.edgePushTimer = 0;
+      }
+
+      // Integrate position (invisible cushion keeps normal dribbles inside 1.35ft unless forced/bumped)
+      const keepIn = isDribbler && e.stunTimer <= 0 && (e.edgePushTimer || 0) < 0.72;
+      const minX = keepIn ? 1.35 : 0.4;
+      const maxX = keepIn ? L - 1.35 : L - 0.4;
+      const minY = keepIn ? 1.35 : 0.4;
+      const maxY = keepIn ? W - 1.35 : W - 0.4;
       e.x = clamp(e.x + e.vx * dt, minX, maxX);
-      e.y = clamp(e.y + e.vy * dt, 0.4, W - 0.4);
+      e.y = clamp(e.y + e.vy * dt, minY, maxY);
       const spd = Math.hypot(e.vx, e.vy);
       if (e.isPosting) {
         e.facing = this.attackRight(e.side) ? Math.PI : 0;
@@ -2192,13 +2223,14 @@ export class CourtEngine {
               this.launchShot(e, rand(-0.04, 0.06), false);
               return;
             }
-            // Look for open teammate pass
+            // Drive-and-Kick priority when driving into a contested paint!
             const mates = this.getTeamEntities(e.side).filter(m => m.id !== e.id);
             const openMate = mates
-              .map(m => ({ m, c: this.getContestLevel(m), d: dist(m.x, m.y, hoopX, hoopY) }))
+              .map(m => ({ m, c: this.getContestLevel(m), d: dist(m.x, m.y, hoopX, hoopY), is3: isThreePointSpot(m.x, m.y, atkRight) }))
               .filter(o => o.c < 0.45 || o.d < 10)
-              .sort((a, b) => a.c - b.c || a.d - b.d)[0];
-            if (openMate && Math.random() < (0.45 + ((gp.ballMovement ?? 58) / 100) * 0.35)) {
+              .sort((a, b) => (dHoop < 14 && a.is3 !== b.is3 ? (a.is3 ? -1 : 1) : 0) || a.c - b.c || a.d - b.d)[0];
+            const kickUrgency = (dHoop < 14 && contest >= 0.50 && openMate?.is3) ? 0.85 : (0.45 + ((gp.ballMovement ?? 58) / 100) * 0.35);
+            if (openMate && Math.random() < kickUrgency) {
               this.passBall(e, openMate.m);
               return;
             }
@@ -2210,13 +2242,26 @@ export class CourtEngine {
           }
         }
       } else {
-        // Off-ball spacing following active play
+        // Off-ball spacing following active play + Drive-and-Kick corner/wing relocation!
         const spots = PLAYS[this.activePlay] || PLAYS['5-Out'];
         const spot = spots[e.slot % spots.length];
         tx = atkRight ? spot[0] : L - spot[0];
         ty = spot[1] + Math.sin(this.liveQuarterClock * 0.8 + e.slot * 1.4) * 2.8;
-        // Occasional smart backdoor cut
-        if (Math.sin(this.liveQuarterClock * 0.55 + e.slot * 2.1) > 0.86) {
+
+        const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
+        const holderDrivingPaint = holder && holder.side === e.side && dist(holder.x, holder.y, hoopX, hoopY) < 16.5;
+        if (holderDrivingPaint && e.player.attrs.three >= 58) {
+          // Relocate to tight corner 3 (inches from end line/sideline) or open 45-degree wing for Drive & Kick!
+          const isCornerSlot = e.slot === 1 || e.slot === 3 || Math.abs(spot[1] - 25) > 16;
+          if (isCornerSlot) {
+            tx = atkRight ? 88.2 : 5.8;
+            ty = (e.y < 25) ? 2.0 : (W - 2.0);
+          } else {
+            tx = atkRight ? 68.5 : (L - 68.5);
+            ty = (holder.y < 25) ? 42.5 : 7.5;
+          }
+        } else if (Math.sin(this.liveQuarterClock * 0.55 + e.slot * 2.1) > 0.86) {
+          // Occasional smart backdoor cut
           tx = hoopX + (atkRight ? -5.5 : 5.5);
           ty = hoopY + (e.slot % 2 === 0 ? -4 : 4);
         }
@@ -2240,9 +2285,10 @@ export class CourtEngine {
         let helpSag = isBallMark
           ? 0.12
           : clamp(0.46 - shooterGravity * 0.30 + ((gp.helpDefense ?? 58) - 55) * 0.002, 0.06, 0.56);
-        // If ball handler penetrates into the paint, low-gravity defenders collapse; high-gravity defenders hesitate!
-        if (!isBallMark && ballDistHoop < 14 && shooterGravity < 0.75) {
-          helpSag = Math.min(0.64, helpSag + 0.14);
+        // When ball handler drives deep into paint, weak-side help collapses (creating real NBA Drive & Kick windows!)
+        if (!isBallMark && ballDistHoop < 15.5) {
+          const collapse = shooterGravity < 0.78 ? 0.22 : 0.10;
+          helpSag = Math.min(0.68, helpSag + collapse);
         }
         tx = mark.x + (defHoopX - mark.x) * helpSag;
         ty = mark.y + (25 - mark.y) * (isBallMark ? 0.06 : helpSag * 0.72);
@@ -2350,7 +2396,7 @@ export class CourtEngine {
       if (!to) { b.state = 'loose'; return; }
       const dx = to.x - b.x, dy = to.y - b.y;
       const d = Math.hypot(dx, dy);
-      const spd = 46;
+      const spd = b.isDriveAndKick ? 52 : 46;
       b.trail.push({ x: b.x, y: b.y, z: b.z });
       if (b.trail.length > 8) b.trail.shift();
 
@@ -2409,10 +2455,30 @@ export class CourtEngine {
       }
 
       if (d < 2.2) {
+        const wasDriveKick = !!b.isDriveAndKick;
+        b.isDriveAndKick = false;
         b.state = 'held';
         b.holderId = to.id;
         b.trail = [];
         if (to.side === this.userSide) this.controlledId = to.id;
+
+        if (wasDriveKick && this.phase === 'play') {
+          const nearCornerOrEndline = to.y < 4.5 || to.y > W - 4.5 || to.x < 6.0 || to.x > L - 6.0;
+          if (nearCornerOrEndline) {
+            const footRisk = clamp(
+              0.15 - ((to.player.attrs.offIQ - 65) * 0.0018) - ((to.player.attrs.three - 65) * 0.0008)
+                + (Math.hypot(to.vx, to.vy) > 3.2 ? 0.05 : 0)
+                + (this.getContestLevel(to) > 0.35 ? 0.05 : 0),
+              0.05, 0.26
+            );
+            if (Math.random() < footRisk) {
+              this.callViolation('FOOT ON THE LINE!', to.side, to, `${to.player.lastName} stepped on the end line on the drive-and-kick catch!`);
+              return;
+            }
+          }
+          to.driveKickBoostTimer = 1.85;
+          this.addFloat(to.x, to.y - 2.3, 'DRIVE & KICK!', '#35c47a', 1.0);
+        }
       } else {
         b.x += (dx / d) * spd * dt;
         b.y += (dy / d) * spd * dt;
@@ -2682,63 +2748,64 @@ export class CourtEngine {
 
     // Center circle & logo medallion
     ctx.beginPath();
-    ctx.arc(width / 2, height / 2, 6 * sx, 0, Math.PI * 2);
+    ctx.ellipse(width / 2, height / 2, 6 * sx, 6 * sy, 0, 0, Math.PI * 2);
     ctx.fillStyle = home.primary;
     ctx.fill();
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.arc(width / 2, height / 2, 5.1 * sx, 0, Math.PI * 2);
+    ctx.ellipse(width / 2, height / 2, 5.1 * sx, 5.1 * sy, 0, 0, Math.PI * 2);
     ctx.strokeStyle = home.secondary;
-    ctx.lineWidth = Math.max(1.5, sx * 0.14);
+    ctx.lineWidth = Math.max(1.5, Math.min(sx, sy) * 0.14);
     ctx.stroke();
 
     ctx.fillStyle = home.text || '#FFFFFF';
-    ctx.font = `800 ${Math.round(sx * 3.1)}px "Barlow Condensed", sans-serif`;
+    ctx.font = `800 ${Math.round(Math.min(sx, sy) * 3.1)}px "Barlow Condensed", sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(home.abbr, width / 2, height / 2 + 1);
 
     ctx.strokeStyle = lineCol;
-    ctx.lineWidth = Math.max(2, sx * 0.18);
+    ctx.lineWidth = Math.max(2, Math.min(sx, sy) * 0.18);
 
     // Keys outline + free throw circles
     ctx.strokeRect(0, keyY, keyW, keyH);
     ctx.strokeRect(width - keyW, keyY, keyW, keyH);
     ctx.beginPath();
-    ctx.arc(keyW, height / 2, 6 * sx, -Math.PI / 2, Math.PI / 2);
+    ctx.ellipse(keyW, height / 2, 6 * sx, 6 * sy, 0, -Math.PI / 2, Math.PI / 2);
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(width - keyW, height / 2, 6 * sx, Math.PI / 2, -Math.PI / 2);
+    ctx.ellipse(width - keyW, height / 2, 6 * sx, 6 * sy, 0, Math.PI / 2, -Math.PI / 2);
     ctx.stroke();
 
     // Restricted areas
     ctx.beginPath();
-    ctx.arc(COURT_DIMS.HOOP_X_LEFT * sx, height / 2, 4 * sx, -Math.PI / 2, Math.PI / 2);
+    ctx.ellipse(COURT_DIMS.HOOP_X_LEFT * sx, height / 2, 4 * sx, 4 * sy, 0, -Math.PI / 2, Math.PI / 2);
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(COURT_DIMS.HOOP_X_RIGHT * sx, height / 2, 4 * sx, Math.PI / 2, -Math.PI / 2);
+    ctx.ellipse(COURT_DIMS.HOOP_X_RIGHT * sx, height / 2, 4 * sx, 4 * sy, 0, Math.PI / 2, -Math.PI / 2);
     ctx.stroke();
 
-    // 3-Point lines (both ends)
+    // 3-Point lines (both ends, mathematically exact in court-foot coordinates)
     const drawThree = (isLeft) => {
-      const hx = (isLeft ? COURT_DIMS.HOOP_X_LEFT : COURT_DIMS.HOOP_X_RIGHT) * sx;
+      const hxFt = isLeft ? COURT_DIMS.HOOP_X_LEFT : COURT_DIMS.HOOP_X_RIGHT;
+      const hx = hxFt * sx;
       const hy = height / 2;
-      const r = COURT_DIMS.THREE_RADIUS * sx;
+      const rFt = COURT_DIMS.THREE_RADIUS;
+      const dyFt = W / 2 - COURT_DIMS.CORNER_THREE_Y;
+      const dxFt = Math.sqrt(Math.max(0, rFt * rFt - dyFt * dyFt));
+      const ang = Math.asin(Math.min(1, dyFt / rFt));
       const cornerY = COURT_DIMS.CORNER_THREE_Y * sy;
-      const dy = hy - cornerY;
-      const dxArc = Math.sqrt(Math.max(0, r * r - dy * dy));
-      const ang = Math.asin(Math.min(1, dy / r));
       ctx.beginPath();
       if (isLeft) {
         ctx.moveTo(0, cornerY);
-        ctx.lineTo(hx + dxArc, cornerY);
-        ctx.arc(hx, hy, r, -ang, ang);
+        ctx.lineTo((hxFt + dxFt) * sx, cornerY);
+        ctx.ellipse(hx, hy, rFt * sx, rFt * sy, 0, -ang, ang);
         ctx.lineTo(0, height - cornerY);
       } else {
         ctx.moveTo(width, cornerY);
-        ctx.lineTo(hx - dxArc, cornerY);
-        ctx.arc(hx, hy, r, Math.PI + ang, Math.PI - ang, true);
+        ctx.lineTo((hxFt - dxFt) * sx, cornerY);
+        ctx.ellipse(hx, hy, rFt * sx, rFt * sy, 0, Math.PI + ang, Math.PI - ang, true);
         ctx.lineTo(width, height - cornerY);
       }
       ctx.stroke();
@@ -2767,45 +2834,40 @@ export class CourtEngine {
 
   getCameraMetrics(cw, ch) {
     const isLandscape = cw >= ch;
-    const targetViewW = isLandscape ? 50 : 46; // ~50% of 94ft court visible -> ~2x larger players
-    const sx = cw / targetViewW;
-    const sy = isLandscape
-      ? clamp(sx * 0.74, ch / (W + 3), sx)
-      : sx;
+    if (isLandscape) {
+      // Always fit full top-to-bottom horizontal sidelines (50ft + 2ft apron = 52ft)
+      // while zooming horizontally so only ~60% of court length is visible and vertical baselines pan in/out
+      const sy = ch / (W + 2);
+      const sx = clamp(cw / 58, sy, sy * 1.55);
+      return { sx, sy, viewW: cw / sx, viewH: ch / sy };
+    }
+    const sx = cw / 52;
+    const sy = sx;
     return { sx, sy, viewW: cw / sx, viewH: ch / sy };
   }
 
   updateCamera(dt) {
     const cw = this.canvas.width || 1128;
     const ch = this.canvas.height || 600;
-    const { viewW, viewH } = this.getCameraMetrics(cw, ch);
+    const { viewW } = this.getCameraMetrics(cw, ch);
 
     const atkR = this.attackRight(this.possession);
     const lookAhead = this.ball.state === 'shot' ? (atkR ? 8.5 : -8.5) : (atkR ? 5.5 : -5.5);
     const ctrl = this.userSide !== 'spectate' ? this.getEntity(this.controlledId) : null;
 
     let tx = this.ball.x + lookAhead;
-    let ty = this.ball.y;
     if (ctrl && this.ball.state === 'held') {
       tx = tx * 0.80 + ctrl.x * 0.20;
-      ty = ty * 0.80 + ctrl.y * 0.20;
     }
 
     const minCamX = Math.min(L / 2, viewW / 2 - 1.5);
     const maxCamX = Math.max(L / 2, L - viewW / 2 + 1.5);
     tx = clamp(tx, minCamX, maxCamX);
 
-    if (viewH >= W + 3) {
-      ty = W / 2;
-    } else {
-      const minCamY = viewH / 2 - 1.5;
-      const maxCamY = W - viewH / 2 + 1.5;
-      ty = clamp(ty, minCamY, maxCamY);
-    }
-
     const alpha = 1 - Math.exp(-5.6 * Math.min(dt, 0.1));
     this.camX += (tx - this.camX) * alpha;
-    this.camY += (ty - this.camY) * alpha;
+    // Always centered vertically so top & bottom horizontal sidelines remain fully visible
+    this.camY = W / 2;
   }
 
   render() {
@@ -2990,8 +3052,9 @@ export class CourtEngine {
   drawPlayer(ctx, e, sx, sy) {
     const px = e.x * sx;
     const py = e.y * sy;
+    const ps = (sx + sy) * 0.5;
     const lift = e.z * sy * 0.65;
-    const r = e.radius * sx;
+    const r = e.radius * ps;
     const isCtrl = e.id === this.controlledId;
     const line = this.session.box[e.side]?.[e.id];
     const isHot = (line?.hotStreak ?? 0) >= 3;

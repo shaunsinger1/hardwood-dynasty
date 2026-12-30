@@ -363,7 +363,7 @@ export function simPossession(session) {
     if (r <= 0) { shooter = offPlayers[i]; break; }
   }
 
-  const sLine = offBox[shooter.id];
+  let sLine = offBox[shooter.id];
   const hLine = offBox[handler.id];
 
   // Matchup defender (approx same position)
@@ -499,9 +499,9 @@ export function simPossession(session) {
   else if (zr < t3 + tMid + tPost) zone = 'paint';
   else zone = Math.random() < 0.68 ? 'ra' : 'paint';
 
-  const isThree = zone === 'c3' || zone === 'ab3';
-  const isRim = zone === 'ra' || zone === 'paint';
-  const coords = sampleShotCoords(zone);
+  let isThree = zone === 'c3' || zone === 'ab3';
+  let isRim = zone === 'ra' || zone === 'paint';
+  let coords = sampleShotCoords(zone);
 
   // Offensive Foul / Charge check on drives & post-ups (~2.4% of interior actions)
   if (isRim) {
@@ -573,7 +573,9 @@ export function simPossession(session) {
   const avgOffGravity = offBallMates.reduce((s, p) => s + clamp((p.attrs.three - 45) / 45 + (hasBadge(p, 'Deep Range') ? 0.2 : 0), 0, 1.2), 0) / Math.max(1, offBallMates.length);
   const gravityLaneMod = (avgOffGravity - 0.55) * 0.07 + screenLaneMod;
 
-  // Track Drives, POA Matchups, and Blow-By % using firstStep, handle, speed vs poaD, lateral, hipFluidity, defDiscipline, gambleSteal
+  // Track Drives, POA Matchups, Blow-By %, and Revamped Drive-and-Kick!
+  let driveKickBonus = 0;
+  let forceAssisted = false;
   const driveFreq = (shooter.tendencies?.drive ?? 32) / 100;
   if (isRim || Math.random() < clamp(0.18 + driveFreq * 0.35, 0.15, 0.52)) {
     hLine.drives = (hLine.drives || 0) + 1;
@@ -586,19 +588,47 @@ export function simPossession(session) {
       + (defender.attrs.defDiscipline ?? defender.attrs.defIQ) * 0.20
       - gamblePenalty;
     const blowByProb = clamp(0.28 + (offBurst - defContain) * 0.009 + gravityLaneMod, 0.06, 0.72);
-    if (Math.random() < blowByProb) {
+    const gotBlowBy = Math.random() < blowByProb;
+    if (gotBlowBy) {
       hLine.blowBys = (hLine.blowBys || 0) + 1;
       dLine.blowByAllowed = (dLine.blowByAllowed || 0) + 1;
+    }
+
+    // Drive-and-Kick: penetrating driver draws paint help and kicks to an open corner/wing 3PT shooter!
+    const kickProb = clamp(0.18 + ((handler.tendencies?.passFreq ?? 50) / 100) * 0.22 + (gotBlowBy ? 0.10 : 0), 0.12, 0.46);
+    if (isRim && offBallMates.length > 0 && Math.random() < kickProb) {
+      const spotShooter = [...offBallMates].sort((a, b) => b.attrs.three - a.attrs.three)[0];
+      if (spotShooter && spotShooter.attrs.three >= 64) {
+        const isCorner = Math.random() < 0.56;
+        // Corner spot-up shooter foot-on-the-end-line check!
+        if (isCorner) {
+          const footRisk = clamp(0.065 - (spotShooter.attrs.offIQ - 65) * 0.0008, 0.02, 0.11);
+          if (Math.random() < footRisk) {
+            offBox[spotShooter.id].tov += 1;
+            logPbp(session, defSide, `OUT OF BOUNDS! ${spotShooter.name} steps on the end line catching ${handler.lastName}'s drive-and-kick!`, 'tov');
+            advanceClock(session, possSec * 0.75, true);
+            return session;
+          }
+        }
+        shooter = spotShooter;
+        sLine = offBox[shooter.id];
+        zone = isCorner ? 'c3' : 'ab3';
+        isThree = true;
+        isRim = false;
+        coords = sampleShotCoords(zone);
+        driveKickBonus = 0.045;
+        forceAssisted = true;
+      }
     }
   }
 
   // Assisted & Potential Assist chance (pullUp3 tendency lowers catch-and-shoot assist rate; passFreq raises it)
   const pullUpFactor = isThree ? ((shooter.tendencies?.pullUp3 ?? 45) - 45) * 0.003 : 0;
   const passFreqMod = ((handler.tendencies?.passFreq ?? 50) - 50) * 0.0025;
-  const assisted = shooter.id !== handler.id && Math.random() < clamp(
+  const assisted = forceAssisted || (shooter.id !== handler.id && Math.random() < clamp(
     0.52 + offMove * 0.24 + (isThree ? 0.15 : 0) + (handler.attrs.pass - 70) * 0.004 + passFreqMod - pullUpFactor + (defAdj.doubleTarget === handler.id ? 0.18 : 0),
     0.15, 0.92
-  );
+  ));
   if (assisted) hLine.potentialAst = (hLine.potentialAst || 0) + 1;
 
   // Calculate base make probability (wide 5-99 ratings create real separation)
@@ -623,7 +653,7 @@ export function simPossession(session) {
     const base = 0.135 + (shooter.attrs.three / 100) * 0.265 + (zone === 'c3' ? 0.028 : 0);
     const badge = hasBadge(shooter, 'Deep Range') ? 0.022 : 0;
     const dMod = -((perimDef - 66) * 0.0022) - contestEdge - (defAdj.perimMod * 0.0065) - (hasBadge(defender, 'Clamps') ? 0.018 : 0);
-    makeProb = base + badge + dMod + creationBonus + screenThreeMod + (homeCourtBonus * 0.004) + (offCoach - defCoach) * 0.0012;
+    makeProb = base + badge + dMod + creationBonus + screenThreeMod + driveKickBonus + (homeCourtBonus * 0.004) + (offCoach - defCoach) * 0.0012;
   } else if (zone === 'mid') {
     const base = 0.255 + (shooter.attrs.mid / 100) * 0.265;
     const badge = hasBadge(shooter, 'Mid-Range Maestro') ? 0.03 : 0;
