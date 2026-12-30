@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Shield, Flame, Search, X, ArrowUpDown, Award, AlertTriangle } from 'lucide-react';
-import { REF_TRAIT_DEFS, ensureLeagueReferees } from '../game/refereeEngine.js';
+import { REF_TRAIT_DEFS, ensureLeagueReferees, calcRefGrade, PLAYOFF_REF_POOL_SIZE } from '../game/refereeEngine.js';
 
 function ratingColor(v) {
   if (v >= 85) return 'var(--accent-gold)';
@@ -22,7 +22,7 @@ function pctStr(num, den) {
 
 export default function OfficialsView({ league }) {
   const refs = ensureLeagueReferees(league);
-  const [tierFilter, setTierFilter] = useState('All'); // All | Senior | Veteran | Rookie
+  const [tierFilter, setTierFilter] = useState('All'); // All | Playoff35 | Senior | Veteran | Rookie
   const [statsMode, setStatsMode] = useState('season'); // season | career
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState('ovr');
@@ -33,16 +33,17 @@ export default function OfficialsView({ league }) {
     const seniors = refs.filter(r => r.tier === 'Senior').length;
     const vets = refs.filter(r => r.tier === 'Veteran').length;
     const rookies = refs.filter(r => r.tier === 'Rookie').length;
-    let totalChecks = 0, totalCorrect = 0, totalTechs = 0, totalEscalations = 0, totalGames = 0;
+    let totalChecks = 0, totalCorrect = 0, totalTechs = 0, totalEscalations = 0, totalControversies = 0, totalGames = 0;
     for (const r of refs) {
       const s = statsMode === 'career' ? r.careerStats : r.seasonStats;
       totalChecks += s?.totalChecks || 0;
       totalCorrect += s?.correctCalls || 0;
       totalTechs += s?.techsCalled || 0;
       totalEscalations += s?.escalations || 0;
+      totalControversies += s?.controversies || 0;
       totalGames += s?.games || 0;
     }
-    return { seniors, vets, rookies, totalChecks, totalCorrect, totalTechs, totalEscalations, avgAcc: totalChecks ? ((totalCorrect / totalChecks) * 100).toFixed(1) : '—', crewGames: Math.round(totalGames / 3) };
+    return { seniors, vets, rookies, totalChecks, totalCorrect, totalTechs, totalEscalations, totalControversies, avgAcc: totalChecks ? ((totalCorrect / totalChecks) * 100).toFixed(1) : '—', crewGames: Math.round(totalGames / 3) };
   }, [refs, statsMode]);
 
   const handleSort = (key) => {
@@ -53,7 +54,8 @@ export default function OfficialsView({ league }) {
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = refs.filter(r => {
-      if (tierFilter !== 'All' && r.tier !== tierFilter) return false;
+      if (tierFilter === 'Playoff35' && !r.playoffEligible) return false;
+      else if (tierFilter !== 'All' && tierFilter !== 'Playoff35' && r.tier !== tierFilter) return false;
       if (q && !r.name.toLowerCase().includes(q) && !String(r.number).includes(q)) return false;
       return true;
     });
@@ -61,6 +63,7 @@ export default function OfficialsView({ league }) {
       const s = statsMode === 'career' ? r.careerStats : r.seasonStats;
       switch (sortBy) {
         case 'ovr': return r.ovr;
+        case 'grade': return calcRefGrade(r).score;
         case 'age': return r.age;
         case 'exp': return r.exp;
         case 'games': return s?.games || 0;
@@ -95,7 +98,7 @@ export default function OfficialsView({ league }) {
       <div className="panel panel-pad stack-md">
         <div className="row-between row-wrap" style={{ gap: 10 }}>
           <div>
-            <div className="eyebrow">NBA Officiating Staff · {refs.length} Active Officials</div>
+            <div className="eyebrow">NBA Officiating Staff · {refs.length} Active Officials · Top {PLAYOFF_REF_POOL_SIZE} Earn Playoffs</div>
             <h2 className="font-display" style={{ fontSize: 28, fontWeight: 800, lineHeight: 1.05, marginTop: 2 }}>
               Referee Crew &amp; Ratings
             </h2>
@@ -115,7 +118,7 @@ export default function OfficialsView({ league }) {
           <div className="kpi">
             <div className="kpi-label">Veterans / Rookies</div>
             <div className="kpi-value">{summary.vets} <span className="text-muted" style={{ fontSize: 16 }}>/</span> <span className="text-info">{summary.rookies}</span></div>
-            <div className="kpi-sub">Full 80-man staff</div>
+            <div className="kpi-sub">Top {PLAYOFF_REF_POOL_SIZE} call Playoffs</div>
           </div>
           <div className="kpi">
             <div className="kpi-label">League Call Accuracy</div>
@@ -123,9 +126,9 @@ export default function OfficialsView({ league }) {
             <div className="kpi-sub">{summary.totalChecks.toLocaleString()} contact checks</div>
           </div>
           <div className="kpi">
-            <div className="kpi-label">Techs / High-Heat</div>
-            <div className="kpi-value">{summary.totalTechs} <span className="text-muted" style={{ fontSize: 16 }}>/</span> <span className="text-loss">{summary.totalEscalations}</span></div>
-            <div className="kpi-sub">Games reaching Heat 70+</div>
+            <div className="kpi-label">Techs / L2M Drama</div>
+            <div className="kpi-value">{summary.totalTechs} <span className="text-muted" style={{ fontSize: 16 }}>/</span> <span className="text-loss">{summary.totalControversies}</span></div>
+            <div className="kpi-sub">{summary.totalEscalations} games Heat 70+</div>
           </div>
         </div>
       </div>
@@ -133,9 +136,15 @@ export default function OfficialsView({ league }) {
       {/* Filters & search */}
       <div className="panel panel-pad row-between row-wrap" style={{ gap: 10 }}>
         <div className="seg-tabs">
-          {['All', 'Senior', 'Veteran', 'Rookie'].map(t => (
+          {[
+            ['All', `All (${refs.length})`],
+            ['Playoff35', `Playoff Pool (${PLAYOFF_REF_POOL_SIZE})`],
+            ['Senior', `Senior (${refs.filter(r => r.tier === 'Senior').length})`],
+            ['Veteran', `Veteran (${refs.filter(r => r.tier === 'Veteran').length})`],
+            ['Rookie', `Rookie (${refs.filter(r => r.tier === 'Rookie').length})`],
+          ].map(([t, lbl]) => (
             <button key={t} className={`seg-tab ${tierFilter === t ? 'active' : ''}`} onClick={() => setTierFilter(t)}>
-              {t} ({t === 'All' ? refs.length : refs.filter(r => r.tier === t).length})
+              {lbl}
             </button>
           ))}
         </div>
@@ -166,6 +175,7 @@ export default function OfficialsView({ league }) {
                 <th className="num" style={{ cursor: 'pointer' }} onClick={() => handleSort('age')}>Age</th>
                 <th className="num" style={{ cursor: 'pointer' }} onClick={() => handleSort('exp')}>Exp</th>
                 <th className="num" style={{ cursor: 'pointer' }} onClick={() => handleSort('ovr')}>OVR <ArrowUpDown size={10} /></th>
+                <th className="num" style={{ cursor: 'pointer' }} onClick={() => handleSort('grade')}>Grd</th>
                 <th className="num" style={{ cursor: 'pointer' }} onClick={() => handleSort('accuracy')}>ACC</th>
                 <th className="num" style={{ cursor: 'pointer' }} onClick={() => handleSort('whistleTightness')}>TGH</th>
                 <th className="num" style={{ cursor: 'pointer' }} onClick={() => handleSort('consistency')}>CON</th>
@@ -187,6 +197,7 @@ export default function OfficialsView({ league }) {
                 const s = statsMode === 'career' ? r.careerStats : r.seasonStats;
                 const avgHeat = s?.games ? Math.round(s.heatSum / s.games) : 0;
                 const rt = r.ratings;
+                const grd = calcRefGrade(r);
                 return (
                   <tr
                     key={r.id}
@@ -197,12 +208,16 @@ export default function OfficialsView({ league }) {
                     <td className="tabular text-muted" style={{ fontSize: 11.5 }}>{r.number}</td>
                     <td>
                       <div style={{ fontWeight: 600 }}>{r.name}</div>
-                      {r.isCrewChiefEligible && <div className="text-gold" style={{ fontSize: 10 }}>Crew Chief Eligible</div>}
+                      <div className="row-wrap" style={{ gap: 4, marginTop: 1 }}>
+                        {r.isCrewChiefEligible && <span className="text-gold" style={{ fontSize: 9.5 }}>Chief</span>}
+                        {r.playoffEligible && <span className="text-win" style={{ fontSize: 9.5 }}>· Playoff 35</span>}
+                      </div>
                     </td>
                     <td><span className={`tag ${tierBadgeClass(r.tier)}`} style={{ fontSize: 10 }}>{r.tier}</span></td>
                     <td className="num tabular">{r.age}</td>
                     <td className="num tabular">{r.exp === 0 ? 'R' : r.exp}</td>
                     <td className="num tabular" style={{ fontWeight: 800, color: ratingColor(r.ovr) }}>{r.ovr}</td>
+                    <td className="num tabular" style={{ fontWeight: 800, color: grd.color }}>{grd.letter}</td>
                     <td className="num tabular" style={{ color: ratingColor(rt.accuracy) }}>{rt.accuracy}</td>
                     <td className="num tabular">{rt.whistleTightness}</td>
                     <td className="num tabular" style={{ color: ratingColor(rt.consistency) }}>{rt.consistency}</td>

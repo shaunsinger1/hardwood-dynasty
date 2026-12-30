@@ -4,6 +4,7 @@ import { CAP, DEFAULT_GAMEPLAN, OFF_SCHEMES, DEF_SCHEMES, TEAM_TEMPLATES, COACH_
 import { PARODY_ROSTERS, PARODY_FREE_AGENTS, PARODY_PROSPECT_FIRSTS, PARODY_PROSPECT_LASTS } from './parodyRosters.js';
 import { generatePersonality, generateInitialRevealedTraits, computeTeamCulture } from './personalityEngine.js';
 import { generateRefereePool, REF_COUNT } from './refereeEngine.js';
+import { ensureLeagueRivalries } from './heatRivalryEngine.js';
 
 const FIRST_NAMES = [
   'Jalen', 'Marcus', 'Devin', 'Tyrese', 'Luka', 'Nikola', 'Shai', 'Anthony', 'Jayson', 'Jaylen',
@@ -1000,7 +1001,7 @@ export function createNewLeague({ userTeamId = 'BOS', userTeamIds = null, season
   const schedule = generateBalancedSchedule(teams, seasonYear);
   const draftClass = generateDraftClass(seasonYear, 64);
 
-  return {
+  const league = {
     id: nextId('lg'),
     name: `${seasonYear} Hardwood Dynasty`,
     version: 1,
@@ -1039,4 +1040,6 @@ export function createNewLeague({ userTeamId = 'BOS', userTeamIds = null, season
     faOffers: {},
     lastSaved: Date.now(),
   };
+  ensureLeagueRivalries(league);
+  return league;
 }

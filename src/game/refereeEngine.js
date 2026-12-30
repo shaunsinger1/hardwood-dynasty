@@ -99,6 +99,7 @@ export function emptyRefStats() {
     heatSum: 0,
     peakHeat: 0,
     escalations: 0, // games where heat >= 70
+    controversies: 0, // late close-game blown/phantom calls triggering media drama
   };
 }
 
@@ -252,6 +253,49 @@ export function generateRefereePool(seasonYear = 2026, count = REF_COUNT) {
   return refs;
 }
 
+export const PLAYOFF_REF_POOL_SIZE = 35;
+
+// Live officiating performance grade (A+ to D) based on season call accuracy, clutch accuracy, control & controversies
+export function calcRefGrade(ref) {
+  if (!ref) return { letter: 'B', score: 75, color: 'var(--accent-info)' };
+  const s = ref.seasonStats || {};
+  const games = s.games || 0;
+  if (games < 3 || (s.totalChecks || 0) < 20) {
+    // Early season falls back to base OVR rating
+    const base = clamp(ref.ovr ?? 70, 50, 96);
+    const letter = base >= 86 ? 'A' : base >= 80 ? 'A-' : base >= 75 ? 'B+' : base >= 69 ? 'B' : base >= 63 ? 'C+' : 'C';
+    const color = base >= 80 ? 'var(--accent-gold)' : base >= 72 ? 'var(--accent-win)' : base >= 64 ? 'var(--accent-info)' : 'var(--accent-loss)';
+    return { letter, score: Math.round(base), color };
+  }
+  const acc = s.correctCalls / Math.max(1, s.totalChecks); // ~0.88..0.96
+  const closeAcc = s.closeGameChecks >= 4 ? (s.closeGameCorrect / s.closeGameChecks) : acc;
+  const escRate = (s.escalations || 0) / Math.max(1, games);
+  const contRate = (s.controversies || 0) / Math.max(1, games);
+  const raw = 60 + (acc - 0.88) * 340 + (closeAcc - 0.88) * 140 - escRate * 28 - contRate * 34;
+  const score = Math.round(clamp(raw, 45, 99));
+  const letter = score >= 93 ? 'A+' : score >= 88 ? 'A' : score >= 84 ? 'A-' : score >= 79 ? 'B+' : score >= 73 ? 'B' : score >= 67 ? 'C+' : score >= 60 ? 'C' : 'D';
+  const color = score >= 84 ? 'var(--accent-gold)' : score >= 73 ? 'var(--accent-win)' : score >= 64 ? 'var(--accent-info)' : 'var(--accent-loss)';
+  return { letter, score, color };
+}
+
+// Rank officials by combination of best (OVR + live season Grade) + most senior (experience) to select the 35 postseason refs
+export function calcPlayoffSelectionScore(ref) {
+  if (!ref) return 0;
+  const grade = calcRefGrade(ref).score;
+  const ovrPart = (ref.ovr ?? 65) * 0.44 + grade * 0.28;
+  const seniorPart = Math.min(26, ref.exp ?? 0) * 1.45;
+  const compPart = (ref.ratings?.composure ?? 65) * 0.10;
+  return ovrPart + seniorPart + compPart;
+}
+
+export function getPlayoffRefereePool(refs, count = PLAYOFF_REF_POOL_SIZE) {
+  if (!Array.isArray(refs)) return [];
+  const ranked = [...refs].sort((a, b) => calcPlayoffSelectionScore(b) - calcPlayoffSelectionScore(a));
+  const topIds = new Set(ranked.slice(0, count).map(r => r.id));
+  for (const r of refs) r.playoffEligible = topIds.has(r.id);
+  return ranked.slice(0, count);
+}
+
 export function ensureLeagueReferees(league) {
   if (!league) return [];
   if (!Array.isArray(league.referees) || league.referees.length === 0) {
@@ -272,44 +316,53 @@ export function ensureLeagueReferees(league) {
     if (!r.grudges) r.grudges = {};
     r.tier = getRefTier(r);
   }
+  getPlayoffRefereePool(league.referees, PLAYOFF_REF_POOL_SIZE);
   return league.referees;
 }
 
-// Assign a 3-person officiating crew (1 Crew Chief + 2 officials) to a game
-export function assignRefereeCrew(refs, { isPlayoff = false, excludeIds = new Set() } = {}) {
+// Assign a fresh 3-person officiating crew (1 Crew Chief + 2 officials) to a game
+// Postseason games draw strictly from the top 35 best/graded/most-senior officials.
+export function assignRefereeCrew(refs, { isPlayoff = false, excludeIds = new Set(), initialHeat = null, forcedIds = null } = {}) {
   if (!Array.isArray(refs) || refs.length < 3) return null;
 
-  const available = refs.filter(r => !excludeIds.has(r.id));
-  const pool = available.length >= 3 ? available : refs;
+  let chief = null, ref2 = null, ref3 = null;
+  if (Array.isArray(forcedIds) && forcedIds.length === 3) {
+    const byId = new Map(refs.map(r => [r.id, r]));
+    const picked = forcedIds.map(id => byId.get(id)).filter(Boolean);
+    if (picked.length === 3) [chief, ref2, ref3] = picked;
+  }
 
-  // Crew Chief: drawn from Senior / Crew Chief eligible officials (highest OVR weighted in playoffs)
-  let chiefs = pool.filter(r => r.isCrewChiefEligible || r.tier === 'Senior');
-  if (chiefs.length === 0) chiefs = [...pool].sort((a, b) => b.ovr - a.ovr).slice(0, 12);
-  if (isPlayoff) chiefs = [...chiefs].sort((a, b) => b.ovr - a.ovr).slice(0, Math.min(12, chiefs.length));
+  if (!chief || !ref2 || !ref3) {
+    const baseList = isPlayoff ? getPlayoffRefereePool(refs, PLAYOFF_REF_POOL_SIZE) : refs;
+    const available = baseList.filter(r => !excludeIds.has(r.id));
+    const pool = available.length >= 3 ? available : baseList;
 
-  // Light load balancing so all 80 refs get meaningful work
-  const pickWeightedRef = (list, playoffBoost = false) => {
-    const weights = list.map(r => {
-      const loadPenalty = 1 / (1 + (r.seasonStats?.games || 0) * 0.04);
-      const skill = playoffBoost ? Math.pow(Math.max(40, r.ovr), 2.2) : Math.max(20, r.ovr);
-      return skill * loadPenalty;
-    });
-    const sum = weights.reduce((a, b) => a + b, 0);
-    let rv = Math.random() * sum;
-    for (let i = 0; i < list.length; i++) {
-      rv -= weights[i];
-      if (rv <= 0) return list[i];
-    }
-    return list[0];
-  };
+    // Crew Chief: drawn from Senior / Crew Chief eligible officials
+    let chiefs = pool.filter(r => r.isCrewChiefEligible || r.tier === 'Senior');
+    if (chiefs.length === 0) chiefs = [...pool].sort((a, b) => calcPlayoffSelectionScore(b) - calcPlayoffSelectionScore(a)).slice(0, 12);
 
-  const chief = pickWeightedRef(chiefs, isPlayoff);
-  const remaining1 = pool.filter(r => r.id !== chief.id);
-  const ref2Pool = isPlayoff ? [...remaining1].sort((a, b) => b.ovr - a.ovr).slice(0, 26) : remaining1;
-  const ref2 = pickWeightedRef(ref2Pool, isPlayoff);
-  const remaining2 = remaining1.filter(r => r.id !== ref2.id);
-  const ref3Pool = isPlayoff ? [...remaining2].sort((a, b) => b.ovr - a.ovr).slice(0, 32) : remaining2;
-  const ref3 = pickWeightedRef(ref3Pool, isPlayoff);
+    const pickWeightedRef = (list, playoffBoost = false) => {
+      const weights = list.map(r => {
+        const gp = playoffBoost ? (r.seasonStats?.playoffGames || 0) : (r.seasonStats?.games || 0);
+        const loadPenalty = 1 / (1 + gp * (playoffBoost ? 0.35 : 0.06));
+        const skill = playoffBoost ? Math.pow(Math.max(40, calcPlayoffSelectionScore(r)), 1.6) : Math.max(20, r.ovr);
+        return skill * loadPenalty;
+      });
+      const sum = weights.reduce((a, b) => a + b, 0);
+      let rv = Math.random() * sum;
+      for (let i = 0; i < list.length; i++) {
+        rv -= weights[i];
+        if (rv <= 0) return list[i];
+      }
+      return list[0];
+    };
+
+    chief = pickWeightedRef(chiefs, isPlayoff);
+    const remaining1 = pool.filter(r => r.id !== chief.id);
+    ref2 = pickWeightedRef(remaining1, isPlayoff);
+    const remaining2 = remaining1.filter(r => r.id !== ref2.id);
+    ref3 = pickWeightedRef(remaining2, isPlayoff);
+  }
 
   // Crew Chief's Game Control counts most (55% / 22.5% / 22.5%)
   const crewGameControl = Math.round(
@@ -327,35 +380,113 @@ export function assignRefereeCrew(refs, { isPlayoff = false, excludeIds = new Se
   const crewAccuracy = Math.round(
     (chief.ratings.accuracy + ref2.ratings.accuracy + ref3.ratings.accuracy) / 3
   );
+  const crewStarDef = Math.round(
+    (chief.ratings.starDeference + ref2.ratings.starDeference + ref3.ratings.starDeference) / 3
+  );
+  const crewHomeTilt = Math.round(
+    (chief.ratings.homeCrowdSusceptibility + ref2.ratings.homeCrowdSusceptibility + ref3.ratings.homeCrowdSusceptibility) / 3
+  );
+  const crewComposure = Math.round(
+    (chief.ratings.composure + ref2.ratings.composure + ref3.ratings.composure) / 3
+  );
 
   // Initial standard drift set by consistency (lower consistency = wider drift)
   const driftRange = ((100 - crewConsistency) / 100) * 0.055;
+  const startHeat = typeof initialHeat === 'number' ? clamp(Math.round(initialHeat), 0, 100) : (isPlayoff ? 24 : 10);
 
   return {
     ids: [chief.id, ref2.id, ref3.id],
     chiefId: chief.id,
     members: [
-      { id: chief.id, name: chief.name, number: chief.number, tier: chief.tier, ovr: chief.ovr, role: 'Crew Chief', ratings: { ...chief.ratings } },
-      { id: ref2.id, name: ref2.name, number: ref2.number, tier: ref2.tier, ovr: ref2.ovr, role: 'Referee', ratings: { ...ref2.ratings } },
-      { id: ref3.id, name: ref3.name, number: ref3.number, tier: ref3.tier, ovr: ref3.ovr, role: 'Umpire', ratings: { ...ref3.ratings } },
+      { id: chief.id, name: chief.name, number: chief.number, tier: chief.tier, ovr: chief.ovr, grade: calcRefGrade(chief).letter, role: 'Crew Chief', ratings: { ...chief.ratings } },
+      { id: ref2.id, name: ref2.name, number: ref2.number, tier: ref2.tier, ovr: ref2.ovr, grade: calcRefGrade(ref2).letter, role: 'Referee', ratings: { ...ref2.ratings } },
+      { id: ref3.id, name: ref3.name, number: ref3.number, tier: ref3.tier, ovr: ref3.ovr, grade: calcRefGrade(ref3).letter, role: 'Umpire', ratings: { ...ref3.ratings } },
     ],
     crewGameControl,
     crewTechThreshold,
     crewConsistency,
     crewTightness,
     crewAccuracy,
+    crewStarDef,
+    crewHomeTilt,
+    crewComposure,
     driftRange,
     // In-game dynamic state
     standardDrift: rand(-driftRange, driftRange),
-    heat: isPlayoff ? 20 : 10,
-    peakHeat: isPlayoff ? 20 : 10,
+    heat: startHeat,
+    peakHeat: startHeat,
     statsById: {
-      [chief.id]: { totalChecks: 0, correctCalls: 0, missedCalls: 0, phantomCalls: 0, foulsCalled: 0, homeFouls: 0, awayFouls: 0, techsCalled: 0, ejections: 0, flagrants: 0, closeGameChecks: 0, closeGameCorrect: 0, starFavorCalls: 0, grudgeCalls: 0 },
-      [ref2.id]: { totalChecks: 0, correctCalls: 0, missedCalls: 0, phantomCalls: 0, foulsCalled: 0, homeFouls: 0, awayFouls: 0, techsCalled: 0, ejections: 0, flagrants: 0, closeGameChecks: 0, closeGameCorrect: 0, starFavorCalls: 0, grudgeCalls: 0 },
-      [ref3.id]: { totalChecks: 0, correctCalls: 0, missedCalls: 0, phantomCalls: 0, foulsCalled: 0, homeFouls: 0, awayFouls: 0, techsCalled: 0, ejections: 0, flagrants: 0, closeGameChecks: 0, closeGameCorrect: 0, starFavorCalls: 0, grudgeCalls: 0 },
+      [chief.id]: { totalChecks: 0, correctCalls: 0, missedCalls: 0, phantomCalls: 0, foulsCalled: 0, homeFouls: 0, awayFouls: 0, techsCalled: 0, ejections: 0, flagrants: 0, closeGameChecks: 0, closeGameCorrect: 0, starFavorCalls: 0, grudgeCalls: 0, controversies: 0 },
+      [ref2.id]: { totalChecks: 0, correctCalls: 0, missedCalls: 0, phantomCalls: 0, foulsCalled: 0, homeFouls: 0, awayFouls: 0, techsCalled: 0, ejections: 0, flagrants: 0, closeGameChecks: 0, closeGameCorrect: 0, starFavorCalls: 0, grudgeCalls: 0, controversies: 0 },
+      [ref3.id]: { totalChecks: 0, correctCalls: 0, missedCalls: 0, phantomCalls: 0, foulsCalled: 0, homeFouls: 0, awayFouls: 0, techsCalled: 0, ejections: 0, flagrants: 0, closeGameChecks: 0, closeGameCorrect: 0, starFavorCalls: 0, grudgeCalls: 0, controversies: 0 },
     },
     grudgeEvents: [], // [{ refId, entityId, label, delta }]
+    controversies: [], // [{ officialName, kind, q, clock, text }]
   };
+}
+
+// Pregame Referee Scouting Card: produces crisp scouting tags + coach gameplan recommendations!
+export function buildCrewScoutingReport(crew) {
+  if (!crew) return null;
+  const tags = [];
+  const tips = [];
+
+  if ((crew.crewTightness ?? 52) >= 59) {
+    tags.push({ text: 'Tight Whistle', cls: 'tag-gold' });
+    tips.push('Attack the rim to draw FTs & play less physical on defense.');
+  } else if ((crew.crewTightness ?? 52) <= 45) {
+    tags.push({ text: "Lets 'Em Play", cls: 'tag-win' });
+    tips.push('Physical defense & crashing the glass are rewarded tonight.');
+  } else {
+    tags.push({ text: 'Balanced Whistle', cls: 'tag-info' });
+  }
+
+  if ((crew.crewTechThreshold ?? 55) <= 46) {
+    tags.push({ text: 'Quick With Techs', cls: 'tag-loss' });
+    tips.push('Keep hotheads quiet & consider "Keep Composure" stance.');
+  } else if ((crew.crewTechThreshold ?? 55) >= 66) {
+    tags.push({ text: 'Patient With Chatter', cls: 'tag-win' });
+  }
+
+  if ((crew.crewGameControl ?? 70) <= 62) {
+    tags.push({ text: 'Loose Game Control', cls: 'tag-loss' });
+    tips.push('Chippiness can snowball fast — watch Heat & use timeouts.');
+  } else if ((crew.crewGameControl ?? 70) >= 82) {
+    tags.push({ text: 'Strong Crew Control', cls: 'tag-win' });
+  }
+
+  if ((crew.crewConsistency ?? 70) <= 62) {
+    tags.push({ text: 'Drifting Standard', cls: 'tag-gold' });
+  }
+  if ((crew.crewStarDef ?? 55) >= 63) {
+    tags.push({ text: 'Star-Friendly Calls', cls: 'tag-gold' });
+    tips.push('Feed your top star on drives for 50/50 whistles.');
+  }
+  if ((crew.crewHomeTilt ?? 50) >= 59) {
+    tags.push({ text: 'Home-Crowd Tilt', cls: 'tag-info' });
+  }
+  if ((crew.crewComposure ?? 70) >= 82) {
+    tags.push({ text: 'Clutch Composure', cls: 'tag-win' });
+  }
+
+  const headline = tags.slice(0, 3).map(t => t.text).join(' · ');
+  const coachAdvice = tips.length ? tips[0] : 'Standard whistle expected — play your normal gameplan.';
+  return { headline, tags, tips, coachAdvice };
+}
+
+// Pre-assign & persist a deterministic 3-man crew onto an upcoming game so the pregame scouting card matches the actual game crew!
+export function ensureGameAssignedCrew(league, game) {
+  if (!league || !game) return null;
+  const refs = ensureLeagueReferees(league);
+  const isPlayoff = game.type === 'playoff' || game.type === 'playin';
+  if (Array.isArray(game.assignedCrewIds) && game.assignedCrewIds.length === 3) {
+    return assignRefereeCrew(refs, { isPlayoff, forcedIds: game.assignedCrewIds });
+  }
+  const crew = assignRefereeCrew(refs, { isPlayoff });
+  if (crew?.ids?.length === 3) {
+    game.assignedCrewIds = [...crew.ids];
+  }
+  return crew;
 }
 
 // Re-roll the crew's call-standard drift at each quarter break (or rarely mid-game)
@@ -365,16 +496,19 @@ export function driftCrewStandard(crew) {
   crew.standardDrift = clamp(crew.standardDrift * 0.4 + rand(-r, r), -0.05, 0.05);
 }
 
-// Cool down or let Heat snowball based on crew chief's Game Control
-export function tickCrewHeat(crew, delta = 0) {
+// Cool down or let Heat snowball based on crew chief's Game Control (plus optional extraCool from stances/timeouts)
+export function tickCrewHeat(crew, delta = 0, extraCool = 0) {
   if (!crew) return 0;
-  if (delta !== 0) {
+  if (delta > 0) {
     // Weak crew amplifies escalations; strong crew dampens them
-    const ctrlFactor = delta > 0 ? clamp(1.28 - (crew.crewGameControl - 55) * 0.011, 0.68, 1.38) : 1;
+    const ctrlFactor = clamp(1.28 - (crew.crewGameControl - 55) * 0.011, 0.68, 1.38);
     crew.heat = clamp(crew.heat + delta * ctrlFactor, 0, 100);
+  } else if (delta < 0) {
+    // Direct cooling (timeouts, subbing out hothead, veteran leader stepping in)
+    crew.heat = clamp(crew.heat + delta, 0, 100);
   } else {
-    // Natural cooling between possessions (faster with high crewGameControl; weak crews let heat linger & snowball)
-    const cool = 0.06 + (crew.crewGameControl / 100) * 0.24;
+    // Natural cooling between possessions (faster with high crewGameControl; weak crews let heat linger)
+    const cool = Math.max(0.02, 0.06 + (crew.crewGameControl / 100) * 0.24 + extraCool);
     crew.heat = Math.max(0, crew.heat - cool);
   }
   if (crew.heat > (crew.peakHeat || 0)) crew.peakHeat = crew.heat;
@@ -501,6 +635,22 @@ export function evaluateContactCall({
       if (starFavor) st.starFavorCalls += 1;
       if (grudgeTilt) st.grudgeCalls += 1;
     }
+    // Controversial late close-game blown/phantom call (Last 2 Minutes, <= 5 pts)
+    if (!isCorrect && quarter >= 4 && clock <= 120 && Math.abs(scoreDiff) <= 5) {
+      st.controversies = (st.controversies || 0) + 1;
+      if (Array.isArray(crew.controversies) && crew.controversies.length < 3) {
+        const mins = Math.floor(Math.max(0, clock) / 60);
+        const secs = Math.floor(Math.max(0, clock) % 60).toString().padStart(2, '0');
+        crew.controversies.push({
+          officialId: off.id,
+          officialName: off.name,
+          kind: isMissed ? 'missed' : 'phantom',
+          q: quarter > 4 ? `OT${quarter - 4}` : `Q${quarter}`,
+          clock: `${mins}:${secs}`,
+          playerName: offPlayer?.name || defPlayer?.name || 'a key player',
+        });
+      }
+    }
   }
 
   // Missed/phantom calls raise game Heat slightly!
@@ -532,8 +682,8 @@ export function recordCrewInfraction(crew, { officialId = null, type = 'tech', e
   return off;
 }
 
-// Commit a finished game's officiating crew stats & grudges onto league.referees
-export function commitCrewStats(league, crew, { isPlayoff = false } = {}) {
+// Commit a finished game's officiating crew stats, grudges & controversial-call media drama onto league.referees
+export function commitCrewStats(league, crew, { isPlayoff = false, homeTeam = null, awayTeam = null, scoreDiff = 10, isUserGame = false } = {}) {
   if (!league || !crew?.ids?.length) return;
   const refs = ensureLeagueReferees(league);
   const refMap = new Map(refs.map(r => [r.id, r]));
@@ -558,7 +708,7 @@ export function commitCrewStats(league, crew, { isPlayoff = false } = {}) {
           'totalChecks', 'correctCalls', 'missedCalls', 'phantomCalls',
           'foulsCalled', 'homeFouls', 'awayFouls', 'techsCalled',
           'ejections', 'flagrants', 'closeGameChecks', 'closeGameCorrect',
-          'starFavorCalls', 'grudgeCalls',
+          'starFavorCalls', 'grudgeCalls', 'controversies',
         ]) {
           bucket[k] = (bucket[k] || 0) + (gs[k] || 0);
         }
@@ -567,6 +717,28 @@ export function commitCrewStats(league, crew, { isPlayoff = false } = {}) {
     applyTo(r.seasonStats);
     applyTo(r.careerStats);
   }
+
+  // Controversial late-game calls spark L2M Report media drama!
+  if (Array.isArray(crew.controversies) && crew.controversies.length > 0 && Math.abs(scoreDiff) <= 5) {
+    if (isUserGame || isPlayoff || Math.random() < 0.14) {
+      const c = crew.controversies[0];
+      const matchStr = awayTeam && homeTeam ? `${awayTeam.abbr} @ ${homeTeam.abbr}` : 'late-game thriller';
+      const verb = c.kind === 'missed'
+        ? `missed a crucial late foul involving ${c.playerName}`
+        : `whistled a controversial late touch foul involving ${c.playerName}`;
+      league.news = league.news || [];
+      league.news.unshift({
+        id: `nw_ref_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        day: league.currentDay || 1,
+        cat: 'Officiating',
+        teamId: homeTeam?.id || null,
+        text: `L2M REPORT DRAMA (${matchStr}): League admits official ${c.officialName} ${verb} (${c.q} ${c.clock}) — sparking postgame outcry.`,
+      });
+    }
+  }
+
+  // Refresh Top-35 postseason eligibility grades periodically
+  getPlayoffRefereePool(refs, PLAYOFF_REF_POOL_SIZE);
 
   // Apply grudge memory carryover from run-ins
   if (Array.isArray(crew.grudgeEvents)) {

@@ -314,7 +314,7 @@ export default function App() {
     const tempLg = createNewLeague({ userTeamId: homeId, difficulty, quarterMinutes });
     const homeTeam = tempLg.teams.find(t => t.id === homeId);
     const awayTeam = tempLg.teams.find(t => t.id === awayId);
-    const session = createGameSession({ game: { id: 'ex', type: 'exhibition' }, homeTeam, awayTeam, allPlayers: tempLg.players, referees: tempLg.referees });
+    const session = createGameSession({ game: { id: 'ex', type: 'exhibition' }, homeTeam, awayTeam, allPlayers: tempLg.players, referees: tempLg.referees, league: tempLg });
     setLiveSession({ session, game: null, mode: 'play', userSide: 'home', isExhibition: true, isTutorial: false, difficulty, quarterMinutes, soundOn: true });
   };
 
@@ -323,7 +323,7 @@ export default function App() {
     const tempLg = createNewLeague({ userTeamId: 'BOS', difficulty: 'Rookie', quarterMinutes: 12 });
     const homeTeam = tempLg.teams.find(t => t.id === 'BOS');
     const awayTeam = tempLg.teams.find(t => t.id === 'LAL');
-    const session = createGameSession({ game: { id: 'tut', type: 'exhibition' }, homeTeam, awayTeam, allPlayers: tempLg.players, referees: tempLg.referees });
+    const session = createGameSession({ game: { id: 'tut', type: 'exhibition' }, homeTeam, awayTeam, allPlayers: tempLg.players, referees: tempLg.referees, league: tempLg });
     setLiveSession({ session, game: null, mode: 'play', userSide: 'home', isExhibition: true, isTutorial: true, difficulty: 'Rookie', quarterMinutes: 12, soundOn: true });
   };
 
@@ -333,7 +333,7 @@ export default function App() {
     const awayTeam = lg.teams.find(t => t.id === game.awayId);
     if (!homeTeam || !awayTeam) return;
     ensureLeagueReferees(lg);
-    const session = createGameSession({ game, homeTeam, awayTeam, allPlayers: lg.players, referees: lg.referees });
+    const session = createGameSession({ game, homeTeam, awayTeam, allPlayers: lg.players, referees: lg.referees, league: lg });
     const controlledIds = getUserTeamIds(lg);
     let userSide = 'spectate';
     if (game.homeId === lg.userTeamId) userSide = 'home';
@@ -479,7 +479,7 @@ export default function App() {
       const ht = lg.teams.find(t => t.id === target.homeId);
       const at = lg.teams.find(t => t.id === target.awayId);
       ensureLeagueReferees(lg);
-      const sess = simulateGameInstant({ game: target, homeTeam: ht, awayTeam: at, allPlayers: lg.players, referees: lg.referees });
+      const sess = simulateGameInstant({ game: target, homeTeam: ht, awayTeam: at, allPlayers: lg.players, referees: lg.referees, league: lg });
       commitGameResult(lg, target, sess);
       const dayRes = finishDayAfterGame(lg, target);
       remainingUserToday = dayRes.remainingUserToday || [];
@@ -521,6 +521,7 @@ export default function App() {
     return (
       <LiveGameView
         session={liveSession.session}
+        league={league}
         mode={liveSession.mode}
         userSide={liveSession.userSide}
         quarterMinutes={liveSession.quarterMinutes}

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Gamepad2, Eye, FastForward, Calendar, Zap, TrendingUp, Award, AlertTriangle, ArrowRight, Brain,
 } from 'lucide-react';
@@ -12,7 +12,9 @@ import {
   formatGameDate, formatTipTime, getGameHoliday, getDayHoliday, compareGamesChrono,
 } from '../game/playerGen.js';
 import { computeTeamCulture } from '../game/personalityEngine.js';
-import { TeamSwatch, OvrPill } from './Shared.jsx';
+import { ensureGameAssignedCrew } from '../game/refereeEngine.js';
+import { getMatchupHeatIntel } from '../game/heatRivalryEngine.js';
+import { TeamSwatch, OvrPill, HeatMeterButton, RivalryHeatModal, PregameRefScoutingCard } from './Shared.jsx';
 
 export function FrontOfficeHub({
   league,
@@ -27,6 +29,7 @@ export function FrontOfficeHub({
   onOpenPlayer,
   onNavigate,
 }) {
+  const [showHeatModal, setShowHeatModal] = useState(false);
   const userTeam = league.teams.find(t => t.id === league.userTeamId);
   const td = calcTeamDerived(userTeam);
   const payroll = getTeamPayroll(league.players, userTeam.id);
@@ -61,9 +64,11 @@ export function FrontOfficeHub({
   const isRegular = league.phase === 'regular';
   const nextHoliday = nextGame ? getGameHoliday(nextGame) : null;
   const todayHoliday = getDayHoliday(league.seasonYear, league.currentDay);
+  const nextCrew = isRegular && nextGame ? ensureGameAssignedCrew(league, nextGame) : null;
+  const nextHeatIntel = isRegular && nextGame ? getMatchupHeatIntel(league, nextGame.homeId, nextGame.awayId, { isPlayoff: false }) : null;
   const recentPersonalityNews = (league.news || [])
-    .filter(n => n.cat === 'Personality' && (!n.teamId || n.teamId === userTeam.id))
-    .slice(0, 4);
+    .filter(n => ['Personality', 'Drama', 'Officiating', 'Discipline'].includes(n.cat) && (!n.teamId || n.teamId === userTeam.id))
+    .slice(0, 5);
 
   return (
     <div className="stack-lg">
@@ -157,7 +162,16 @@ export function FrontOfficeHub({
                     <span className="tag tag-gold" style={{ fontSize: 10 }}>{nextHoliday}</span>
                   )}
                 </div>
-                <span className="tag tag-info">{oppTeam.gameplan.offScheme}</span>
+                <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+                  {nextHeatIntel && (
+                    <HeatMeterButton
+                      heat={nextHeatIntel.startHeat}
+                      labelPrefix="Matchup Heat"
+                      onClick={() => setShowHeatModal(true)}
+                    />
+                  )}
+                  <span className="tag tag-info">{oppTeam.gameplan.offScheme}</span>
+                </div>
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', alignItems: 'center', gap: 18 }}>
@@ -178,6 +192,8 @@ export function FrontOfficeHub({
                 </div>
               </div>
 
+              {nextCrew && <PregameRefScoutingCard crew={nextCrew} compact />}
+
               <div className="row-wrap" style={{ gap: 10 }}>
                 <button className="btn btn-primary btn-lg" onClick={() => onPlayGame(nextGame)}>
                   <Gamepad2 size={16} /> Play Live 5v5
@@ -190,6 +206,14 @@ export function FrontOfficeHub({
                 </button>
               </div>
             </div>
+          )}
+          {showHeatModal && nextGame && (
+            <RivalryHeatModal
+              league={league}
+              teamAId={nextGame.homeId}
+              teamBId={nextGame.awayId}
+              onClose={() => setShowHeatModal(false)}
+            />
           )}
 
           {/* Calendar Simulation Controls */}

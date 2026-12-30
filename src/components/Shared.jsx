@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   X, ArrowLeft, Award, TrendingUp, Activity, ShieldAlert, ArrowLeftRight,
-  UserMinus, Sliders, RotateCcw, Save, Sparkles, Brain,
+  UserMinus, Sliders, RotateCcw, Save, Sparkles, Brain, Flame,
 } from 'lucide-react';
 import { BADGE_DEFS, TRAINING_FOCUS, POSITIONS } from '../game/constants.js';
 import {
@@ -16,6 +16,8 @@ import {
   PERSONALITY_GROUPS, PERSONALITY_TRAITS, ALL_TRAIT_KEYS,
   ensurePlayerPersonality, getTraitTierLabel, getTraitColor,
 } from '../game/personalityEngine.js';
+import { getMatchupHeatIntel, getHeatTier } from '../game/heatRivalryEngine.js';
+import { buildCrewScoutingReport } from '../game/refereeEngine.js';
 
 export function TeamSwatch({ team, size = '' }) {
   if (!team) return null;
@@ -1614,6 +1616,7 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
 export function BoxScoreModal({ game, league, onClose }) {
   const [tab, setTab] = useState('away');
   const [boxType, setBoxType] = useState('basic'); // 'basic' | 'advanced'
+  const [showHeat, setShowHeat] = useState(false);
   const home = league.teams.find(t => t.id === game.homeId);
   const away = league.teams.find(t => t.id === game.awayId);
   if (!game || !game.boxScore) return null;
@@ -1794,9 +1797,7 @@ export function BoxScoreModal({ game, league, onClose }) {
                 <span>Acc <strong className="text-win">{game.officiating.totalChecks ? ((game.officiating.correctCalls / game.officiating.totalChecks) * 100).toFixed(1) : '—'}%</strong></span>
                 <span className="text-muted">Missed {game.officiating.missedCalls} · Soft {game.officiating.phantomCalls}</span>
                 <span>T <strong>{game.officiating.techsCalled}</strong>{game.officiating.ejections > 0 ? ` · EJ ${game.officiating.ejections}` : ''}</span>
-                <span style={{ color: game.officiating.peakHeat >= 70 ? 'var(--accent-loss)' : game.officiating.peakHeat >= 45 ? 'var(--accent-gold)' : 'var(--text-secondary)' }}>
-                  Heat <strong>{game.officiating.peakHeat}</strong>
-                </span>
+                <HeatMeterButton heat={game.officiating.peakHeat} compact onClick={() => setShowHeat(true)} />
               </div>
             </div>
           )}
@@ -1856,6 +1857,258 @@ export function BoxScoreModal({ game, league, onClose }) {
               </div>
             </div>
           )}
+        </div>
+      </div>
+      {showHeat && (
+        <RivalryHeatModal
+          league={league}
+          teamAId={game.homeId}
+          teamBId={game.awayId}
+          isPlayoff={game.type === 'playoff' || game.type === 'playin'}
+          onClose={() => setShowHeat(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+// Pregame Referee Crew Scouting Card ("Tight whistle · Quick with techs" + Coach Adjustment Advice)
+export function PregameRefScoutingCard({ crew, compact = false }) {
+  if (!crew?.members?.length) return null;
+  const scout = buildCrewScoutingReport(crew);
+  if (!scout) return null;
+
+  return (
+    <div
+      className="panel panel-pad stack-sm"
+      style={{
+        padding: compact ? '8px 12px' : '11px 14px',
+        background: 'rgba(255, 250, 240, 0.03)',
+        borderColor: 'var(--border-subtle)',
+        gap: 6,
+      }}
+    >
+      <div className="row-between row-wrap" style={{ gap: 8 }}>
+        <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+          <span className="eyebrow text-gold">Pregame Ref Scouting</span>
+          {scout.tags.slice(0, 4).map((t, i) => (
+            <span key={i} className={`tag ${t.cls}`} style={{ fontSize: 10, padding: '1px 6px' }}>{t.text}</span>
+          ))}
+        </div>
+        <div className="row-wrap" style={{ gap: 5, fontSize: 11, color: 'var(--text-secondary)' }}>
+          {crew.members.map(m => (
+            <span key={m.id} style={{ fontWeight: m.id === crew.chiefId ? 700 : 400, color: m.id === crew.chiefId ? 'var(--accent-gold)' : 'var(--text-secondary)' }}>
+              {m.id === crew.chiefId ? 'Chief ' : ''}#{m.number} {m.name}{m.grade ? ` (${m.grade})` : ''}
+            </span>
+          ))}
+        </div>
+      </div>
+      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+        <strong style={{ color: 'var(--text-primary)' }}>Coach Intel:</strong> {scout.coachAdvice}
+        <span className="text-muted" style={{ marginLeft: 8 }}>
+          (Tight {crew.crewTightness} · Tech Tol {crew.crewTechThreshold} · Control {crew.crewGameControl})
+        </span>
+      </div>
+    </div>
+  );
+}
+
+// Clickable Heat Meter pill button
+export function HeatMeterButton({ heat = 15, compact = false, labelPrefix = 'Heat', onClick }) {
+  const tier = getHeatTier(heat);
+  const h = Math.round(clamp(heat || 0, 0, 100));
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="btn btn-sm"
+      title={`Click to inspect Rivalry & Heat Meter (${tier.label}: ${tier.desc})`}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: compact ? 4 : 6,
+        padding: compact ? '2px 8px' : '5px 11px',
+        fontSize: compact ? 11 : 12,
+        borderColor: h >= 60 ? tier.color : 'var(--border-default)',
+        background: h >= 80 ? 'rgba(227,93,86,0.16)' : h >= 60 ? 'rgba(249,115,22,0.14)' : h >= 40 ? 'rgba(229,163,67,0.12)' : 'rgba(255,255,255,0.04)',
+        color: tier.color,
+        fontWeight: 700,
+      }}
+    >
+      <Flame size={compact ? 11 : 13} />
+      <span>{labelPrefix} {h}</span>
+      {!compact && <span style={{ opacity: 0.85, fontWeight: 600 }}>· {tier.label}</span>}
+    </button>
+  );
+}
+
+// Clickable Rivalry & Heat Meter Modal (Last 5-10 games + notable rivalry/fight/trade-return events)
+export function RivalryHeatModal({ league, teamAId, teamBId, isPlayoff = false, liveSession = null, onClose }) {
+  const intel = getMatchupHeatIntel(league, teamAId, teamBId, { isPlayoff, liveSession });
+  if (!intel) return null;
+
+  const { teamA, teamB, label, rivalryRating, currentHeat, peakHeat, tier, reasons, returnees, events, recentGames } = intel;
+  const h2hA = recentGames.filter(g => (g.homeId === teamA.id ? g.homeScore > g.awayScore : g.awayScore > g.homeScore)).length;
+  const h2hB = recentGames.length - h2hA;
+
+  return (
+    <div className="modal-backdrop" onClick={onClose} style={{ zIndex: 1200 }}>
+      <div className="modal-card wide" style={{ maxWidth: 760, maxHeight: '88dvh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
+        <div className="panel-header" style={{ padding: '16px 20px' }}>
+          <div className="row" style={{ gap: 12, flexWrap: 'wrap' }}>
+            <Flame size={20} style={{ color: tier.color }} />
+            <div>
+              <div className="eyebrow" style={{ color: tier.color }}>Rivalry &amp; Heat Meter · {tier.label}</div>
+              <div className="font-display" style={{ fontSize: 24, fontWeight: 800, lineHeight: 1.05 }}>
+                {teamB.abbr} vs {teamA.abbr} — {label}
+              </div>
+            </div>
+          </div>
+          <button className="btn btn-ghost btn-sm" onClick={onClose}><X size={18} /></button>
+        </div>
+
+        <div style={{ padding: '16px 22px 22px' }} className="stack-md">
+          {/* Heat Meter Bar & Ladder */}
+          <div className="panel panel-pad stack-sm">
+            <div className="row-between row-wrap" style={{ gap: 10 }}>
+              <div className="row" style={{ gap: 10 }}>
+                <TeamSwatch team={teamB} />
+                <span className="font-display" style={{ fontSize: 18, fontWeight: 800 }}>VS</span>
+                <TeamSwatch team={teamA} />
+                <span className="tag tag-info">Rivalry Rating {rivalryRating}/100</span>
+              </div>
+              <div className="row" style={{ gap: 8 }}>
+                <span className="font-display tabular" style={{ fontSize: 28, fontWeight: 800, color: tier.color }}>
+                  {currentHeat}
+                </span>
+                <span className="text-muted" style={{ fontSize: 12 }}>/ 100{liveSession ? ` (Peak ${peakHeat})` : ' Starting Heat'}</span>
+              </div>
+            </div>
+
+            <div style={{ position: 'relative', height: 12, borderRadius: 99, background: 'var(--bg-input)', overflow: 'hidden' }}>
+              <div style={{
+                width: `${clamp(currentHeat, 0, 100)}%`,
+                height: '100%',
+                borderRadius: 99,
+                background: 'linear-gradient(90deg, #35c47a 0%, #e5a343 45%, #f97316 70%, #e35d56 100%)',
+                transition: 'width 0.3s ease',
+              }} />
+            </div>
+
+            <div className="row-between" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+              <span>0–39 Normal</span>
+              <span>40–59 Chippy / Shoves</span>
+              <span>60–79 Techs &amp; Flagrant 1</span>
+              <span>80–100 Flagrant 2 / Scuffles / Fights</span>
+            </div>
+
+            {reasons.length > 0 && (
+              <div className="row-wrap" style={{ gap: 6, marginTop: 4 }}>
+                {reasons.map((r, i) => (
+                  <span key={i} className="tag tag-gold" style={{ fontSize: 10.5 }}>{r}</span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Ex-Team Revenge Returnees */}
+          {returnees.length > 0 && (
+            <div className="panel panel-pad stack-sm">
+              <div className="eyebrow text-gold">Ex-Team Revenge Matchups</div>
+              <div className="row-wrap" style={{ gap: 8 }}>
+                {returnees.map(rt => (
+                  <span key={rt.player.id} className="tag tag-loss" style={{ fontSize: 11.5 }}>
+                    {rt.player.name} ({rt.nowWith}, {rt.player.ovr} OVR) vs former team {rt.returningTo}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Notable Rivalry Storylines & History */}
+          <div className="panel panel-pad stack-sm">
+            <div className="eyebrow">Notable Events &amp; Storylines Driving the Heat</div>
+            {events.length === 0 ? (
+              <div className="text-muted" style={{ fontSize: 12.5 }}>
+                No major flashpoints recorded between {teamB.name} and {teamA.name} yet — playoff battles, trades, chippy games, or fights will build their rivalry over time.
+              </div>
+            ) : (
+              <div className="stack-sm" style={{ gap: 8 }}>
+                {events.slice(0, 8).map((ev, i) => (
+                  <div key={ev.id || i} className="row" style={{ gap: 10, alignItems: 'flex-start', fontSize: 12.5, paddingBottom: 6, borderBottom: '1px solid var(--border-subtle)' }}>
+                    <span className={`tag ${ev.type === 'fight' ? 'tag-loss' : ev.type === 'trade' || ev.type === 'playoff' ? 'tag-gold' : 'tag-info'}`} style={{ fontSize: 9.5, flexShrink: 0, textTransform: 'uppercase' }}>
+                      {ev.type || 'Note'}
+                    </span>
+                    <div style={{ flex: 1 }}>
+                      <span className="text-muted" style={{ fontSize: 11, marginRight: 6 }}>{ev.year}{ev.day ? ` · Day ${ev.day}` : ''}:</span>
+                      <span>{ev.text}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Last 10 Head-to-Head Meetings */}
+          <div className="panel panel-pad stack-sm">
+            <div className="row-between">
+              <div className="eyebrow">Last {Math.min(10, Math.max(5, recentGames.length))} Meetings</div>
+              {recentGames.length > 0 && (
+                <span className="text-secondary" style={{ fontSize: 11.5 }}>
+                  Recent Series: <strong>{teamA.abbr} {h2hA}</strong> – <strong>{h2hB} {teamB.abbr}</strong>
+                </span>
+              )}
+            </div>
+            {recentGames.length === 0 ? (
+              <div className="text-muted" style={{ fontSize: 12.5 }}>
+                No completed games between {teamB.abbr} and {teamA.abbr} in this franchise yet — results will log here automatically as the season unfolds.
+              </div>
+            ) : (
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Season</th>
+                      <th>Matchup</th>
+                      <th className="num">Score</th>
+                      <th className="num">Peak Heat</th>
+                      <th className="num">Techs</th>
+                      <th>Note</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recentGames.slice(0, 10).map((g, idx) => {
+                      const awayWon = g.awayScore > g.homeScore;
+                      return (
+                        <tr key={g.id || idx}>
+                          <td className="tabular text-muted" style={{ fontSize: 11.5 }}>{g.season} · D{g.day}</td>
+                          <td style={{ fontSize: 12.5 }}>
+                            <strong style={{ color: awayWon ? 'var(--accent-gold)' : 'var(--text-primary)' }}>{g.awayId}</strong>
+                            {' @ '}
+                            <strong style={{ color: !awayWon ? 'var(--accent-gold)' : 'var(--text-primary)' }}>{g.homeId}</strong>
+                          </td>
+                          <td className="num tabular" style={{ fontWeight: 700 }}>
+                            {g.awayScore}–{g.homeScore}{g.ot ? ` (${g.ot}OT)` : ''}
+                          </td>
+                          <td className="num tabular" style={{ color: (g.peakHeat || 0) >= 70 ? 'var(--accent-loss)' : (g.peakHeat || 0) >= 45 ? 'var(--accent-gold)' : 'var(--text-secondary)' }}>
+                            {g.peakHeat || '—'}
+                          </td>
+                          <td className="num tabular">{g.techs ?? 0}</td>
+                          <td>
+                            {g.tag && (
+                              <span className={`tag ${g.tag === 'FIGHT' || g.tag === 'SCUFFLE' ? 'tag-loss' : 'tag-gold'}`} style={{ fontSize: 9.5 }}>
+                                {g.tag}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

@@ -16,6 +16,7 @@ import {
   ensureLeaguePersonalities, revealPlayerTrait, ALL_TRAIT_KEYS,
 } from './personalityEngine.js';
 import { ensureLeagueReferees, progressRefereesOffseason } from './refereeEngine.js';
+import { ensureLeagueRivalries, recordPlayerTeamMove, getOrCreateRivalry } from './heatRivalryEngine.js';
 
 export const TRADE_DEADLINE_DAY = 114;
 export const ALL_STAR_DAY = 122;
@@ -238,16 +239,22 @@ function runDayBoundaryEvents(league, day) {
 export function simCurrentDay(league) {
   if (league.phase !== 'regular') return { gamesPlayed: 0 };
   ensureLeagueReferees(league);
+  ensureLeagueRivalries(league);
   const day = league.currentDay;
   // Also catch any unplayed stragglers from earlier days in chronological order
   const todays = league.schedule
     .filter(g => g.type === 'regular' && !g.played && g.day <= day)
     .sort(compareGamesChrono);
+  const usedRefIds = new Set();
   for (const g of todays) {
     const homeTeam = getTeamById(league, g.homeId);
     const awayTeam = getTeamById(league, g.awayId);
     if (!homeTeam || !awayTeam) continue;
-    const sess = simulateGameInstant({ game: g, homeTeam, awayTeam, allPlayers: league.players, referees: league.referees });
+    const sess = simulateGameInstant({
+      game: g, homeTeam, awayTeam, allPlayers: league.players,
+      referees: league.referees, league, excludeRefIds: usedRefIds,
+    });
+    if (sess.crew?.ids) sess.crew.ids.forEach(id => usedRefIds.add(id));
     commitGameResult(league, g, sess);
   }
   league.currentDay += 1;
@@ -261,6 +268,7 @@ export function simUntilGame(league, targetGame) {
     return { gamesSimulated: 0 };
   }
   ensureLeagueReferees(league);
+  ensureLeagueRivalries(league);
   let gamesSimulated = 0;
   const targetDay = targetGame.day || 1;
   const targetTip = getGameTipMinutes(targetGame);
@@ -285,11 +293,16 @@ export function simUntilGame(league, targetGame) {
     })
     .sort(compareGamesChrono);
 
+  const usedRefIds = new Set();
   for (const g of earlierGames) {
     const homeTeam = getTeamById(league, g.homeId);
     const awayTeam = getTeamById(league, g.awayId);
     if (!homeTeam || !awayTeam) continue;
-    const sess = simulateGameInstant({ game: g, homeTeam, awayTeam, allPlayers: league.players, referees: league.referees });
+    const sess = simulateGameInstant({
+      game: g, homeTeam, awayTeam, allPlayers: league.players,
+      referees: league.referees, league, excludeRefIds: usedRefIds,
+    });
+    if (sess.crew?.ids) sess.crew.ids.forEach(id => usedRefIds.add(id));
     commitGameResult(league, g, sess);
     gamesSimulated++;
   }
@@ -304,6 +317,7 @@ export function finishDayAfterGame(league, playedGame) {
     return { dayCompleted: false, remainingUserToday: [] };
   }
   ensureLeagueReferees(league);
+  ensureLeagueRivalries(league);
   const day = playedGame.day;
   const userIds = getUserTeamIds(league);
   const remainingUserToday = league.schedule
@@ -316,6 +330,7 @@ export function finishDayAfterGame(league, playedGame) {
   }
 
   // No controlled team has any remaining games today -> sim remaining AI games on this day in chronological order
+  const usedRefIds = new Set((playedGame.officiating?.members || []).map(m => m.id));
   const remainingAiToday = league.schedule
     .filter(g => g.type === 'regular' && !g.played && g.day <= day)
     .sort(compareGamesChrono);
@@ -323,7 +338,12 @@ export function finishDayAfterGame(league, playedGame) {
     const ht = getTeamById(league, og.homeId);
     const at = getTeamById(league, og.awayId);
     if (!ht || !at) continue;
-    commitGameResult(league, og, simulateGameInstant({ game: og, homeTeam: ht, awayTeam: at, allPlayers: league.players, referees: league.referees }));
+    const sess = simulateGameInstant({
+      game: og, homeTeam: ht, awayTeam: at, allPlayers: league.players,
+      referees: league.referees, league, excludeRefIds: usedRefIds,
+    });
+    if (sess.crew?.ids) sess.crew.ids.forEach(id => usedRefIds.add(id));
+    commitGameResult(league, og, sess);
   }
 
   if (day >= league.currentDay) {
@@ -437,7 +457,8 @@ function playSinglePostseasonGame(league, homeId, awayId, label, type = 'playin'
     ot: 0,
   };
   ensureLeagueReferees(league);
-  const sess = simulateGameInstant({ game: g, homeTeam, awayTeam, allPlayers: league.players, referees: league.referees });
+  ensureLeagueRivalries(league);
+  const sess = simulateGameInstant({ game: g, homeTeam, awayTeam, allPlayers: league.players, referees: league.referees, league });
   commitGameResult(league, g, sess);
   league.schedule.push(g);
   return g;
@@ -791,8 +812,26 @@ export function evaluateTrade(league, teamAId, teamBId, outAPlayerIds = [], outB
 
 export function executeTrade(league, evalRes, teamAId, teamBId) {
   if (!evalRes.valid) return false;
-  evalRes.outA.forEach(p => { p.teamId = teamBId; p.contract.birdYears = 0; p.tradeDemand = false; p.morale = clamp((p.morale ?? 75) + 6, 40, 95); });
-  evalRes.outB.forEach(p => { p.teamId = teamAId; p.contract.birdYears = 0; p.tradeDemand = false; p.morale = clamp((p.morale ?? 75) + 6, 40, 95); });
+  evalRes.outA.forEach(p => {
+    recordPlayerTeamMove(p, teamAId, teamBId, league.seasonYear);
+    p.teamId = teamBId; p.contract.birdYears = 0; p.tradeDemand = false; p.morale = clamp((p.morale ?? 75) + 6, 40, 95);
+  });
+  evalRes.outB.forEach(p => {
+    recordPlayerTeamMove(p, teamBId, teamAId, league.seasonYear);
+    p.teamId = teamAId; p.contract.birdYears = 0; p.tradeDemand = false; p.morale = clamp((p.morale ?? 75) + 6, 40, 95);
+  });
+  const bigStarsMoved = [...evalRes.outA, ...evalRes.outB].filter(p => p.ovr >= 84);
+  if (bigStarsMoved.length > 0) {
+    const riv = getOrCreateRivalry(league, teamAId, teamBId);
+    riv.heat = clamp((riv.heat || 10) + 10, 0, 85);
+    riv.events.unshift({
+      id: nextId('rv'),
+      year: league.seasonYear,
+      day: league.currentDay,
+      type: 'trade',
+      text: `Blockbuster swap sending ${bigStarsMoved.map(p => p.name).join(' & ')} between ${teamAId} & ${teamBId} ignited revenge-game heat.`,
+    });
+  }
   evalRes.picksA.forEach(pk => { pk.ownerTeamId = teamBId; });
   evalRes.picksB.forEach(pk => { pk.ownerTeamId = teamAId; });
 
@@ -1171,6 +1210,7 @@ export function advanceToFreeAgency(league) {
     p.contract.yearsLeft = Math.max(0, (p.contract.yearsLeft || 1) - 1);
     p.contract.birdYears = (p.contract.birdYears || 0) + 1;
     if (p.contract.yearsLeft === 0) {
+      recordPlayerTeamMove(p, p.teamId, null, league.seasonYear);
       released.push(p);
       p.teamId = null;
       p.contract.salary = 0;
@@ -1431,6 +1471,9 @@ export function runProgressionAndStartNextSeason(league) {
     p.suspension = null;
     p.tradeDemand = false;
     p.fatigue = 0;
+    p.seasonTechs = 0;
+    p.playoffTechs = 0;
+    p.flagrantPoints = 0;
 
     if (isUserControlledTeam(league, p.teamId) || Math.abs(p.ovr - oldOvr) >= 4) {
       progressionLog.push({ id: p.id, name: p.name, teamId: p.teamId, pos: p.pos, age: p.age, oldOvr, newOvr: p.ovr, diff: p.ovr - oldOvr });

@@ -4,7 +4,14 @@
 
 import { COURT_DIMS } from './constants.js';
 import { clamp, rand } from './playerGen.js';
-import { finalizeSession } from './simEngine.js';
+import {
+  finalizeSession, getSessionHeat, bumpSessionHeat, setSessionStance, callSessionTimeout,
+} from './simEngine.js';
+import { evaluateContactCall, recordCrewInfraction } from './refereeEngine.js';
+import {
+  getStanceDef, getChippinessShootMod, rollHeatEscalation, maybeVeteranCalmDown,
+} from './heatRivalryEngine.js';
+import { ensurePlayerPersonality } from './personalityEngine.js';
 import { sfx } from './soundEngine.js';
 import { loadGamepadConfig } from './gamepadConfig.js';
 import { getPlayerAppearance } from './playerAppearance.js';
@@ -1221,7 +1228,7 @@ export class CourtEngine {
 
     const fatigueMod = line ? (line.stamina - 85) * 0.0014 : 0;
     const contestPen = contest * 0.21 * contestResist;
-    const finalProb = clamp(baseProb + typeBonus + spaceBonus + dkBonus + timingMod + userBoost + fatigueMod - contestPen + (guaranteedBoost ? 0.18 : 0), 0.05, guaranteedBoost && contest < 0.7 ? 0.96 : 0.94);
+    let finalProb = clamp(baseProb + typeBonus + spaceBonus + dkBonus + timingMod + userBoost + fatigueMod - contestPen + (guaranteedBoost ? 0.18 : 0), 0.05, guaranteedBoost && contest < 0.7 ? 0.96 : 0.94);
 
     // Check close-range block (hooks & floaters are harder to block)
     const defList = this.getTeamEntities(shooter.side === 'home' ? 'away' : 'home');
@@ -1257,18 +1264,49 @@ export class CourtEngine {
 
     const closestDef = [...defList].sort((a, b) => dist(shooter.x, shooter.y, a.x, a.y) - dist(shooter.x, shooter.y, b.x, b.y))[0];
     const isRimShot = zone === 'ra' || zone === 'paint';
+    const defSideKey = shooter.side === 'home' ? 'away' : 'home';
+    const offStanceId = this.session.stances?.[shooter.side] || 'normal';
+    const defStanceId = this.session.stances?.[defSideKey] || 'normal';
+    const offStance = getStanceDef(offStanceId);
+    const defStance = getStanceDef(defStanceId);
+    const liveHeat = getSessionHeat(this.session);
+
+    // Chippiness & stance shooting modifier in live play
+    const chipMod = getChippinessShootMod(shooter.player, liveHeat, defStanceId);
+    finalProb = clamp(finalProb + chipMod - (defStance.defMod || 0) + (offStance.shootPoise || 0), 0.12, 0.92);
+
     const drawAttr = shooter.player.attrs.drawFoul ?? 60;
     const discAttr = closestDef?.player.attrs.defDiscipline ?? closestDef?.player.attrs.defIQ ?? 60;
     const foulBase = isThree ? 0.025 : isRimShot ? 0.165 : 0.065;
     const shotFoulProb = contest >= 0.32
-      ? clamp(foulBase * (0.65 + contest * 0.6) + (drawAttr - 60) * 0.0012 - (discAttr - 60) * 0.001, 0.015, 0.34)
+      ? clamp(foulBase * (0.65 + contest * 0.6) + (drawAttr - 60) * 0.0012 - (discAttr - 60) * 0.001 + (defStance.foulMod || 0), 0.015, 0.38)
       : 0;
-    if (closestDef && Math.random() < shotFoulProb) {
+    const trueShotFoul = closestDef && Math.random() < shotFoulProb;
+    const refShotEval = (closestDef && (trueShotFoul || (contest >= 0.45 && Math.random() < 0.12)))
+      ? evaluateContactCall({
+          crew: this.session.crew,
+          refMap: this.session.refMap,
+          isTrueFoul: !!trueShotFoul,
+          offPlayer: shooter.player,
+          defPlayer: closestDef.player,
+          offSide: shooter.side,
+          quarter: this.session.quarter,
+          clock: this.liveQuarterClock,
+          scoreDiff: this.session.homeScore - this.session.awayScore,
+          crowdNoise: this.session.gameType === 'playoff' ? 0.95 : 0.65,
+        })
+      : { called: false };
+
+    if (!refShotEval.called && refShotEval.isMissed && closestDef) {
+      this.addFloat(shooter.x, shooter.y - 2.4, 'NO-CALL!', '#f59e0b', 1.0);
+      this.maybeTriggerLiveEscalation('missed_call', shooter, closestDef);
+    }
+
+    if (closestDef && refShotEval.called) {
       const defPressuring = closestDef.isDefStance || Math.hypot(closestDef.vx, closestDef.vy) > 6.5 || (closestDef.id === this.controlledId && (this.touchSprint || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')));
-      const hardFoulChance = isRimShot ? (defPressuring ? 0.40 : 0.20) : 0.06;
+      const defTemp = ensurePlayerPersonality(closestDef.player).temperament;
+      const hardFoulChance = clamp((isRimShot ? (defPressuring ? 0.40 : 0.20) : 0.06) + (defStance.hardFoulBonus || 0) + (liveHeat >= 60 ? 0.08 : 0), 0.04, 0.72);
       const isHardFoul = Math.random() < hardFoulChance;
-      // Touch Foul Reward: 0% flagrant, preserves defender turbo, keeps rebound position, no recovery stun
-      // Hard Foul Reward: cuts And-1s to 10%, drains shooter turbo & cools hot streak | Risk: drains defender turbo, stuns defender, Flagrant 1/2 risk
       const andOneMult = isHardFoul ? 0.10 : 0.62;
       const madeAndOne = Math.random() < finalProb * andOneMult;
       if (isHardFoul) {
@@ -1276,8 +1314,8 @@ export class CourtEngine {
         closestDef.turbo = Math.max(0, closestDef.turbo - 14);
         closestDef.stunTimer = Math.max(closestDef.stunTimer || 0, 0.50);
         if (line) line.hotStreak = Math.min(0, (line.hotStreak || 0) - 1);
+        bumpSessionHeat(this.session, 6.5);
       } else {
-        // Touch foul keeps defender fresh & in rebound/recovery position
         closestDef.turbo = Math.min(100, closestDef.turbo + 4);
       }
       if (madeAndOne) {
@@ -1291,13 +1329,14 @@ export class CourtEngine {
         }
         this.awardLivePoints(shooter.side, pts);
         this.recordShotCoord(shooter, zone, true, pts);
-        this.callFoul(closestDef, shooter, 'and1', { fts: 1, hardFoul: isHardFoul });
+        this.callFoul(closestDef, shooter, 'and1', { fts: 1, hardFoul: isHardFoul, official: refShotEval.official });
         return;
       }
-      const isFlagrant = isHardFoul && Math.random() < 0.16;
-      const isFlagrant2 = isFlagrant && Math.random() < 0.15;
+      const heatFlagMult = liveHeat >= 80 ? 2.1 : liveHeat >= 60 ? 1.45 : 0.75;
+      const isFlagrant = isHardFoul && Math.random() < clamp((0.08 + Math.max(0, defTemp - 55) * 0.0022) * heatFlagMult + (defStanceId === 'message' ? 0.06 : 0), 0.02, 0.30);
+      const isFlagrant2 = isFlagrant && Math.random() < clamp((0.08 + Math.max(0, defTemp - 65) * 0.004) * (liveHeat >= 80 ? 1.9 : liveHeat >= 60 ? 1.1 : 0.5), 0.04, 0.36);
       const foulType = isFlagrant2 ? 'flagrant2' : isFlagrant ? 'flagrant1' : (isHardFoul ? 'hard' : (isRimShot && Math.random() < 0.38 ? 'blocking' : 'shooting'));
-      this.callFoul(closestDef, shooter, foulType, { fts: isThree ? 3 : 2, hardFoul: isHardFoul });
+      this.callFoul(closestDef, shooter, foulType, { fts: isThree ? 3 : 2, hardFoul: isHardFoul, official: refShotEval.official });
       return;
     }
 
@@ -1409,6 +1448,29 @@ export class CourtEngine {
       if (shooter) {
         this.recordShotCoord(shooter, info.zone, true, pts);
         this.logPlay(info.side, `${shooter.player.name} ${info.isThree ? 'drains the three!' : 'scores!'}${info.passerId ? ` (ast ${this.session.pMap[info.passerId]?.lastName})` : ''}`, info.isThree ? 'make3' : 'make2');
+        const offSt = getStanceDef(this.session.stances?.[info.side] || 'normal');
+        const defSt = getStanceDef(this.session.stances?.[oppSide] || 'normal');
+        if ((offSt.heatPerPoss || 0) + (defSt.heatPerPoss || 0) > 0.05) bumpSessionHeat(this.session, (offSt.heatPerPoss || 0) + (defSt.heatPerPoss || 0));
+        bumpSessionHeat(this.session, 0, (offSt.coolBonus || 0) + (defSt.coolBonus || 0));
+        const leadNow = info.side === 'home' ? (this.session.homeScore - this.session.awayScore) : (this.session.awayScore - this.session.homeScore);
+        if (info.shotType === 'dunk' && (info.contest || 0) >= 0.35) {
+          bumpSessionHeat(this.session, 6);
+          this.addFloat(shooter.x, shooter.y - 4.2, 'POSTER DUNK! +HEAT', '#f97316', 1.35);
+          const defEnt = info.defenderId ? this.getEntity(info.defenderId) : null;
+          if (defEnt) this.maybeTriggerLiveEscalation('poster_dunk', shooter, defEnt);
+        } else if (this.session.quarter >= 4 && leadNow >= 18 && (info.shotType === 'dunk' || info.isThree) && Math.random() < 0.35) {
+          bumpSessionHeat(this.session, 7);
+          this.addFloat(shooter.x, shooter.y - 4.2, 'SHOWBOATING! +HEAT', '#f97316', 1.35);
+          const defEnt = info.defenderId ? this.getEntity(info.defenderId) : null;
+          if (defEnt) this.maybeTriggerLiveEscalation('showboat', defEnt, shooter);
+        } else if (getSessionHeat(this.session) >= 46) {
+          const allOn = this.entities.map(en => en.player);
+          const calm = maybeVeteranCalmDown(allOn, getSessionHeat(this.session));
+          if (calm) {
+            bumpSessionHeat(this.session, -calm.coolAmount);
+            this.logPlay(info.side, `Veteran leader ${calm.leader.name} calms tempers on the floor.`, 'coach');
+          }
+        }
       }
 
       // Immediate baseline inbound with no cutscene pause
@@ -1791,11 +1853,18 @@ export class CourtEngine {
     } else if (foulType === 'flagrant1') {
       fts = 2;
       retainBall = true;
+      if (fLine) fLine.flagrantPts = (fLine.flagrantPts || 0) + 1;
+      recordCrewInfraction(this.session.crew, { officialId: opts.official?.id, type: 'flagrant', entityId: fouler.id, entityName: fouler.player.name, heatSpike: 12 });
       label = 'FLAGRANT 1 (+BALL)';
     } else if (foulType === 'flagrant2') {
       fts = 2;
       retainBall = true;
-      if (fLine) fLine.ejected = true;
+      if (fLine) {
+        fLine.ejected = true;
+        fLine.flagrantPts = (fLine.flagrantPts || 0) + 2;
+      }
+      const flOff = recordCrewInfraction(this.session.crew, { officialId: opts.official?.id, type: 'flagrant', entityId: fouler.id, entityName: fouler.player.name, heatSpike: 18 });
+      recordCrewInfraction(this.session.crew, { officialId: flOff?.id, type: 'ejection', entityId: fouler.id, entityName: fouler.player.name, heatSpike: 10 });
       label = 'FLAGRANT 2 · EJECTED!';
     } else {
       // reaching / non-shooting
@@ -1828,6 +1897,87 @@ export class CourtEngine {
       const spot = this.computeNBAInboundSpot('foul', fouler.x, fouler.y, victim.side);
       this.setupPossession(victim.side, false, spot, { minShotClock: Math.max(14, this.shotClock) });
       this.inboundTimer = 0.45;
+    }
+
+    if (opts.hardFoul || foulType === 'hard' || foulType.startsWith('flagrant')) {
+      this.maybeTriggerLiveEscalation('hard_foul', victim, fouler);
+    }
+    this.emitHUD();
+  }
+
+  setStance(stanceId, side = null) {
+    const targetSide = side || (this.userSide === 'away' ? 'away' : 'home');
+    setSessionStance(this.session, targetSide, stanceId);
+    this.emitHUD();
+  }
+
+  callTimeout(side = null) {
+    const targetSide = side || (this.userSide === 'away' ? 'away' : 'home');
+    const ok = callSessionTimeout(this.session, targetSide);
+    if (ok) {
+      this.showBanner('TIMEOUT', 'COACHES SETTLE TEMPERS · HEAT COOLED', 2.0, '#e5a343');
+      this.emitHUD();
+    }
+    return ok;
+  }
+
+  maybeTriggerLiveEscalation(trigger, actorEnt, oppEnt) {
+    if (!actorEnt || !oppEnt) return;
+    const heat = getSessionHeat(this.session);
+    if (heat < 40) return;
+    const mates = this.entities.filter(e => e.side === actorEnt.side).map(e => e.player);
+    const leads = mates.map(p => ensurePlayerPersonality(p).leadership);
+    const floorLeadership = leads.length ? Math.max(...leads) * 0.65 + (leads.reduce((a, b) => a + b, 0) / leads.length) * 0.35 : 65;
+    const inc = rollHeatEscalation({
+      heat,
+      player: actorEnt.player,
+      trigger,
+      floorLeadership,
+      crew: this.session.crew,
+      stanceId: this.session.stances?.[actorEnt.side] || 'normal',
+    });
+    if (!inc || inc.kind === 'flagrant1' || inc.kind === 'flagrant2') return;
+    const aLine = this.session.box[actorEnt.side]?.[actorEnt.id];
+    const oLine = this.session.box[oppEnt.side]?.[oppEnt.id];
+    if (!aLine || aLine.ejected) return;
+
+    bumpSessionHeat(this.session, inc.heatDelta || 6);
+    if (inc.kind === 'shove') {
+      this.addFloat(actorEnt.x, actorEnt.y - 3.6, 'CHIPPY SHOVE!', '#f59e0b', 1.4);
+      this.logPlay(actorEnt.side, `CHIPPY! ${actorEnt.player.name} and ${oppEnt.player.lastName} trade shoves and staredowns!`, 'foul');
+    } else if (inc.kind === 'tech') {
+      aLine.techs = (aLine.techs || 0) + 1;
+      const off = recordCrewInfraction(this.session.crew, { type: 'tech', entityId: actorEnt.id, entityName: actorEnt.player.name, heatSpike: 8 });
+      const oppList = this.entities.filter(e => e.side === oppEnt.side);
+      const ftEnt = oppList.reduce((b, x) => (x.player.attrs.ft > b.player.attrs.ft ? x : b), oppEnt);
+      const ftLine = this.session.box[oppEnt.side]?.[ftEnt.id];
+      const made = Math.random() < clamp(0.49 + (ftEnt.player.attrs.ft - 35) * 0.0074, 0.46, 0.93);
+      if (ftLine) { ftLine.fta += 1; if (made) { ftLine.ftm += 1; this.awardLivePoints(oppEnt.side, 1); } }
+      if (aLine.techs >= 2) {
+        aLine.ejected = true;
+        recordCrewInfraction(this.session.crew, { officialId: off?.id, type: 'ejection', entityId: actorEnt.id, entityName: actorEnt.player.name, heatSpike: 8 });
+        this.showBanner('EJECTED!', `${actorEnt.player.name.toUpperCase()} (2ND TECH)`, 2.2, '#e35d56');
+        this.logPlay(actorEnt.side, `2ND TECHNICAL! ${actorEnt.player.name} is EJECTED! [${off?.name || 'Ref'}]`, 'foul');
+      } else {
+        this.addFloat(actorEnt.x, actorEnt.y - 3.8, 'TECHNICAL FOUL!', '#e35d56', 1.5);
+        this.logPlay(actorEnt.side, `TECHNICAL FOUL on ${actorEnt.player.name} [${off?.name || 'Ref'}] — ${ftEnt.player.lastName} ${made ? 'makes' : 'misses'} FT.`, 'foul');
+      }
+    } else if (inc.kind === 'scuffle') {
+      aLine.techs = (aLine.techs || 0) + 1;
+      if (oLine) oLine.techs = (oLine.techs || 0) + 1;
+      recordCrewInfraction(this.session.crew, { type: 'tech', entityId: actorEnt.id, entityName: actorEnt.player.name, heatSpike: 10 });
+      this.session.dramaIncidents = this.session.dramaIncidents || [];
+      this.session.dramaIncidents.push({ kind: 'scuffle', side: actorEnt.side, playerId: actorEnt.id, oppPlayerId: oppEnt.id, quarter: this.session.quarter, clock: this.liveQuarterClock });
+      this.showBanner('SCUFFLE!', 'DOUBLE TECHNICALS · BENCHES HELD BACK', 2.4, '#f97316');
+      this.logPlay(actorEnt.side, `SCUFFLE! ${actorEnt.player.name} and ${oppEnt.player.name} lock up — double technicals!`, 'foul');
+    } else if (inc.kind === 'fight') {
+      aLine.techs = (aLine.techs || 0) + 2; aLine.ejected = true;
+      if (oLine) { oLine.techs = (oLine.techs || 0) + 2; oLine.ejected = true; }
+      recordCrewInfraction(this.session.crew, { type: 'ejection', entityId: actorEnt.id, entityName: actorEnt.player.name, heatSpike: 15 });
+      this.session.dramaIncidents = this.session.dramaIncidents || [];
+      this.session.dramaIncidents.push({ kind: 'fight', side: actorEnt.side, playerId: actorEnt.id, oppPlayerId: oppEnt.id, quarter: this.session.quarter, clock: this.liveQuarterClock });
+      this.showBanner('ON-COURT FIGHT!', `${actorEnt.player.lastName.toUpperCase()} & ${oppEnt.player.lastName.toUpperCase()} EJECTED!`, 3.0, '#e35d56');
+      this.logPlay(actorEnt.side, `BRAWL! ${actorEnt.player.name} and ${oppEnt.player.name} exchange punches — both EJECTED!`, 'foul');
     }
     this.emitHUD();
   }
@@ -2905,6 +3055,9 @@ export class CourtEngine {
       hasBall: controlled && this.ball.holderId === controlled.id,
       iconPassMode: !!this.iconPassMode,
       iconPassMap: this.iconPassMode ? this.getIconPassMap().map(x => ({ btn: x.btn, label: x.label, color: x.color, name: x.entity.player.lastName })) : [],
+      heat: getSessionHeat(this.session),
+      stance: this.session.stances?.[this.userSide === 'away' ? 'away' : 'home'] || 'normal',
+      timeoutsLeft: this.session.timeouts?.[this.userSide === 'away' ? 'away' : 'home'] ?? 7,
       lastPbp: this.session.pbp[0]?.text || '',
     });
   }

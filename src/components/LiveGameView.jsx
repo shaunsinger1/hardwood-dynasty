@@ -1,13 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Play, Pause, FastForward, Volume2, VolumeX, ArrowLeft, Zap, SlidersHorizontal, Gamepad2,
-  BookOpen, CheckCircle2, Circle, GraduationCap, Camera,
+  BookOpen, CheckCircle2, Circle, GraduationCap, Camera, Flame, Timer,
 } from 'lucide-react';
 import { CourtEngine, PLAY_NAMES, CAMERA_ANGLES, loadCameraConfig } from '../game/courtEngine.js';
-import { simPossession, simQuarter, simToEnd, finalizeSession } from '../game/simEngine.js';
+import {
+  simPossession, simQuarter, simToEnd, finalizeSession,
+  getSessionHeat, setSessionStance, callSessionTimeout, adjustHeatForSub,
+} from '../game/simEngine.js';
+import { HEAT_STANCES } from '../game/heatRivalryEngine.js';
 import { sfx } from '../game/soundEngine.js';
 import { calcGameScore } from '../game/analytics.js';
-import { TeamSwatch, ShotChart, ConfirmDialog } from './Shared.jsx';
+import {
+  TeamSwatch, ShotChart, ConfirmDialog, HeatMeterButton, RivalryHeatModal, PregameRefScoutingCard,
+} from './Shared.jsx';
 import { ControllerSettingsPanel } from './ControllerSettingsPanel.jsx';
 import { ControlsGuideModal } from './ControlsGuideModal.jsx';
 import {
@@ -41,6 +47,7 @@ const TUTORIAL_DRILLS = [
 
 export function LiveGameView({
   session,
+  league = null,
   mode: initialMode = 'play', // 'play' | 'simcast'
   userSide = 'home',
   quarterMinutes = 12,
@@ -65,11 +72,15 @@ export function LiveGameView({
     controlledName: '',
     controlledTurbo: 100,
     hasBall: false,
+    heat: getSessionHeat(session),
+    stance: session.stances?.[userSide === 'away' ? 'away' : 'home'] || 'normal',
+    timeoutsLeft: session.timeouts?.[userSide === 'away' ? 'away' : 'home'] ?? 7,
     lastPbp: session.pbp[0]?.text || 'Tip-off ready!',
   });
   const [simRunning, setSimRunning] = useState(initialMode === 'simcast');
   const [simSpeed, setSimSpeed] = useState(1); // possessions/sec = simSpeed * 1.6
   const [showPauseDrawer, setShowPauseDrawer] = useState(false);
+  const [showHeatModal, setShowHeatModal] = useState(false);
   const [showControllerSetup, setShowControllerSetup] = useState(false);
   const [showControlsGuide, setShowControlsGuide] = useState(false);
   const [confirmAction, setConfirmAction] = useState(null);
@@ -141,13 +152,15 @@ export function LiveGameView({
         clockSec: session.clock,
         possession: session.possession,
         ended: session.done,
+        heat: getSessionHeat(session),
+        timeoutsLeft: session.timeouts?.[userSide === 'away' ? 'away' : 'home'] ?? h.timeoutsLeft,
         lastPbp: session.pbp[0]?.text || '',
       }));
       forceTick(n => n + 1);
       if (session.done) setSimRunning(false);
     }, ms);
     return () => clearInterval(timer);
-  }, [mode, simRunning, simSpeed, session]);
+  }, [mode, simRunning, simSpeed, session, userSide]);
 
   const handleSimRest = () => {
     if (engineRef.current) {
@@ -163,6 +176,7 @@ export function LiveGameView({
       awayScore: session.awayScore,
       quarter: session.quarter,
       clockSec: 0,
+      heat: getSessionHeat(session),
       ended: true,
     }));
     forceTick(n => n + 1);
@@ -176,6 +190,7 @@ export function LiveGameView({
       awayScore: session.awayScore,
       quarter: session.quarter,
       clockSec: session.clock,
+      heat: getSessionHeat(session),
       ended: session.done,
       lastPbp: session.pbp[0]?.text || '',
     }));
@@ -192,7 +207,26 @@ export function LiveGameView({
     const idx = arr.indexOf(outId);
     if (idx >= 0) {
       arr[idx] = inId;
+      adjustHeatForSub(session, side, outId, inId);
       if (engineRef.current) engineRef.current.syncLineups();
+      setHud(h => ({ ...h, heat: getSessionHeat(session) }));
+      forceTick(n => n + 1);
+    }
+  };
+
+  const handleChangeStance = (stanceId) => {
+    const side = userSide === 'away' ? 'away' : 'home';
+    if (engineRef.current) engineRef.current.setStance(stanceId, side);
+    else setSessionStance(session, side, stanceId);
+    setHud(h => ({ ...h, stance: stanceId, heat: getSessionHeat(session) }));
+    forceTick(n => n + 1);
+  };
+
+  const handleCallTimeout = () => {
+    const side = userSide === 'away' ? 'away' : 'home';
+    const ok = engineRef.current ? engineRef.current.callTimeout(side) : callSessionTimeout(session, side);
+    if (ok) {
+      setHud(h => ({ ...h, heat: getSessionHeat(session), timeoutsLeft: session.timeouts?.[side] ?? 0 }));
       forceTick(n => n + 1);
     }
   };
@@ -205,6 +239,9 @@ export function LiveGameView({
   const myRoster = mySide === 'home' ? session.homeRoster : session.awayRoster;
   const myOnIds = new Set(session.onCourt[mySide]);
   const qLabel = hud.quarter > 4 ? `OT${hud.quarter - 4}` : `Q${hud.quarter}`;
+  const liveHeat = getSessionHeat(session);
+  const myStance = session.stances?.[mySide] || 'normal';
+  const myTimeouts = session.timeouts?.[mySide] ?? 7;
 
   return (
     <div className={`live-game-root ${mode === 'play' && !hud.ended ? 'live-play-mode' : ''}`}>
@@ -244,7 +281,7 @@ export function LiveGameView({
         </div>
 
         <div className="clock-box">
-          <div className="row" style={{ gap: 10 }}>
+          <div className="row" style={{ gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
             <span className="tag tag-gold" style={{ padding: '1px 7px', fontSize: 11 }}>{hud.ended ? 'FINAL' : qLabel}</span>
             <span className="font-mono" style={{ fontSize: 22, fontWeight: 700, lineHeight: 1 }}>{hud.ended ? '0:00' : fmtClock(hud.clockSec)}</span>
             {mode === 'play' && !hud.ended && (
@@ -252,6 +289,14 @@ export function LiveGameView({
                 :{String(hud.shotClock).padStart(2, '0')}
               </span>
             )}
+            <HeatMeterButton
+              heat={liveHeat}
+              compact
+              onClick={() => {
+                if (mode === 'play' && engineRef.current && !hud.paused && !hud.ended) engineRef.current.togglePause();
+                setShowHeatModal(true);
+              }}
+            />
           </div>
           <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 3 }}>
             {session.dynamicAdjust[mySide]?.label ? `AI: ${session.dynamicAdjust[mySide].label}` : (home.arena || 'Live Broadcast')}
@@ -418,22 +463,49 @@ export function LiveGameView({
       {/* Mode 2: Live Simcast / Watch + Shot Chart + Jump-In */}
       {mode === 'simcast' && !hud.ended && (
         <div className="page-body stack-md" style={{ maxWidth: 1360 }}>
-          <div className="panel panel-pad row-between row-wrap">
-            <div className="row-wrap" style={{ gap: 8 }}>
-              <button className="btn btn-sm btn-primary" onClick={() => setSimRunning(r => !r)}>
-                {simRunning ? <Pause size={13} /> : <Play size={13} />} {simRunning ? 'Pause' : 'Resume'}
+          {session.crew && <PregameRefScoutingCard crew={session.crew} compact />}
+          <div className="panel panel-pad stack-sm" style={{ gap: 10 }}>
+            <div className="row-between row-wrap" style={{ gap: 8 }}>
+              <div className="row-wrap" style={{ gap: 8 }}>
+                <button className="btn btn-sm btn-primary" onClick={() => setSimRunning(r => !r)}>
+                  {simRunning ? <Pause size={13} /> : <Play size={13} />} {simRunning ? 'Pause' : 'Resume'}
+                </button>
+                <div className="seg-tabs">
+                  {[1, 2, 4].map(sp => (
+                    <button key={sp} className={`seg-tab ${simSpeed === sp ? 'active' : ''}`} onClick={() => setSimSpeed(sp)}>{sp}x</button>
+                  ))}
+                </div>
+                <button className="btn btn-sm" onClick={handleSimQuarter}>Sim Quarter</button>
+                <button className="btn btn-sm" onClick={handleSimRest}>Sim to Final</button>
+                <button className="btn btn-sm" disabled={myTimeouts <= 0} onClick={handleCallTimeout} title="Call Timeout to cool Heat & halt opponent run">
+                  <Timer size={12} /> Timeout ({myTimeouts})
+                </button>
+              </div>
+              <button className="btn btn-win" onClick={handleJumpIn}>
+                <Gamepad2 size={15} /> Jump In &amp; Play 5v5
               </button>
-              <div className="seg-tabs">
-                {[1, 2, 4].map(sp => (
-                  <button key={sp} className={`seg-tab ${simSpeed === sp ? 'active' : ''}`} onClick={() => setSimSpeed(sp)}>{sp}x</button>
+            </div>
+            {/* In-Game Coaching Tone / Stances */}
+            <div className="row-between row-wrap" style={{ gap: 8, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+              <div className="row" style={{ gap: 6, fontSize: 11.5 }}>
+                <Flame size={13} className="text-gold" />
+                <span className="eyebrow">Game Tone:</span>
+              </div>
+              <div className="seg-tabs" style={{ flexWrap: 'wrap' }}>
+                {HEAT_STANCES.map(st => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    className={`seg-tab ${myStance === st.id ? 'active' : ''}`}
+                    style={{ fontSize: 11, padding: '4px 9px' }}
+                    title={st.desc}
+                    onClick={() => handleChangeStance(st.id)}
+                  >
+                    {st.label}
+                  </button>
                 ))}
               </div>
-              <button className="btn btn-sm" onClick={handleSimQuarter}>Sim Quarter</button>
-              <button className="btn btn-sm" onClick={handleSimRest}>Sim to Final</button>
             </div>
-            <button className="btn btn-win" onClick={handleJumpIn}>
-              <Gamepad2 size={15} /> Jump In &amp; Play 5v5
-            </button>
           </div>
 
           <div className="grid-asymmetric">
@@ -487,7 +559,7 @@ export function LiveGameView({
                       {ev.awayScore}-{ev.homeScore}
                     </span>
                   </div>
-                  <div style={{ color: ev.type === 'make3' ? 'var(--accent-gold-hover)' : ev.type === 'steal' || ev.type === 'block' ? 'var(--accent-win)' : ev.type === 'coach' ? 'var(--accent-info)' : 'var(--text-primary)' }}>
+                  <div style={{ color: ev.type === 'make3' ? 'var(--accent-gold-hover)' : ev.type === 'steal' || ev.type === 'block' ? 'var(--accent-win)' : ev.type === 'coach' ? 'var(--accent-info)' : ev.type === 'foul' ? 'var(--accent-loss)' : 'var(--text-primary)' }}>
                     {ev.text}
                   </div>
                 </div>
@@ -506,6 +578,37 @@ export function LiveGameView({
               <button className="btn btn-sm btn-primary" onClick={() => engineRef.current?.togglePause()}>Resume</button>
             </div>
             <div className="panel-pad stack-md">
+              {/* Pregame/Live Ref Scouting & Intensity Controls */}
+              {session.crew && <PregameRefScoutingCard crew={session.crew} compact />}
+              <div style={{ padding: '10px 12px', borderRadius: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border-subtle)' }} className="stack-sm">
+                <div className="row-between row-wrap" style={{ gap: 6 }}>
+                  <div className="row" style={{ gap: 6, fontWeight: 700, fontSize: 13 }}>
+                    <Flame size={14} className="text-gold" /> Coaching Tone &amp; Heat Control
+                  </div>
+                  <div className="row" style={{ gap: 6 }}>
+                    <HeatMeterButton heat={liveHeat} compact onClick={() => setShowHeatModal(true)} />
+                    <button type="button" className="btn btn-sm" disabled={myTimeouts <= 0} onClick={handleCallTimeout}>
+                      <Timer size={12} /> Timeout ({myTimeouts})
+                    </button>
+                  </div>
+                </div>
+                <div className="seg-tabs" style={{ width: '100%', flexWrap: 'wrap' }}>
+                  {HEAT_STANCES.map(st => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      className={`seg-tab ${myStance === st.id ? 'active' : ''}`}
+                      style={{ flex: 1, fontSize: 11, padding: '5px 6px' }}
+                      onClick={() => handleChangeStance(st.id)}
+                    >
+                      {st.short}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                  {HEAT_STANCES.find(s => s.id === myStance)?.desc}
+                </div>
+              </div>
               {/* Camera Angle & Zoom Controls (live preview behind drawer!) */}
               <div style={{ padding: '10px 12px', borderRadius: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border-subtle)' }} className="stack-sm">
                 <div className="row-between">
@@ -726,6 +829,16 @@ export function LiveGameView({
         onConfirm={() => confirmAction?.onConfirm?.()}
         onCancel={() => setConfirmAction(null)}
       />
+      {showHeatModal && league && (
+        <RivalryHeatModal
+          league={league}
+          teamAId={session.homeTeamId}
+          teamBId={session.awayTeamId}
+          isPlayoff={session.gameType === 'playoff' || session.gameType === 'playin'}
+          liveSession={session}
+          onClose={() => setShowHeatModal(false)}
+        />
+      )}
     </div>
   );
 }
