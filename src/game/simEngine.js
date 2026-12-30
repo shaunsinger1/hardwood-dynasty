@@ -607,6 +607,16 @@ export function simPossession(session) {
     const ftPct = clamp(0.42 + (shooter.attrs.ft - 35) * 0.0088, 0.38, 0.95);
     if (dLine.pf >= 6) logPbp(session, defSide, `${defender.name} fouls out (6 PF)!`, 'foul');
 
+    if (isHardFoul) {
+      // Hard foul: stops easy And-1s & cools shooter, but drains defender stamina & risks Flagrant 1/2 + retained ball
+      sLine.stamina = Math.max(35, sLine.stamina - 3.5);
+      dLine.stamina = Math.max(35, dLine.stamina - 4.0);
+      sLine.hotStreak = Math.min(0, (sLine.hotStreak || 0) - 1);
+    } else {
+      // Touch foul: preserves defender stamina, zero flagrant/retained-ball risk, and slightly less shooter rhythm disruption
+      dLine.stamina = Math.min(100, dLine.stamina + 0.5);
+    }
+
     if (isFlagrant) {
       let made = 0;
       for (let i = 0; i < 2; i++) {

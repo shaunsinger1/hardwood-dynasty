@@ -57,7 +57,7 @@ const COMBOS = [
     keys: 'Hold Shift + F or Space on Driver',
     pad: 'Hold RT / R2 + X / Y near Shooter',
     touch: 'Hold TURBO + STEAL / BLOCK',
-    desc: 'Hard fouls eliminate easy And-1s and drain shooter Turbo, but carry Flagrant 1/2 risk!',
+    desc: 'Hard fouls cut And-1s & cool the shooter, but drain your Turbo, stun you, and risk Flagrant 1/2 (+Ball). Touch fouls preserve your Turbo & positioning with zero flagrant risk.',
   },
 ];
 

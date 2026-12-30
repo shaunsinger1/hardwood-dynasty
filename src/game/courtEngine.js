@@ -1052,12 +1052,21 @@ export class CourtEngine {
       : 0;
     if (closestDef && Math.random() < shotFoulProb) {
       const defPressuring = closestDef.isDefStance || Math.hypot(closestDef.vx, closestDef.vy) > 6.5 || (closestDef.id === this.controlledId && (this.touchSprint || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')));
-      const hardFoulChance = isRimShot ? (defPressuring ? 0.42 : 0.22) : 0.06;
+      const hardFoulChance = isRimShot ? (defPressuring ? 0.40 : 0.20) : 0.06;
       const isHardFoul = Math.random() < hardFoulChance;
-      // Touch fouls allow frequent And-1s; Hard fouls eliminate easy And-1s at the risk of Flagrants!
-      const andOneMult = isHardFoul ? 0.12 : 0.68;
+      // Touch Foul Reward: 0% flagrant, preserves defender turbo, keeps rebound position, no recovery stun
+      // Hard Foul Reward: cuts And-1s to 10%, drains shooter turbo & cools hot streak | Risk: drains defender turbo, stuns defender, Flagrant 1/2 risk
+      const andOneMult = isHardFoul ? 0.10 : 0.62;
       const madeAndOne = Math.random() < finalProb * andOneMult;
-      if (isHardFoul) shooter.turbo = Math.max(0, shooter.turbo - 14);
+      if (isHardFoul) {
+        shooter.turbo = Math.max(0, shooter.turbo - 14);
+        closestDef.turbo = Math.max(0, closestDef.turbo - 14);
+        closestDef.stunTimer = Math.max(closestDef.stunTimer || 0, 0.50);
+        if (line) line.hotStreak = Math.min(0, (line.hotStreak || 0) - 1);
+      } else {
+        // Touch foul keeps defender fresh & in rebound/recovery position
+        closestDef.turbo = Math.min(100, closestDef.turbo + 4);
+      }
       if (madeAndOne) {
         const pts = isThree ? 3 : 2;
         if (line) {
