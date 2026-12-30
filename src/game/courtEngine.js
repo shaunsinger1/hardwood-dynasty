@@ -417,6 +417,10 @@ export class CourtEngine {
         if (this.possession === this.userSide) this.triggerCrossover();
         else this.triggerJumpOrContest();
       }
+      // Toggle 2K Icon Passing (I)
+      if (code === 'KeyI') {
+        this.toggleIconPass();
+      }
       // Switch defender / Cycle play
       if (code === 'Tab') {
         if (this.possession === this.userSide) {
@@ -442,6 +446,44 @@ export class CourtEngine {
     this.startGamepad();
   }
 
+  getIconPassMap() {
+    const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
+    if (!holder || holder.side !== this.userSide) return [];
+    const mates = this.getTeamEntities(this.userSide)
+      .filter(m => m.id !== holder.id)
+      .sort((a, b) => a.slot - b.slot);
+    const icons = [
+      { btn: 0, label: 'A', ps: '✕', color: '#35c47a' },
+      { btn: 1, label: 'B', ps: '○', color: '#e35d56' },
+      { btn: 2, label: 'X', ps: '□', color: '#4ea5d9' },
+      { btn: 3, label: 'Y', ps: '△', color: '#e5a343' },
+    ];
+    return mates.slice(0, 4).map((m, i) => ({ entity: m, ...icons[i] }));
+  }
+
+  toggleIconPass() {
+    if (this.paused || this.phase === 'ended' || this.userSide === 'spectate') return;
+    const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
+    if (this.ball.state === 'held' && holder && holder.side === this.userSide) {
+      this.iconPassMode = !this.iconPassMode;
+    } else {
+      this.iconPassMode = false;
+    }
+  }
+
+  executeIconPass(btnIdx) {
+    const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
+    if (!holder || this.ball.state !== 'held' || holder.side !== this.userSide) {
+      this.iconPassMode = false;
+      return false;
+    }
+    const entry = this.getIconPassMap().find(x => x.btn === btnIdx);
+    if (!entry) return false;
+    this.iconPassMode = false;
+    this.passBall(holder, entry.entity);
+    return true;
+  }
+
   reloadGamepadConfig() {
     this._gpConfig = loadGamepadConfig();
   }
@@ -461,13 +503,17 @@ export class CourtEngine {
 
     const handleActionDown = (act) => {
       if (act === 'pause') {
+        this.iconPassMode = false;
         this.togglePause();
         return;
       }
       if (this.paused || this.phase === 'ended' || this.userSide === 'spectate') return;
       const onOffense = this.possession === this.userSide;
       if (onOffense) {
-        if (act === 'shoot' || act === 'layupDunk') {
+        if (act === 'iconPass') {
+          this.toggleIconPass();
+        } else if (act === 'shoot' || act === 'layupDunk') {
+          this.iconPassMode = false;
           const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
           if (this.ball.state === 'held' && holder && holder.side === this.userSide) {
             this.beginUserShot(holder, act === 'layupDunk');
@@ -475,6 +521,7 @@ export class CourtEngine {
             this.triggerJumpOrContest();
           }
         } else if (act === 'pass') {
+          this.iconPassMode = false;
           this.triggerUserPass();
         } else if (act === 'crossover') {
           this.triggerCrossover();
@@ -486,6 +533,7 @@ export class CourtEngine {
           this.addFloat(L / 2, 10, `PLAY: ${this.activePlay.toUpperCase()}`, '#e5a343', 1.5);
         }
       } else {
+        this.iconPassMode = false;
         if (act === 'steal') {
           this.triggerSteal();
         } else if (act === 'block') {
@@ -511,6 +559,11 @@ export class CourtEngine {
       const { bindings, rightStickMode } = this._gpConfig;
       const pressed = (i) => !!gp.buttons[i] && (gp.buttons[i].pressed || gp.buttons[i].value > 0.4);
 
+      // Auto-close icon pass if possession lost or ball no longer held
+      if (this.iconPassMode && (this.possession !== this.userSide || this.ball.state !== 'held' || this.paused)) {
+        this.iconPassMode = false;
+      }
+
       // Sprint (ShiftLeft) & Post-Up (KeyZ) hold states
       setVirtualKey('ShiftLeft', bindings.sprint !== null && bindings.sprint !== undefined && pressed(bindings.sprint));
       setVirtualKey('KeyZ', bindings.postUp !== null && bindings.postUp !== undefined && pressed(bindings.postUp));
@@ -518,14 +571,17 @@ export class CourtEngine {
       // Contextual actions (Offense vs Defense + Pause)
       const onOffense = this.possession === this.userSide;
       const activeActions = onOffense
-        ? ['pause', 'shoot', 'layupDunk', 'pass', 'crossover', 'screen', 'cyclePlay']
+        ? ['pause', 'iconPass', 'shoot', 'layupDunk', 'pass', 'crossover', 'screen', 'cyclePlay']
         : ['pause', 'steal', 'block', 'switchDef'];
 
-      // Track physical button edges so shared buttons (e.g., X = shoot on offense, steal on defense) fire cleanly
+      // Track physical button edges (including A/B/X/Y when iconPassMode is active)
       const allBtnIndices = new Set();
       for (const act of activeActions) {
         const b = bindings[act];
         if (b !== null && b !== undefined) allBtnIndices.add(b);
+      }
+      if (this.iconPassMode) {
+        allBtnIndices.add(0); allBtnIndices.add(1); allBtnIndices.add(2); allBtnIndices.add(3);
       }
 
       for (const b of allBtnIndices) {
@@ -533,6 +589,10 @@ export class CourtEngine {
         const wasDown = this._padBtnHeld.has(b);
         if (isDown && !wasDown) {
           this._padBtnHeld.add(b);
+          if (this.iconPassMode && b >= 0 && b <= 3 && b !== bindings.iconPass) {
+            this.executeIconPass(b);
+            continue;
+          }
           for (const act of activeActions) {
             if (bindings[act] === b) handleActionDown(act);
           }
@@ -1995,6 +2055,45 @@ export class CourtEngine {
     if (this.shotMeter.active) {
       const shooter = this.getEntity(this.shotMeter.playerId);
       if (shooter) this.drawShotMeter(ctx, shooter, sx, sy);
+    }
+
+    // NBA 2K-style Icon Passing overlay above teammates
+    if (this.iconPassMode && this.possession === this.userSide && this.ball.state === 'held') {
+      const map = this.getIconPassMap();
+      for (const item of map) {
+        const tx = item.entity.x * sx;
+        const ty = (item.entity.y - item.entity.z * 0.65) * sy - item.entity.radius * sx * 1.95;
+        const br = Math.max(12, sx * 1.15);
+        ctx.save();
+        ctx.fillStyle = 'rgba(10,12,16,0.92)';
+        ctx.strokeStyle = item.color;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(tx, ty, br, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = item.color;
+        ctx.font = `800 ${Math.round(br * 1.1)}px "Barlow Condensed", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(item.label, tx, ty + 0.5);
+        ctx.restore();
+      }
+      ctx.save();
+      ctx.fillStyle = 'rgba(10,12,16,0.82)';
+      ctx.strokeStyle = '#e5a343';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(cw / 2 - 70, sy * 1.1, 140, sy * 2.2, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#e5a343';
+      ctx.font = `800 ${Math.round(sx * 1.1)}px "Barlow Condensed", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('ICON PASS (A/B/X/Y)', cw / 2, sy * 2.2);
+      ctx.restore();
     }
 
     // Floating event popups

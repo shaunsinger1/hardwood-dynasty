@@ -32,6 +32,7 @@ export const GAMEPAD_ACTIONS = [
   { id: 'layupDunk', label: 'Dedicated Layup / Dunk', group: 'Offense', desc: 'Optional direct rim attack (or use Turbo + Shoot while driving)' },
   { id: 'postUp', label: 'Post-Up (Hold)', group: 'Offense', desc: 'Back down defender, post moves & turnaround shots' },
   { id: 'pass', label: 'Smart Pass', group: 'Offense', desc: 'Directional pass to open teammate (or kick out of post)' },
+  { id: 'iconPass', label: 'Icon Pass (Toggle 2K Icons)', group: 'Offense', desc: 'Pull up A/B/X/Y icons above teammates, then tap button to pass' },
   { id: 'crossover', label: 'Dribble / Post Move', group: 'Offense', desc: 'Crossover/spin, or Drop-Step/Shimmy in the post' },
   { id: 'screen', label: 'Call Screen / Pick & Roll', group: 'Offense', desc: 'Summon big man to set a screen' },
   { id: 'cyclePlay', label: 'Cycle Offensive Play', group: 'Offense', desc: 'Switch between 5-Out, PnR, Horns, etc.' },
@@ -50,9 +51,10 @@ export const PRESET_2K = {
     layupDunk: null, // Optional; Turbo + Shoot while driving triggers layup/dunk
     postUp: 6,     // LT / L2
     pass: 0,       // A / Cross
+    iconPass: 5,   // RB / R1
     crossover: 1,  // B / Circle
     screen: 4,     // LB / L1
-    cyclePlay: 5,  // RB / R1
+    cyclePlay: 8,  // Select / Share
     steal: 2,      // X / Square
     block: 3,      // Y / Triangle
     switchDef: 0,  // A / Cross
@@ -69,9 +71,10 @@ export const PRESET_CLASSIC = {
     layupDunk: null,
     postUp: 6,     // LT / L2
     pass: 1,       // B / Circle
+    iconPass: 5,   // RB / R1
     crossover: 2,  // X / Square
     screen: 4,     // LB / L1
-    cyclePlay: 5,  // RB / R1
+    cyclePlay: 8,  // Select / Share
     steal: 2,      // X / Square
     block: 3,      // Y / Triangle
     switchDef: 5,  // RB / R1
