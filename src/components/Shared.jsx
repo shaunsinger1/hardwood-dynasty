@@ -161,6 +161,8 @@ export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, 
         ['Mid-Range', player.attrs.mid],
         ['Layup / Drive', player.attrs.layup],
         ['Close Shot', player.attrs.close],
+        ['Shot Creation', player.attrs.shotCreation ?? player.attrs.handle],
+        ['Draw Foul', player.attrs.drawFoul ?? 60],
         ['Free Throw', player.attrs.ft],
         ['Post Control', player.attrs.post],
       ],
@@ -170,6 +172,7 @@ export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, 
       items: [
         ['Passing', player.attrs.pass],
         ['Ball Handle', player.attrs.handle],
+        ['First Step', player.attrs.firstStep ?? player.attrs.speed],
         ['Offense IQ', player.attrs.offIQ],
         ['Defense IQ', player.attrs.defIQ],
       ],
@@ -181,20 +184,25 @@ export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, 
         ['Point of Attack D', player.attrs.poaD ?? player.attrs.perimD],
         ['Lateral Ability', player.attrs.lateral ?? player.attrs.speed],
         ['Interior D', player.attrs.intD],
+        ['Rim Contest', player.attrs.rimContest ?? player.attrs.intD],
+        ['Help Defense', player.attrs.helpDef ?? player.attrs.defIQ],
+        ['Def Discipline', player.attrs.defDiscipline ?? player.attrs.defIQ],
         ['Steal', player.attrs.steal],
         ['Block', player.attrs.block],
         ['Off Rebound', player.attrs.orb],
         ['Def Rebound', player.attrs.drb],
+        ['Box Out', player.attrs.boxOut ?? player.attrs.strength],
       ],
     },
     {
-      title: 'Physical',
+      title: 'Physical & Hustle',
       items: [
         ['Speed', player.attrs.speed],
         ['Hip Fluidity', player.attrs.hipFluidity ?? player.attrs.speed],
         ['Vertical', player.attrs.vert],
         ['Strength', player.attrs.strength],
         ['Stamina', player.attrs.stamina],
+        ['Hustle', player.attrs.hustle ?? 60],
       ],
     },
   ];
@@ -441,19 +449,38 @@ export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, 
                 <div className="eyebrow">Offensive Tendencies</div>
                 {[
                   ['3-Point Attempt', player.tendencies?.three ?? 30],
+                  ['Pull-Up 3 vs Catch & Shoot', player.tendencies?.pullUp3 ?? 40],
                   ['Drive to Rim', player.tendencies?.drive ?? 30],
                   ['Mid-Range Pull-Up', player.tendencies?.mid ?? 20],
                   ['Post-Up Frequency', player.tendencies?.post ?? 10],
+                  ['Pass-First / Playmaking', player.tendencies?.passFreq ?? 50],
+                  ['Draw Foul Craft', player.tendencies?.foulDraw ?? 45],
+                  ['Dunk vs Layup', player.tendencies?.dunkRate ?? 35],
                 ].map(([label, val]) => (
                   <div key={label} className="stack-sm" style={{ gap: 3 }}>
-                    <div className="row-between" style={{ fontSize: 12.5 }}>
+                    <div className="row-between" style={{ fontSize: 12 }}>
                       <span className="text-secondary">{label}</span>
                       <span className="font-mono tabular">{val}</span>
                     </div>
-                    <div className="meter"><div style={{ width: `${Math.min(100, val * 1.4)}%`, background: 'var(--accent-gold)' }} /></div>
+                    <div className="meter"><div style={{ width: `${Math.min(100, val)}%`, background: 'var(--accent-gold)' }} /></div>
                   </div>
                 ))}
-                <div className="eyebrow" style={{ marginTop: 12 }}>Awards &amp; Honors</div>
+                <div className="eyebrow" style={{ marginTop: 10 }}>Defensive &amp; Hustle Tendencies</div>
+                {[
+                  ['Shot Contest Aggression', player.tendencies?.contestFreq ?? 55],
+                  ['Rim Protection / Help', player.tendencies?.rimDeterrence ?? 45],
+                  ['Steal / Passing-Lane Gamble', player.tendencies?.gambleSteal ?? 45],
+                  ['Crash Offensive Glass', player.tendencies?.crashGlass ?? 45],
+                ].map(([label, val]) => (
+                  <div key={label} className="stack-sm" style={{ gap: 3 }}>
+                    <div className="row-between" style={{ fontSize: 12 }}>
+                      <span className="text-secondary">{label}</span>
+                      <span className="font-mono tabular">{val}</span>
+                    </div>
+                    <div className="meter"><div style={{ width: `${Math.min(100, val)}%`, background: 'var(--accent-info)' }} /></div>
+                  </div>
+                ))}
+                <div className="eyebrow" style={{ marginTop: 10 }}>Awards &amp; Honors</div>
                 <div className="row-wrap">
                   {player.awards?.length ? player.awards.map((a, i) => <span key={i} className="tag tag-gold">{a}</span>) : <span className="text-muted">No major awards yet</span>}
                 </div>

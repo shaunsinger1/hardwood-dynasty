@@ -3,7 +3,7 @@ import {
   LayoutDashboard, Users, Sliders, Calendar, BarChart3, ArrowLeftRight, Sparkles, History,
   Menu, X, FastForward, Gamepad2, Save, CheckCircle2,
 } from 'lucide-react';
-import { createNewLeague, autoAssignRotation, calcOverall, detectArchetype, deriveBadges } from './game/playerGen.js';
+import { createNewLeague, autoAssignRotation, calcOverall, detectArchetype, deriveBadges, deriveTendencies, emptyStatsLine } from './game/playerGen.js';
 import { createGameSession, simulateGameInstant, commitGameResult } from './game/simEngine.js';
 import {
   simDays, simToEndOfRegular, simPlayInRound, simPlayoffRound, simEntirePlayoffs,
@@ -127,12 +127,12 @@ export default function App() {
         potential: cp.potential || 80,
         archetype: cp.archetype || detectArchetype(cp.attrs, cp.pos || 'SF'),
         badges: cp.badges || deriveBadges(cp.attrs, cp.ovr || 75),
-        tendencies: { three: 32, mid: 20, drive: 32, post: 14 },
+        tendencies: cp.tendencies || deriveTendencies(cp.attrs, cp.pos || 'SF'),
         contract: cp.contract || { salary: 8.0, yearsLeft: 2, option: null, birdYears: 1 },
         morale: 85, chemistry: 80, fatigue: 0, injury: null, trainingFocus: 'Balanced',
         draftYear: (lg.seasonYear - 3), draftPick: 15, scoutLevel: 5,
-        seasonStats: { gp: 0, gs: 0, min: 0, pts: 0, oreb: 0, dreb: 0, reb: 0, ast: 0, stl: 0, blk: 0, tov: 0, pf: 0, fgm: 0, fga: 0, tpm: 0, tpa: 0, ftm: 0, fta: 0, plusMinus: 0, zones: { ra: [0, 0], paint: [0, 0], mid: [0, 0], c3: [0, 0], ab3: [0, 0] } },
-        playoffStats: { gp: 0, gs: 0, min: 0, pts: 0, oreb: 0, dreb: 0, reb: 0, ast: 0, stl: 0, blk: 0, tov: 0, pf: 0, fgm: 0, fga: 0, tpm: 0, tpa: 0, ftm: 0, fta: 0, plusMinus: 0, zones: { ra: [0, 0], paint: [0, 0], mid: [0, 0], c3: [0, 0], ab3: [0, 0] } },
+        seasonStats: emptyStatsLine(),
+        playoffStats: emptyStatsLine(),
         careerStats: [], awards: [], shotLog: [],
       }));
       lg.teams.forEach(t => autoAssignRotation(lg.players.filter(p => p.teamId === t.id)));

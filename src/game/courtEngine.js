@@ -988,7 +988,8 @@ export class CourtEngine {
 
     // Shot-type bonuses & contest resistance
     const typeBonus = shotType === 'dunk' ? 0.14 : shotType === 'post_hook' ? 0.07 : shotType === 'floater' ? 0.04 : shotType === 'reverse_layup' ? 0.03 : 0;
-    const contestResist = (shotType === 'fadeaway' || shotType === 'post_hook' || shotType === 'floater') ? 0.68 : 1.0;
+    const creationResist = ((shooter.player.attrs.shotCreation ?? shooter.player.attrs.handle) - 65) * 0.002;
+    const contestResist = ((shotType === 'fadeaway' || shotType === 'post_hook' || shotType === 'floater') ? 0.68 : 1.0) - clamp(creationResist, -0.08, 0.12);
 
     const fatigueMod = line ? (line.stamina - 85) * 0.0014 : 0;
     const contestPen = contest * 0.19 * contestResist;
@@ -1297,7 +1298,9 @@ export class CourtEngine {
         const dLine = this.session.box[d.side]?.[d.id];
         if (dLine) dLine.poaMatchups = (dLine.poaMatchups || 0) + 1;
         const tightenBonus = (1.1 - (e.dribbleHeightFactor || 1)) * 0.16;
-        const stunChance = 0.34 + (e.player.attrs.handle - d.player.attrs.perimD) * 0.008 + tightenBonus;
+        const offEdge = (e.player.attrs.handle * 0.55 + (e.player.attrs.firstStep ?? e.player.attrs.speed) * 0.45);
+        const defEdge = ((d.player.attrs.poaD ?? d.player.attrs.perimD) * 0.45 + (d.player.attrs.lateral ?? d.player.attrs.speed) * 0.30 + (d.player.attrs.defDiscipline ?? d.player.attrs.defIQ) * 0.25);
+        const stunChance = clamp(0.32 + (offEdge - defEdge) * 0.0085 + tightenBonus, 0.08, 0.72);
         if (Math.random() < stunChance) {
           d.stunTimer = 0.55;
           if (eLine) eLine.blowBys = (eLine.blowBys || 0) + 1;

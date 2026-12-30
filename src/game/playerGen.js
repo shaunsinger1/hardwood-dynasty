@@ -65,11 +65,11 @@ export function gauss(mean = 0, std = 1) {
 // Compute overall rating weighted by position
 export function calcOverall(attrs, pos) {
   const weights = {
-    PG: { three: 0.12, mid: 0.08, layup: 0.11, close: 0.04, ft: 0.04, pass: 0.16, handle: 0.14, post: 0.01, offIQ: 0.09, orb: 0.01, drb: 0.02, perimD: 0.05, poaD: 0.02, lateral: 0.015, hipFluidity: 0.01, intD: 0.01, steal: 0.03, block: 0.005, defIQ: 0.03, speed: 0.025, vert: 0.01, strength: 0.005, stamina: 0.005 },
-    SG: { three: 0.16, mid: 0.11, layup: 0.12, close: 0.04, ft: 0.05, pass: 0.07, handle: 0.09, post: 0.02, offIQ: 0.07, orb: 0.01, drb: 0.03, perimD: 0.06, poaD: 0.025, lateral: 0.015, hipFluidity: 0.01, intD: 0.015, steal: 0.03, block: 0.01, defIQ: 0.04, speed: 0.025, vert: 0.015, strength: 0.01, stamina: 0.005 },
-    SF: { three: 0.13, mid: 0.09, layup: 0.11, close: 0.06, ft: 0.04, pass: 0.06, handle: 0.06, post: 0.04, offIQ: 0.07, orb: 0.025, drb: 0.05, perimD: 0.06, poaD: 0.025, lateral: 0.015, hipFluidity: 0.01, intD: 0.04, steal: 0.025, block: 0.02, defIQ: 0.045, speed: 0.02, vert: 0.015, strength: 0.015, stamina: 0.005 },
-    PF: { three: 0.09, mid: 0.08, layup: 0.09, close: 0.10, ft: 0.03, pass: 0.04, handle: 0.035, post: 0.09, offIQ: 0.06, orb: 0.05, drb: 0.08, perimD: 0.035, poaD: 0.01, lateral: 0.01, hipFluidity: 0.005, intD: 0.075, steal: 0.01, block: 0.04, defIQ: 0.045, speed: 0.01, vert: 0.01, strength: 0.02, stamina: 0.005 },
-    C:  { three: 0.05, mid: 0.05, layup: 0.08, close: 0.13, ft: 0.03, pass: 0.045, handle: 0.02, post: 0.11, offIQ: 0.05, orb: 0.08, drb: 0.10, perimD: 0.02, poaD: 0.005, lateral: 0.005, hipFluidity: 0.005, intD: 0.10, steal: 0.005, block: 0.07, defIQ: 0.04, speed: 0.005, vert: 0.005, strength: 0.01, stamina: 0.005 },
+    PG: { three: 0.11, mid: 0.07, layup: 0.10, close: 0.035, ft: 0.04, pass: 0.15, handle: 0.13, post: 0.01, offIQ: 0.08, firstStep: 0.045, shotCreation: 0.045, drawFoul: 0.03, orb: 0.008, drb: 0.018, boxOut: 0.005, perimD: 0.04, poaD: 0.025, lateral: 0.015, hipFluidity: 0.01, intD: 0.008, rimContest: 0.005, helpDef: 0.012, defDiscipline: 0.015, steal: 0.025, block: 0.005, defIQ: 0.025, speed: 0.022, vert: 0.01, strength: 0.005, stamina: 0.005, hustle: 0.015 },
+    SG: { three: 0.15, mid: 0.10, layup: 0.11, close: 0.035, ft: 0.045, pass: 0.065, handle: 0.085, post: 0.015, offIQ: 0.065, firstStep: 0.04, shotCreation: 0.05, drawFoul: 0.03, orb: 0.008, drb: 0.025, boxOut: 0.008, perimD: 0.05, poaD: 0.025, lateral: 0.015, hipFluidity: 0.01, intD: 0.012, rimContest: 0.008, helpDef: 0.015, defDiscipline: 0.015, steal: 0.025, block: 0.01, defIQ: 0.035, speed: 0.022, vert: 0.015, strength: 0.01, stamina: 0.005, hustle: 0.015 },
+    SF: { three: 0.12, mid: 0.08, layup: 0.10, close: 0.055, ft: 0.035, pass: 0.055, handle: 0.055, post: 0.035, offIQ: 0.065, firstStep: 0.035, shotCreation: 0.035, drawFoul: 0.025, orb: 0.02, drb: 0.045, boxOut: 0.015, perimD: 0.05, poaD: 0.025, lateral: 0.015, hipFluidity: 0.01, intD: 0.035, rimContest: 0.018, helpDef: 0.025, defDiscipline: 0.02, steal: 0.022, block: 0.018, defIQ: 0.04, speed: 0.018, vert: 0.015, strength: 0.015, stamina: 0.005, hustle: 0.02 },
+    PF: { three: 0.085, mid: 0.075, layup: 0.085, close: 0.095, ft: 0.03, pass: 0.04, handle: 0.03, post: 0.085, offIQ: 0.055, firstStep: 0.02, shotCreation: 0.02, drawFoul: 0.025, orb: 0.045, drb: 0.07, boxOut: 0.03, perimD: 0.03, poaD: 0.01, lateral: 0.01, hipFluidity: 0.005, intD: 0.065, rimContest: 0.04, helpDef: 0.03, defDiscipline: 0.02, steal: 0.01, block: 0.035, defIQ: 0.04, speed: 0.01, vert: 0.01, strength: 0.02, stamina: 0.005, hustle: 0.02 },
+    C:  { three: 0.045, mid: 0.045, layup: 0.075, close: 0.12, ft: 0.03, pass: 0.045, handle: 0.018, post: 0.10, offIQ: 0.045, firstStep: 0.01, shotCreation: 0.012, drawFoul: 0.025, orb: 0.07, drb: 0.085, boxOut: 0.04, perimD: 0.018, poaD: 0.005, lateral: 0.005, hipFluidity: 0.005, intD: 0.085, rimContest: 0.06, helpDef: 0.03, defDiscipline: 0.022, steal: 0.005, block: 0.06, defIQ: 0.035, speed: 0.005, vert: 0.005, strength: 0.01, stamina: 0.005, hustle: 0.02 },
   };
   const w = weights[pos] || weights.SF;
   let sum = 0;
@@ -79,8 +79,8 @@ export function calcOverall(attrs, pos) {
     totalW += wt;
   }
   const raw = sum / totalW;
-  // Slightly boost top-end separation so stars feel like 88-96 and role players 70-79
-  return clamp(Math.round(raw * 1.13 - 7), 48, 99);
+  // Wide 0-100 disparity: MVP superstars 93-99, starters 76-88, bench 62-74, deep reserves 42-60
+  return clamp(Math.round(raw * 1.26 - 15), 35, 99);
 }
 
 export function detectArchetype(attrs, pos) {
@@ -90,10 +90,10 @@ export function detectArchetype(attrs, pos) {
   if (attrs.pass >= 86 && attrs.offIQ >= 82) return isBig ? 'Point Center' : 'Floor General';
   if (attrs.three >= 85 && attrs.perimD >= 80) return '3-and-D Wing';
   if (attrs.three >= 84 && attrs.handle < 74) return isBig ? 'Stretch Big' : 'Sharpshooter';
-  if (attrs.layup >= 85 && attrs.vert >= 82 && isGuard) return 'Athletic Slasher';
+  if (attrs.layup >= 85 && (attrs.firstStep ?? attrs.speed) >= 82 && isGuard) return 'Athletic Slasher';
   if (attrs.post >= 83 && attrs.close >= 84) return 'Post Scorer';
-  if (attrs.intD >= 84 && attrs.block >= 83) return 'Rim Protector';
-  if (attrs.perimD >= 84 && attrs.steal >= 78) return 'Perimeter Lockdown';
+  if ((attrs.rimContest ?? attrs.intD) >= 84 && (attrs.intD >= 83 || attrs.block >= 83)) return 'Rim Protector';
+  if (attrs.perimD >= 84 && (attrs.poaD ?? attrs.perimD) >= 82) return 'Perimeter Lockdown';
   if (attrs.drb >= 84 && attrs.orb >= 78) return 'Glass Cleaner';
   if (attrs.mid >= 82 && attrs.layup >= 78) return 'Two-Level Scorer';
   if (isBig && attrs.close >= 78 && attrs.intD >= 75) return 'Two-Way Big';
@@ -107,12 +107,12 @@ export function deriveBadges(attrs, ovr) {
   if (attrs.layup >= 84 && attrs.vert >= 78) badges.push('Posterizer');
   if (attrs.pass >= 83 && attrs.offIQ >= 78) badges.push('Floor General');
   if (attrs.mid >= 83) badges.push('Mid-Range Maestro');
-  if (attrs.handle >= 82 && (attrs.three >= 79 || attrs.mid >= 80)) badges.push('Shot Creator');
+  if ((attrs.shotCreation ?? attrs.handle) >= 82 && (attrs.three >= 79 || attrs.mid >= 80)) badges.push('Shot Creator');
   if (attrs.close >= 82 && attrs.vert >= 76 && attrs.strength >= 70) badges.push('Lob Threat');
-  if (attrs.perimD >= 82) badges.push('Clamps');
-  if (attrs.block >= 81 || attrs.intD >= 85) badges.push('Rim Protector');
-  if (attrs.drb >= 84 || attrs.orb >= 82) badges.push('Glass Cleaner');
-  if (attrs.steal >= 80) badges.push('Ball Hawk');
+  if (attrs.perimD >= 82 || (attrs.poaD ?? 0) >= 84) badges.push('Clamps');
+  if (attrs.block >= 81 || attrs.intD >= 85 || (attrs.rimContest ?? 0) >= 85) badges.push('Rim Protector');
+  if (attrs.drb >= 84 || attrs.orb >= 82 || (attrs.boxOut ?? 0) >= 84) badges.push('Glass Cleaner');
+  if (attrs.steal >= 80 || (attrs.hustle ?? 0) >= 85) badges.push('Ball Hawk');
   if (attrs.stamina >= 86) badges.push('Iron Man');
   if (ovr >= 85 && attrs.offIQ >= 80) badges.push('Clutch Gene');
   return badges.slice(0, 5);
@@ -154,6 +154,35 @@ export function emptyStatsLine() {
       c3: [0, 0],     // Corner 3
       ab3: [0, 0],    // Above-the-break 3
     },
+  };
+}
+
+export function deriveTendencies(attrs, pos, styleTag = null) {
+  const isGuard = pos === 'PG' || pos === 'SG';
+  const isBig = pos === 'PF' || pos === 'C';
+  const creation = attrs.shotCreation ?? attrs.handle ?? 60;
+  const step = attrs.firstStep ?? attrs.speed ?? 60;
+  const drawF = attrs.drawFoul ?? 55;
+  const rimC = attrs.rimContest ?? attrs.intD ?? 55;
+  const help = attrs.helpDef ?? attrs.defIQ ?? 55;
+  const disc = attrs.defDiscipline ?? attrs.defIQ ?? 55;
+  const hust = attrs.hustle ?? attrs.stamina ?? 60;
+
+  return {
+    // Offensive Shot & Playmaking Tendencies (1-99)
+    three: clamp(Math.round((attrs.three - 35) * 1.22 + (styleTag === '3pt' || styleTag === 'big3' ? 14 : 0) + rand(-10, 12)), 2, 92),
+    pullUp3: clamp(Math.round((creation * 0.55 + attrs.three * 0.35 - 25) + (isGuard ? 10 : -12) + rand(-10, 12)), 4, 92),
+    drive: clamp(Math.round((attrs.layup * 0.55 + step * 0.45 - 32) + (isGuard ? 10 : 0) + (styleTag === 'slash' ? 14 : 0) + rand(-10, 12)), 6, 92),
+    mid: clamp(Math.round((attrs.mid * 0.6 + creation * 0.3 - 30) + rand(-10, 12)), 4, 78),
+    post: clamp(Math.round((attrs.post * 0.75 + attrs.strength * 0.25 - 35) + (isBig ? 14 : -14) + (styleTag === 'post' ? 16 : 0) + rand(-8, 10)), 2, 84),
+    passFreq: clamp(Math.round((attrs.pass * 0.65 + attrs.offIQ * 0.35 - 20) + (pos === 'PG' ? 12 : 0) + (styleTag === 'play' ? 16 : 0) + rand(-10, 10)), 10, 95),
+    foulDraw: clamp(Math.round((drawF * 0.7 + attrs.layup * 0.2 - 15) + (styleTag === 'slash' || styleTag === 'post' ? 10 : 0) + rand(-10, 10)), 5, 92),
+    dunkRate: clamp(Math.round((attrs.vert * 0.6 + attrs.strength * 0.25 + (attrs.close - 50) * 0.3 - 20) + (isBig ? 10 : -4) + rand(-10, 12)), 2, 92),
+    // Defensive & Hustle Tendencies (1-99)
+    contestFreq: clamp(Math.round((help * 0.45 + attrs.defIQ * 0.35 + disc * 0.2 - 10) + (styleTag === 'def' || styleTag === 'rim' ? 12 : 0) + rand(-10, 10)), 15, 95),
+    rimDeterrence: clamp(Math.round((rimC * 0.55 + attrs.block * 0.35 + attrs.intD * 0.2 - 22) + (isBig ? 14 : -16) + (styleTag === 'rim' ? 16 : 0) + rand(-8, 10)), 4, 96),
+    gambleSteal: clamp(Math.round((attrs.steal * 0.75 + hust * 0.3 - disc * 0.25 - 8) + rand(-12, 14)), 6, 92),
+    crashGlass: clamp(Math.round((attrs.orb * 0.55 + hust * 0.35 + (attrs.boxOut ?? 60) * 0.2 - 22) + (isBig ? 14 : -12) + (styleTag === 'reb' ? 16 : 0) + rand(-10, 10)), 5, 94),
   };
 }
 
@@ -214,52 +243,60 @@ export function generatePlayer({
   const wtRanges = { PG: [175, 205], SG: [190, 225], SF: [205, 240], PF: [220, 260], C: [235, 285] };
   const weight = randInt(wtRanges[pos][0], wtRanges[pos][1]);
 
-  // Base skill profile bias by position
+  // Wide 0-100 positional bias so specialists and non-specialists separate dramatically
   const bias = {
-    PG: { three: 8, mid: 6, layup: 5, close: -8, ft: 8, pass: 18, handle: 18, post: -20, offIQ: 8, orb: -18, drb: -12, perimD: 2, poaD: 4, lateral: 12, hipFluidity: 14, intD: -20, steal: 8, block: -24, defIQ: 2, speed: 14, vert: 2, strength: -14, stamina: 6 },
-    SG: { three: 11, mid: 8, layup: 6, close: -4, ft: 7, pass: 2, handle: 8, post: -12, offIQ: 4, orb: -14, drb: -8, perimD: 4, poaD: 6, lateral: 9, hipFluidity: 10, intD: -14, steal: 5, block: -16, defIQ: 2, speed: 10, vert: 8, strength: -8, stamina: 6 },
-    SF: { three: 5, mid: 4, layup: 5, close: 2, ft: 2, pass: 0, handle: 2, post: -2, offIQ: 2, orb: -2, drb: 0, perimD: 5, poaD: 6, lateral: 5, hipFluidity: 6, intD: -2, steal: 2, block: -4, defIQ: 4, speed: 4, vert: 6, strength: 2, stamina: 4 },
-    PF: { three: -3, mid: 0, layup: 2, close: 8, ft: -4, pass: -6, handle: -8, post: 10, offIQ: 0, orb: 10, drb: 10, perimD: -5, poaD: -4, lateral: -4, hipFluidity: -5, intD: 8, steal: -6, block: 8, defIQ: 2, speed: -5, vert: 1, strength: 10, stamina: 1 },
-    C:  { three: -12, mid: -8, layup: 0, close: 14, ft: -10, pass: -10, handle: -16, post: 16, offIQ: -2, orb: 16, drb: 16, perimD: -14, poaD: -12, lateral: -14, hipFluidity: -16, intD: 16, steal: -12, block: 18, defIQ: 2, speed: -14, vert: -4, strength: 16, stamina: -2 },
+    PG: { three: 10, mid: 8, layup: 6, close: -14, ft: 10, pass: 22, handle: 22, post: -34, offIQ: 10, firstStep: 18, shotCreation: 16, drawFoul: 6, orb: -30, drb: -18, boxOut: -24, perimD: 2, poaD: 6, lateral: 16, hipFluidity: 18, intD: -34, rimContest: -36, helpDef: -4, defDiscipline: 2, steal: 10, block: -38, defIQ: 2, speed: 18, vert: 2, strength: -22, stamina: 8, hustle: 5 },
+    SG: { three: 14, mid: 10, layup: 8, close: -8, ft: 9, pass: 2, handle: 10, post: -22, offIQ: 5, firstStep: 12, shotCreation: 14, drawFoul: 6, orb: -24, drb: -12, boxOut: -16, perimD: 5, poaD: 8, lateral: 12, hipFluidity: 13, intD: -24, rimContest: -26, helpDef: 0, defDiscipline: 2, steal: 6, block: -28, defIQ: 2, speed: 12, vert: 10, strength: -12, stamina: 7, hustle: 4 },
+    SF: { three: 6, mid: 5, layup: 6, close: 2, ft: 2, pass: 0, handle: 2, post: -4, offIQ: 2, firstStep: 5, shotCreation: 5, drawFoul: 3, orb: -4, drb: 0, boxOut: 0, perimD: 7, poaD: 8, lateral: 6, hipFluidity: 7, intD: -4, rimContest: -8, helpDef: 8, defDiscipline: 5, steal: 3, block: -8, defIQ: 5, speed: 5, vert: 7, strength: 3, stamina: 5, hustle: 5 },
+    PF: { three: -6, mid: -2, layup: 2, close: 10, ft: -6, pass: -10, handle: -14, post: 14, offIQ: 0, firstStep: -8, shotCreation: -8, drawFoul: 3, orb: 14, drb: 14, boxOut: 14, perimD: -8, poaD: -8, lateral: -8, hipFluidity: -10, intD: 12, rimContest: 14, helpDef: 8, defDiscipline: 2, steal: -10, block: 12, defIQ: 3, speed: -8, vert: 2, strength: 14, stamina: 1, hustle: 3 },
+    C:  { three: -24, mid: -16, layup: 0, close: 18, ft: -16, pass: -16, handle: -28, post: 22, offIQ: -4, firstStep: -22, shotCreation: -22, drawFoul: 5, orb: 22, drb: 22, boxOut: 22, perimD: -22, poaD: -22, lateral: -24, hipFluidity: -26, intD: 22, rimContest: 24, helpDef: 8, defDiscipline: 2, steal: -20, block: 26, defIQ: 3, speed: -22, vert: -6, strength: 22, stamina: -3, hustle: 0 },
   }[pos];
 
   // Signature archetype boosts for parody stars (e.g. S. Curvy = lethal 3PT, V. Wemby = elite rim protector)
   const styleBoost = {
-    '3pt':   { three: 14, ft: 8, offIQ: 5 },
-    'big3':  { three: 18, ft: 8, mid: 6 },
-    'slash': { layup: 11, vert: 12, speed: 8, close: 6, hipFluidity: 8, lateral: 6 },
-    'play':  { pass: 14, handle: 11, offIQ: 8 },
-    'post':  { post: 12, close: 10, mid: 5, strength: 8 },
-    'def':   { perimD: 12, poaD: 16, lateral: 14, hipFluidity: 12, steal: 9, defIQ: 9 },
-    'rim':   { block: 16, intD: 13, drb: 7, orb: 6 },
-    'reb':   { drb: 14, orb: 12, strength: 8 },
-    'all':   { three: 6, mid: 6, layup: 6, pass: 6, perimD: 6, poaD: 6, lateral: 6, hipFluidity: 6, offIQ: 7 },
+    '3pt':   { three: 18, ft: 10, offIQ: 6, shotCreation: 12 },
+    'big3':  { three: 26, ft: 10, mid: 8, shotCreation: 8 },
+    'slash': { layup: 14, vert: 15, speed: 10, close: 8, firstStep: 18, drawFoul: 16, hipFluidity: 10, lateral: 8 },
+    'play':  { pass: 18, handle: 14, offIQ: 10, shotCreation: 10, firstStep: 8 },
+    'post':  { post: 16, close: 12, mid: 6, strength: 10, drawFoul: 12, boxOut: 8 },
+    'def':   { perimD: 16, poaD: 20, lateral: 18, hipFluidity: 16, defDiscipline: 16, helpDef: 14, steal: 12, hustle: 14, defIQ: 12 },
+    'rim':   { block: 20, intD: 16, rimContest: 22, helpDef: 14, defDiscipline: 10, drb: 8, orb: 8, boxOut: 12 },
+    'reb':   { drb: 18, orb: 16, boxOut: 20, strength: 10, hustle: 14 },
+    'all':   { three: 7, mid: 7, layup: 7, pass: 7, firstStep: 8, shotCreation: 10, drawFoul: 8, perimD: 8, poaD: 8, lateral: 8, hipFluidity: 8, helpDef: 8, offIQ: 8 },
   }[styleTag] || {};
 
-  // Add subtle player archetype variance
-  const wildThree = !styleTag && Math.random() < 0.25 ? randInt(10, 20) : 0;
-  const wildDef = !styleTag && Math.random() < 0.22 ? randInt(8, 16) : 0;
-  const wildPlay = !styleTag && Math.random() < 0.18 ? randInt(8, 16) : 0;
+  // Add wide archetype variance so generated players have distinct statistical identities
+  const wildThree = !styleTag && Math.random() < 0.25 ? randInt(14, 26) : 0;
+  const wildDef = !styleTag && Math.random() < 0.22 ? randInt(12, 22) : 0;
+  const wildPlay = !styleTag && Math.random() < 0.18 ? randInt(12, 22) : 0;
+  const wildFoul = !styleTag && Math.random() < 0.20 ? randInt(12, 22) : 0;
+  const wildHustle = !styleTag && Math.random() < 0.22 ? randInt(12, 22) : 0;
+  const wildRim = !styleTag && (pos === 'PF' || pos === 'C') && Math.random() < 0.24 ? randInt(14, 22) : 0;
 
-  // Target raw average to hit targetOvr after formula
-  const rawCenter = (targetOvr + 7) / 1.13;
+  // Target raw average to hit targetOvr after formula (raw * 1.26 - 15)
+  const rawCenter = (targetOvr + 15) / 1.26;
   const attrs = {};
   const keys = Object.keys(bias);
   for (const k of keys) {
-    let val = rawCenter + bias[k] + (styleBoost[k] || 0) + gauss(0, styleTag ? 4.5 : 7.5);
+    let val = rawCenter + bias[k] + (styleBoost[k] || 0) + gauss(0, styleTag ? 6.5 : 11.5);
     if (k === 'three') val += wildThree;
-    if (k === 'perimD' || k === 'poaD' || k === 'lateral' || k === 'hipFluidity' || k === 'intD' || k === 'block') val += wildDef * 0.7;
-    if (k === 'pass' || k === 'handle') val += wildPlay * 0.7;
-    attrs[k] = clamp(Math.round(val), 32, 99);
+    if (k === 'perimD' || k === 'poaD' || k === 'lateral' || k === 'hipFluidity' || k === 'defDiscipline' || k === 'helpDef') val += wildDef * 0.75;
+    if (k === 'intD' || k === 'block' || k === 'rimContest') val += wildDef * 0.4 + wildRim * 0.85;
+    if (k === 'pass' || k === 'handle' || k === 'shotCreation') val += wildPlay * 0.75;
+    if (k === 'drawFoul' || k === 'firstStep') val += wildFoul * 0.75;
+    if (k === 'hustle' || k === 'boxOut') val += wildHustle * 0.75;
+    attrs[k] = clamp(Math.round(val), 5, 99);
   }
   // Keep physicals grounded with age
   if (finalAge >= 32) {
-    attrs.speed = clamp(attrs.speed - (finalAge - 31) * (styleTag === 'all' ? 1.5 : 3), 38, 92);
-    attrs.lateral = clamp(attrs.lateral - (finalAge - 31) * (styleTag === 'all' ? 1.2 : 2.5), 38, 92);
-    attrs.hipFluidity = clamp(attrs.hipFluidity - (finalAge - 31) * (styleTag === 'all' ? 1.2 : 2.5), 38, 92);
-    attrs.vert = clamp(attrs.vert - (finalAge - 31) * (styleTag === 'all' ? 1.5 : 3), 38, 92);
-    attrs.offIQ = clamp(attrs.offIQ + 5, 50, 99);
-    attrs.defIQ = clamp(attrs.defIQ + 4, 50, 99);
+    attrs.speed = clamp(attrs.speed - (finalAge - 31) * (styleTag === 'all' ? 1.5 : 3), 15, 92);
+    attrs.firstStep = clamp(attrs.firstStep - (finalAge - 31) * (styleTag === 'all' ? 1.4 : 2.8), 15, 92);
+    attrs.lateral = clamp(attrs.lateral - (finalAge - 31) * (styleTag === 'all' ? 1.2 : 2.5), 15, 92);
+    attrs.hipFluidity = clamp(attrs.hipFluidity - (finalAge - 31) * (styleTag === 'all' ? 1.2 : 2.5), 15, 92);
+    attrs.vert = clamp(attrs.vert - (finalAge - 31) * (styleTag === 'all' ? 1.5 : 3), 15, 92);
+    attrs.offIQ = clamp(attrs.offIQ + 5, 35, 99);
+    attrs.defIQ = clamp(attrs.defIQ + 4, 35, 99);
+    attrs.defDiscipline = clamp(attrs.defDiscipline + 4, 35, 99);
   }
 
   // Re-calibrate gently so generated OVR closely matches targetOvr
@@ -268,8 +305,8 @@ export function generatePlayer({
   let guard = 0;
   while (Math.abs(diff) > 1 && guard < 12) {
     const nudge = Math.sign(diff) * Math.min(Math.abs(diff), 4);
-    for (const k of ['three', 'mid', 'layup', 'close', 'pass', 'handle', 'post', 'perimD', 'poaD', 'lateral', 'hipFluidity', 'intD', 'drb', 'offIQ', 'defIQ']) {
-      attrs[k] = clamp(attrs[k] + nudge, 32, 99);
+    for (const k of ['three', 'mid', 'layup', 'close', 'pass', 'handle', 'post', 'firstStep', 'shotCreation', 'drawFoul', 'perimD', 'poaD', 'lateral', 'hipFluidity', 'intD', 'rimContest', 'helpDef', 'defDiscipline', 'drb', 'boxOut', 'offIQ', 'defIQ']) {
+      attrs[k] = clamp(attrs[k] + nudge, 5, 99);
     }
     curOvr = calcOverall(attrs, pos);
     diff = targetOvr - curOvr;
@@ -280,13 +317,7 @@ export function generatePlayer({
   const upside = finalAge <= 21 ? randInt(4, 22) : finalAge <= 24 ? randInt(2, 13) : finalAge <= 27 ? randInt(0, 6) : 0;
   const potential = clamp(ovr + upside, ovr, 99);
 
-  // Tendencies sum doesn't need to be exact 100 — used proportionally
-  const tendencies = {
-    three: clamp(Math.round((attrs.three - 45) * 1.15 + rand(-8, 10)), 4, 72),
-    mid: clamp(Math.round((attrs.mid - 42) * 0.65 + rand(-6, 8)), 6, 44),
-    drive: clamp(Math.round((attrs.layup - 42) * 0.9 + (pos === 'PG' || pos === 'SG' ? 12 : 2) + rand(-6, 8)), 10, 60),
-    post: clamp(Math.round((attrs.post - 42) * 0.85 + (pos === 'C' || pos === 'PF' ? 12 : -8) + rand(-5, 6)), 2, 52),
-  };
+  const tendencies = deriveTendencies(attrs, pos, styleTag);
 
   const hasCustomSal = customSalary != null && !isProspect;
   const hasCustomYrs = customYearsLeft != null && !isProspect;

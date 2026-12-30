@@ -886,12 +886,12 @@ export function runProgressionAndStartNextSeason(league) {
     const d = Math.round(clamp(delta, -7, 8));
     const focus = p.trainingFocus || 'Balanced';
     const focusKeys = {
-      '3-Point Shooting': ['three', 'ft', 'mid'],
-      'Slash & Finish': ['layup', 'close', 'vert'],
-      'Playmaking': ['pass', 'handle', 'offIQ'],
-      'Perimeter Defense': ['perimD', 'poaD', 'lateral', 'hipFluidity', 'steal', 'defIQ'],
-      'Rim Protection': ['intD', 'block', 'drb'],
-      'Physical Conditioning': ['speed', 'stamina', 'strength'],
+      '3-Point Shooting': ['three', 'ft', 'mid', 'shotCreation'],
+      'Slash & Finish': ['layup', 'close', 'vert', 'firstStep', 'drawFoul'],
+      'Playmaking': ['pass', 'handle', 'offIQ', 'shotCreation'],
+      'Perimeter Defense': ['perimD', 'poaD', 'lateral', 'hipFluidity', 'defDiscipline', 'steal', 'defIQ'],
+      'Rim Protection': ['intD', 'rimContest', 'helpDef', 'block', 'drb', 'boxOut'],
+      'Physical Conditioning': ['speed', 'stamina', 'strength', 'hustle'],
     }[focus] || [];
 
     for (const k of Object.keys(p.attrs)) {
