@@ -2835,14 +2835,14 @@ export class CourtEngine {
   getCameraMetrics(cw, ch) {
     const isLandscape = cw >= ch;
     if (isLandscape) {
-      // Always fit full top-to-bottom horizontal sidelines (50ft + 2ft apron = 52ft)
-      // while zooming horizontally so only ~60% of court length is visible and vertical baselines pan in/out
-      const sy = ch / (W + 2);
-      const sx = clamp(cw / 58, sy, sy * 1.55);
+      // Exact ~1/2 court horizontally (48ft of 94ft) AND full top-to-bottom horizontal sidelines (50ft)
+      const sx = cw / 48;
+      const sy = ch / (W + 0.5);
       return { sx, sy, viewW: cw / sx, viewH: ch / sy };
     }
-    const sx = cw / 52;
-    const sy = sx;
+    // Portrait mobile: ~38ft horizontally so players stay large and clear, full 50ft width visible
+    const sx = cw / 38;
+    const sy = Math.min(sx, ch / (W + 1));
     return { sx, sy, viewW: cw / sx, viewH: ch / sy };
   }
 
@@ -3052,7 +3052,7 @@ export class CourtEngine {
   drawPlayer(ctx, e, sx, sy) {
     const px = e.x * sx;
     const py = e.y * sy;
-    const ps = (sx + sy) * 0.5;
+    const ps = sx * 0.72 + sy * 0.28;
     const lift = e.z * sy * 0.65;
     const r = e.radius * ps;
     const isCtrl = e.id === this.controlledId;
@@ -3425,23 +3425,25 @@ export class CourtEngine {
     ctx.lineTo(boardX, hy);
     ctx.stroke();
 
+    const ps = sx * 0.65 + sy * 0.35;
     // Net ripple
     ctx.strokeStyle = 'rgba(255,255,255,0.75)';
-    ctx.lineWidth = 1.4;
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.arc(hx, hy, (0.9 + wave * 0.6) * sx, 0, Math.PI * 2);
+    ctx.arc(hx, hy, (0.9 + wave * 0.6) * ps, 0, Math.PI * 2);
     ctx.stroke();
 
     // Orange rim
     ctx.strokeStyle = '#eb5d22';
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 3.2;
     ctx.beginPath();
-    ctx.arc(hx, hy, 0.85 * sx, 0, Math.PI * 2);
+    ctx.arc(hx, hy, 0.85 * ps, 0, Math.PI * 2);
     ctx.stroke();
   }
 
   drawBall(ctx, sx, sy) {
     const b = this.ball;
+    const ps = sx * 0.65 + sy * 0.35;
     // Trail on passes & shots
     if (b.trail.length > 1) {
       ctx.save();
@@ -3450,7 +3452,7 @@ export class CourtEngine {
         const pt = b.trail[i];
         ctx.fillStyle = `rgba(242,155,66,${t * 0.35})`;
         ctx.beginPath();
-        ctx.arc(pt.x * sx, (pt.y - pt.z * 0.45) * sy, (0.55 + t * 0.4) * sx * 0.55, 0, Math.PI * 2);
+        ctx.arc(pt.x * sx, (pt.y - pt.z * 0.45) * sy, (0.55 + t * 0.4) * ps * 0.55, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
@@ -3458,13 +3460,13 @@ export class CourtEngine {
 
     const px = b.x * sx;
     const py = b.y * sy;
-    const br = (0.62 + b.z * 0.025) * sx;
+    const br = (0.64 + b.z * 0.025) * ps;
     const lift = b.z * sy * 0.45;
 
     // Ground shadow
     ctx.fillStyle = 'rgba(0,0,0,0.32)';
     ctx.beginPath();
-    ctx.ellipse(px, py + 2, 0.65 * sx, 0.38 * sx, 0, 0, Math.PI * 2);
+    ctx.ellipse(px, py + 2, 0.65 * ps, 0.38 * ps, 0, 0, Math.PI * 2);
     ctx.fill();
 
     // Basketball body
