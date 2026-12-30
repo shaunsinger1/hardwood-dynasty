@@ -131,7 +131,9 @@ export class CourtEngine {
     this.screenActive = null; // { screenerId, x, y, timer }
     this.possession = session.possession;
 
-    // Visual effects
+    // Visual effects & Broadcast Camera (smoothly tracks ball, ~half-court visible)
+    this.camX = L / 2;
+    this.camY = W / 2;
     this.floatTexts = [];
     this.particles = [];
     this.netWave = { left: 0, right: 0 };
@@ -2054,8 +2056,9 @@ export class CourtEngine {
       }
     }
 
-    // Update ball physics
+    // Update ball physics & smooth broadcast camera
     this.updateBall(dt);
+    this.updateCamera(dt);
 
     // Emit HUD ~10 Hz
     this.hudTimer += dt;
@@ -2762,28 +2765,91 @@ export class CourtEngine {
     this.cachedH = height;
   }
 
+  getCameraMetrics(cw, ch) {
+    const isLandscape = cw >= ch;
+    const targetViewW = isLandscape ? 50 : 46; // ~50% of 94ft court visible -> ~2x larger players
+    const sx = cw / targetViewW;
+    const sy = isLandscape
+      ? clamp(sx * 0.74, ch / (W + 3), sx)
+      : sx;
+    return { sx, sy, viewW: cw / sx, viewH: ch / sy };
+  }
+
+  updateCamera(dt) {
+    const cw = this.canvas.width || 1128;
+    const ch = this.canvas.height || 600;
+    const { viewW, viewH } = this.getCameraMetrics(cw, ch);
+
+    const atkR = this.attackRight(this.possession);
+    const lookAhead = this.ball.state === 'shot' ? (atkR ? 8.5 : -8.5) : (atkR ? 5.5 : -5.5);
+    const ctrl = this.userSide !== 'spectate' ? this.getEntity(this.controlledId) : null;
+
+    let tx = this.ball.x + lookAhead;
+    let ty = this.ball.y;
+    if (ctrl && this.ball.state === 'held') {
+      tx = tx * 0.80 + ctrl.x * 0.20;
+      ty = ty * 0.80 + ctrl.y * 0.20;
+    }
+
+    const minCamX = Math.min(L / 2, viewW / 2 - 1.5);
+    const maxCamX = Math.max(L / 2, L - viewW / 2 + 1.5);
+    tx = clamp(tx, minCamX, maxCamX);
+
+    if (viewH >= W + 3) {
+      ty = W / 2;
+    } else {
+      const minCamY = viewH / 2 - 1.5;
+      const maxCamY = W - viewH / 2 + 1.5;
+      ty = clamp(ty, minCamY, maxCamY);
+    }
+
+    const alpha = 1 - Math.exp(-5.6 * Math.min(dt, 0.1));
+    this.camX += (tx - this.camX) * alpha;
+    this.camY += (ty - this.camY) * alpha;
+  }
+
   render() {
     const canvas = this.canvas;
     const ctx = this.ctx;
-    const cw = canvas.width;
-    const ch = canvas.height;
-    if (!this.courtCache || this.cachedW !== cw || this.cachedH !== ch) {
-      this.buildCourtCache(cw, ch);
+
+    // Match canvas resolution dynamically to full container size
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width > 50 && rect.height > 50) {
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const targetW = Math.round(rect.width * dpr);
+      const targetH = Math.round(rect.height * dpr);
+      if (Math.abs(canvas.width - targetW) > 2 || Math.abs(canvas.height - targetH) > 2) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
     }
 
-    const sx = cw / L;
-    const sy = ch / W;
+    const cw = canvas.width;
+    const ch = canvas.height;
+    const { sx, sy } = this.getCameraMetrics(cw, ch);
+    const worldW = Math.round(L * sx);
+    const worldH = Math.round(W * sy);
 
-    ctx.clearRect(0, 0, cw, ch);
+    if (!this.courtCache || this.cachedW !== worldW || this.cachedH !== worldH) {
+      this.buildCourtCache(worldW, worldH);
+    }
+
+    // Arena dark backdrop outside court apron
+    ctx.fillStyle = '#0b0d12';
+    ctx.fillRect(0, 0, cw, ch);
+
+    // ===== WORLD-SPACE CAMERA TRANSFORM =====
+    ctx.save();
+    ctx.translate(Math.round(cw / 2 - this.camX * sx), Math.round(ch / 2 - this.camY * sy));
     ctx.drawImage(this.courtCache, 0, 0);
 
     // Draw subtle attacking hoop directional arrow for user
     if (this.userSide !== 'spectate' && this.phase === 'play') {
       const atkR = this.attackRight(this.userSide);
-      const ax = atkR ? cw - sx * 12 : sx * 12;
+      const ax = atkR ? worldW - sx * 12 : sx * 12;
       ctx.save();
-      ctx.fillStyle = 'rgba(229,163,67,0.55)';
-      ctx.font = `700 ${Math.round(sx * 1.15)}px "Barlow Condensed", sans-serif`;
+      ctx.fillStyle = 'rgba(229,163,67,0.62)';
+      ctx.font = `700 ${Math.round(clamp(sx * 0.95, 13, 24))}px "Barlow Condensed", sans-serif`;
       ctx.textAlign = 'center';
       ctx.fillText(this.possession === this.userSide ? (atkR ? 'ATTACK →' : '← ATTACK') : 'DEFEND', ax, sy * 2.2);
       ctx.restore();
@@ -2794,7 +2860,7 @@ export class CourtEngine {
       ctx.save();
       ctx.strokeStyle = 'rgba(229,163,67,0.7)';
       ctx.setLineDash([5, 4]);
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.2;
       ctx.beginPath();
       ctx.arc(this.screenActive.x * sx, this.screenActive.y * sy, 2.2 * sx, 0, Math.PI * 2);
       ctx.stroke();
@@ -2825,13 +2891,13 @@ export class CourtEngine {
       if (shooter) this.drawShotMeter(ctx, shooter, sx, sy);
     }
 
-    // NBA 2K-style Icon Passing overlay above teammates
+    // NBA 2K-style Icon Passing overlay above teammates (world-space)
     if (this.iconPassMode && this.possession === this.userSide && this.ball.state === 'held') {
       const map = this.getIconPassMap();
       for (const item of map) {
         const tx = item.entity.x * sx;
         const ty = (item.entity.y - item.entity.z * 0.65) * sy - item.entity.radius * sx * 1.95;
-        const br = Math.max(12, sx * 1.15);
+        const br = clamp(sx * 0.85, 13, 22);
         ctx.save();
         ctx.fillStyle = 'rgba(10,12,16,0.92)';
         ctx.strokeStyle = item.color;
@@ -2848,30 +2914,16 @@ export class CourtEngine {
         ctx.fillText(item.label, tx, ty + 0.5);
         ctx.restore();
       }
-      ctx.save();
-      ctx.fillStyle = 'rgba(10,12,16,0.82)';
-      ctx.strokeStyle = '#e5a343';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.roundRect(cw / 2 - 70, sy * 1.1, 140, sy * 2.2, 6);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#e5a343';
-      ctx.font = `800 ${Math.round(sx * 1.1)}px "Barlow Condensed", sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('ICON PASS (A/B/X/Y)', cw / 2, sy * 2.2);
-      ctx.restore();
     }
 
-    // Floating event popups
+    // Floating event popups (world-space)
     for (const f of this.floatTexts) {
       const alpha = clamp(f.life / f.maxLife, 0, 1);
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.font = `800 ${Math.round(sx * 1.65)}px "Barlow Condensed", sans-serif`;
+      ctx.font = `800 ${Math.round(clamp(sx * 1.05, 14, 28))}px "Barlow Condensed", sans-serif`;
       ctx.textAlign = 'center';
-      ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+      ctx.strokeStyle = 'rgba(0,0,0,0.85)';
       ctx.lineWidth = 4;
       ctx.strokeText(f.text, f.x * sx, f.y * sy);
       ctx.fillStyle = f.color;
@@ -2879,36 +2931,57 @@ export class CourtEngine {
       ctx.restore();
     }
 
-    // Particles
+    // Particles (world-space)
     for (const p of this.particles) {
       ctx.save();
       ctx.globalAlpha = clamp(p.life / p.maxLife, 0, 1);
       ctx.fillStyle = p.color;
       ctx.beginPath();
-      ctx.arc(p.x * sx, p.y * sy, p.size, 0, Math.PI * 2);
+      ctx.arc(p.x * sx, p.y * sy, p.size * 1.25, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
 
-    // Center Banner (Tip-off, Q2, Shot Clock, Final)
+    ctx.restore();
+    // ===== END WORLD-SPACE CAMERA TRANSFORM =====
+
+    // Screen-space Icon Pass top pill
+    if (this.iconPassMode && this.possession === this.userSide && this.ball.state === 'held') {
+      ctx.save();
+      ctx.fillStyle = 'rgba(10,12,16,0.86)';
+      ctx.strokeStyle = '#e5a343';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(cw / 2 - 90, 14, 180, 30, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#e5a343';
+      ctx.font = '800 15px "Barlow Condensed", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('ICON PASS (A / B / X / Y)', cw / 2, 29);
+      ctx.restore();
+    }
+
+    // Screen-space Center Banner (Tip-off, Q2, Shot Clock, Final)
     if (this.banner.timer > 0) {
       const alpha = Math.min(1, this.banner.timer * 1.6);
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.fillStyle = 'rgba(10,12,16,0.78)';
-      ctx.fillRect(cw * 0.25, ch * 0.4, cw * 0.5, ch * 0.2);
+      ctx.fillStyle = 'rgba(10,12,16,0.82)';
+      ctx.fillRect(cw * 0.22, ch * 0.39, cw * 0.56, ch * 0.22);
       ctx.strokeStyle = this.banner.color;
-      ctx.lineWidth = 2;
-      ctx.strokeRect(cw * 0.25, ch * 0.4, cw * 0.5, ch * 0.2);
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(cw * 0.22, ch * 0.39, cw * 0.56, ch * 0.22);
       ctx.fillStyle = this.banner.color;
-      ctx.font = `800 ${Math.round(sx * 4.2)}px "Barlow Condensed", sans-serif`;
+      ctx.font = `800 ${Math.round(clamp(cw * 0.045, 28, 60))}px "Barlow Condensed", sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(this.banner.text, cw / 2, ch * 0.475);
       if (this.banner.sub) {
         ctx.fillStyle = '#f3f1ed';
-        ctx.font = `600 ${Math.round(sx * 1.35)}px "Inter", sans-serif`;
-        ctx.fillText(this.banner.sub, cw / 2, ch * 0.55);
+        ctx.font = `600 ${Math.round(clamp(cw * 0.015, 13, 22))}px "Inter", sans-serif`;
+        ctx.fillText(this.banner.sub, cw / 2, ch * 0.555);
       }
       ctx.restore();
     }
@@ -3251,14 +3324,19 @@ export class CourtEngine {
 
     // Compact surname label beneath controlled or ball handler
     if (isCtrl || hasBall) {
-      ctx.font = `600 ${Math.round(sx * 0.95)}px "Inter", sans-serif`;
-      ctx.fillStyle = 'rgba(10,12,16,0.72)';
-      const w = ctx.measureText(e.player.lastName).width + 8;
-      ctx.fillRect(px - w / 2, py + r * 1.02, w, sx * 1.35);
+      const fSize = Math.round(clamp(sx * 0.62, 11, 18));
+      ctx.font = `700 ${fSize}px "Inter", sans-serif`;
+      ctx.fillStyle = 'rgba(10,12,16,0.78)';
+      const w = ctx.measureText(e.player.lastName).width + 10;
+      const pillH = fSize + 6;
+      const pillY = py + r * 1.06 * (e.heightScale || 1);
+      ctx.beginPath();
+      ctx.roundRect(px - w / 2, pillY, w, pillH, 4);
+      ctx.fill();
       ctx.fillStyle = isCtrl ? '#f6c46a' : '#f3f1ed';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(e.player.lastName, px, py + r * 1.02 + sx * 0.68);
+      ctx.fillText(e.player.lastName, px, pillY + pillH / 2);
     }
   }
 
@@ -3341,10 +3419,10 @@ export class CourtEngine {
 
   drawShotMeter(ctx, shooter, sx, sy) {
     const m = this.shotMeter;
-    const cx = shooter.x * sx + shooter.radius * sx * 1.9;
-    const cy = shooter.y * sy - 10;
-    const w = 10;
-    const h = 58;
+    const cx = shooter.x * sx + shooter.radius * sx * 1.65;
+    const cy = shooter.y * sy - sx * 0.5;
+    const w = clamp(sx * 0.45, 10, 15);
+    const h = clamp(sx * 2.5, 56, 82);
     const top = cy - h / 2;
 
     ctx.save();

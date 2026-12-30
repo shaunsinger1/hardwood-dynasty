@@ -197,7 +197,7 @@ export function LiveGameView({
   const qLabel = hud.quarter > 4 ? `OT${hud.quarter - 4}` : `Q${hud.quarter}`;
 
   return (
-    <div className="live-game-root">
+    <div className={`live-game-root ${mode === 'play' && !hud.ended ? 'live-play-mode' : ''}`}>
       {/* Broadcast Scoreboard Bar */}
       <div className="scoreboard-bar">
         <div className="score-bug-team">
