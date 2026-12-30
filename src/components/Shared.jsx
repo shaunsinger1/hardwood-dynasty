@@ -1780,6 +1780,26 @@ export function BoxScoreModal({ game, league, onClose }) {
         </div>
 
         <div style={{ padding: '14px 22px 22px' }} className="stack-md">
+          {game.officiating?.members?.length > 0 && (
+            <div className="panel panel-pad row-between row-wrap" style={{ gap: 8, padding: '10px 14px' }}>
+              <div className="row-wrap" style={{ gap: 6, fontSize: 11.5 }}>
+                <span className="eyebrow text-gold" style={{ marginRight: 2 }}>Crew:</span>
+                {game.officiating.members.map(m => (
+                  <span key={m.id} className={`tag ${m.id === game.officiating.chiefId ? 'tag-gold' : 'tag-info'}`} style={{ fontSize: 10.5 }}>
+                    {m.id === game.officiating.chiefId ? 'Chief ' : ''}#{m.number} {m.name} ({m.ovr})
+                  </span>
+                ))}
+              </div>
+              <div className="row-wrap" style={{ gap: 10, fontSize: 11.5 }}>
+                <span>Acc <strong className="text-win">{game.officiating.totalChecks ? ((game.officiating.correctCalls / game.officiating.totalChecks) * 100).toFixed(1) : '—'}%</strong></span>
+                <span className="text-muted">Missed {game.officiating.missedCalls} · Soft {game.officiating.phantomCalls}</span>
+                <span>T <strong>{game.officiating.techsCalled}</strong>{game.officiating.ejections > 0 ? ` · EJ ${game.officiating.ejections}` : ''}</span>
+                <span style={{ color: game.officiating.peakHeat >= 70 ? 'var(--accent-loss)' : game.officiating.peakHeat >= 45 ? 'var(--accent-gold)' : 'var(--text-secondary)' }}>
+                  Heat <strong>{game.officiating.peakHeat}</strong>
+                </span>
+              </div>
+            </div>
+          )}
           {game.quarterScores && (
             <div className="table-wrap">
               <table className="data-table" style={{ maxWidth: 460 }}>

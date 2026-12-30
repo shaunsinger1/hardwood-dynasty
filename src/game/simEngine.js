@@ -6,6 +6,10 @@ import { calcGameScore } from './analytics.js';
 import {
   computeTeamCulture, getPlayerGameModifiers, ensurePlayerPersonality, revealPlayerTrait,
 } from './personalityEngine.js';
+import {
+  assignRefereeCrew, driftCrewStandard, tickCrewHeat, evaluateContactCall,
+  recordCrewInfraction, commitCrewStats, summarizeCrewForArchive,
+} from './refereeEngine.js';
 
 function emptyGameLine(player) {
   return {
@@ -82,7 +86,7 @@ function sampleShotCoords(zone) {
   return { x: clamp(25 + Math.sin(ang) * r, 4, 46), y: clamp(5.25 + Math.cos(ang) * r, 15, 32.5) };
 }
 
-export function createGameSession({ game, homeTeam, awayTeam, allPlayers }) {
+export function createGameSession({ game, homeTeam, awayTeam, allPlayers, referees = null }) {
   const homeRoster = getAvailablePlayers(allPlayers, homeTeam.id);
   const awayRoster = getAvailablePlayers(allPlayers, awayTeam.id);
   const homeFive = pickInitialFive(homeRoster);
@@ -90,6 +94,9 @@ export function createGameSession({ game, homeTeam, awayTeam, allPlayers }) {
 
   const homeCulture = computeTeamCulture(homeTeam, homeRoster);
   const awayCulture = computeTeamCulture(awayTeam, awayRoster);
+  const isPlayoff = game?.type === 'playoff' || game?.type === 'playin';
+  const refMap = Array.isArray(referees) ? new Map(referees.map(r => [r.id, r])) : null;
+  const crew = Array.isArray(referees) && referees.length >= 3 ? assignRefereeCrew(referees, { isPlayoff }) : null;
 
   const box = {
     home: {},
@@ -122,6 +129,8 @@ export function createGameSession({ game, homeTeam, awayTeam, allPlayers }) {
     homeRoster,
     awayRoster,
     teamCulture: { home: homeCulture, away: awayCulture },
+    crew,
+    refMap,
     pMap,
     pMods,
     box,
@@ -400,15 +409,22 @@ export function simPossession(session) {
   // Helper: realistic NBA FT% curve (~78.3% league avg, 91-92% elite, ~60% poor)
   const calcFtPct = (ftAttr, stam = 90) => clamp(0.49 + (ftAttr - 35) * 0.0074 + (stam - 88) * 0.0006, 0.46, 0.93);
 
-  // Temperament-driven Technical Foul check (rare ~0.35% per possession, heavily concentrated on volatile players)
-  if (Math.random() < 0.015) {
+  // Natural Heat cooling between possessions (faster with strong Crew Chief Game Control)
+  if (session.crew) tickCrewHeat(session.crew, 0);
+
+  // Temperament + Heat Meter driven Technical Foul check (weak crew lets chippiness snowball!)
+  const crewHeat = session.crew?.heat ?? 12;
+  const crewTechThr = session.crew?.crewTechThreshold ?? 55;
+  const crewCtrl = session.crew?.crewGameControl ?? 70;
+  const heatMult = clamp(0.75 + (crewHeat / 100) * 1.65 + (60 - crewTechThr) * 0.012 + (70 - crewCtrl) * 0.008, 0.45, 3.2);
+  if (Math.random() < clamp(0.015 * heatMult, 0.008, 0.055)) {
     const allTen = [
       ...offPlayers.map(p => ({ p, side: offSide, oppSide: defSide, oppPlayers: defPlayers, myBox: offBox, oppBox: defBox })),
       ...defPlayers.map(p => ({ p, side: defSide, oppSide: offSide, oppPlayers: offPlayers, myBox: defBox, oppBox: offBox })),
     ];
     for (const item of allTen) {
       const pm = session.pMods?.[item.p.id];
-      const prob = (pm?.techProbPerPoss ?? 0.00005) * 18; // scaled because gated by 0.015 outer check
+      const prob = (pm?.techProbPerPoss ?? 0.00005) * 18 * clamp(0.8 + (crewHeat / 100) * 1.1, 0.7, 2.2);
       if (Math.random() < prob) {
         const tLine = item.myBox[item.p.id];
         tLine.techs = (tLine.techs || 0) + 1;
@@ -417,11 +433,25 @@ export function simPossession(session) {
         const ftMade = Math.random() < calcFtPct(ftTaker.attrs.ft, ftLine.stamina);
         ftLine.fta += 1;
         if (ftMade) { ftLine.ftm += 1; addPoints(session, item.oppSide, 1, ftLine); }
+        const callingOff = recordCrewInfraction(session.crew, {
+          type: 'tech',
+          entityId: item.p.id,
+          entityName: item.p.name,
+          heatSpike: 14,
+        });
+        const refTag = callingOff ? ` [${callingOff.name}]` : '';
         if (tLine.techs >= 2) {
           tLine.ejected = true;
-          logPbp(session, item.side, `2ND TECHNICAL FOUL! ${item.p.name} is EJECTED! ${ftTaker.lastName} ${ftMade ? 'sinks' : 'misses'} the technical FT.`, 'foul');
+          recordCrewInfraction(session.crew, {
+            officialId: callingOff?.id,
+            type: 'ejection',
+            entityId: item.p.id,
+            entityName: item.p.name,
+            heatSpike: 10,
+          });
+          logPbp(session, item.side, `2ND TECHNICAL FOUL! ${item.p.name} is EJECTED!${refTag} ${ftTaker.lastName} ${ftMade ? 'sinks' : 'misses'} the technical FT.`, 'foul');
         } else {
-          logPbp(session, item.side, `TECHNICAL FOUL on ${item.p.name} for jawing at officials — ${ftTaker.lastName} ${ftMade ? 'converts' : 'misses'} the tech FT.`, 'foul');
+          logPbp(session, item.side, `TECHNICAL FOUL on ${item.p.name} for jawing at officials${refTag} — ${ftTaker.lastName} ${ftMade ? 'converts' : 'misses'} the tech FT.`, 'foul');
         }
         break;
       }
@@ -495,13 +525,28 @@ export function simPossession(session) {
     return session;
   }
 
-  // Non-shooting Reaching / Holding / Blocking Foul (~6.2% of possessions, scaled by aggression vs discipline)
+  // Non-shooting Reaching / Holding / Blocking Foul (~6.2% of possessions, judged by assigned referee crew)
   const reachDisc = defender.attrs.defDiscipline ?? defender.attrs.defIQ;
   const nonShootFoulProb = clamp(
     0.062 + (teamDefPress - 0.55) * 0.04 + ((defender.tendencies?.gambleSteal ?? 45) - 45) * 0.0006 - (reachDisc - 60) * 0.0007,
     0.032, 0.12
   );
-  if (Math.random() < nonShootFoulProb) {
+  const nonShootTrueFoul = Math.random() < nonShootFoulProb;
+  const nonShootCheck = (nonShootTrueFoul || Math.random() < 0.14)
+    ? evaluateContactCall({
+        crew: session.crew,
+        refMap: session.refMap,
+        isTrueFoul: nonShootTrueFoul,
+        offPlayer: handler,
+        defPlayer: defender,
+        offSide,
+        quarter: session.quarter,
+        clock: session.clock,
+        scoreDiff: session.homeScore - session.awayScore,
+        crowdNoise: session.gameType === 'playoff' ? 0.95 : 0.65,
+      })
+    : { called: false };
+  if (nonShootCheck.called) {
     dLine.pf += 1;
     session.teamFouls[defSide] += 1;
     const isReach = Math.random() < 0.62;
@@ -744,13 +789,33 @@ export function simPossession(session) {
   }
   makeProb = clamp(makeProb + fatigueMod + streakMod + formEffMod + clutchMod + personalityEffMod + assistMod, isThree ? 0.12 : 0.26, isThree ? 0.475 : 0.79);
 
-  // Shooting / Blocking / Hard vs Touch / Flagrant foul check (volatile temperament raises flagrant risk)
+  // Shooting / Blocking / Hard vs Touch / Flagrant foul check (first decide true foul, then roll ref accuracy/bias!)
   const foulBase = isThree ? 0.018 : zone === 'mid' ? 0.062 : zone === 'paint' ? 0.140 : 0.195;
   const drawMod = ((shooter.attrs.drawFoul ?? 60) - 60) * 0.0011 + ((shooter.tendencies?.foulDraw ?? 45) - 45) * 0.0007;
   const defFoulMod = -((disc - 60) * 0.0009) + ((defender.tendencies?.gambleSteal ?? 45) - 45) * 0.0005;
   const foulProb = clamp(foulBase + drawMod + defFoulMod + (teamDefPress - 0.55) * 0.045 + (hasBadge(shooter, 'Posterizer') && !isThree ? 0.025 : 0), 0.012, 0.34);
 
-  if (Math.random() < foulProb) {
+  const isTrueShootingFoul = Math.random() < foulProb;
+  const shootRefCheck = (isTrueShootingFoul || Math.random() < (isRim ? 0.18 : 0.08))
+    ? evaluateContactCall({
+        crew: session.crew,
+        refMap: session.refMap,
+        isTrueFoul: isTrueShootingFoul,
+        offPlayer: shooter,
+        defPlayer: defender,
+        offSide,
+        quarter: session.quarter,
+        clock: session.clock,
+        scoreDiff: session.homeScore - session.awayScore,
+        crowdNoise: session.gameType === 'playoff' ? 0.95 : 0.65,
+      })
+    : { called: false };
+
+  if (!shootRefCheck.called && shootRefCheck.isMissed && session.quarter >= 4 && Math.abs(session.homeScore - session.awayScore) <= 8 && Math.random() < 0.35) {
+    logPbp(session, offSide, `NO-CALL! ${shooter.lastName} lobbies for a whistle after contact with ${defender.lastName} — play continues.`, 'foul');
+  }
+
+  if (shootRefCheck.called) {
     dLine.pf += 1;
     session.teamFouls[defSide] += 1;
     const defTemp = session.pMods?.[defender.id]?.tr?.temperament ?? 45;
@@ -765,6 +830,7 @@ export function simPossession(session) {
       sLine.stamina = Math.max(35, sLine.stamina - 3.5);
       dLine.stamina = Math.max(35, dLine.stamina - 4.0);
       sLine.hotStreak = Math.min(0, (sLine.hotStreak || 0) - 1);
+      if (session.crew) tickCrewHeat(session.crew, 5.5);
     } else {
       dLine.stamina = Math.min(100, dLine.stamina + 0.5);
     }
@@ -776,11 +842,26 @@ export function simPossession(session) {
         if (Math.random() < ftPct) { sLine.ftm += 1; made++; }
       }
       if (made > 0) addPoints(session, offSide, made, sLine);
+      const flOff = recordCrewInfraction(session.crew, {
+        officialId: shootRefCheck.official?.id,
+        type: 'flagrant',
+        entityId: defender.id,
+        entityName: defender.name,
+        heatSpike: 18,
+      });
+      const flTag = flOff ? ` [${flOff.name}]` : '';
       if (isFlagrant2) {
         dLine.ejected = true;
-        logPbp(session, defSide, `FLAGRANT 2! ${defender.name} is EJECTED! ${shooter.lastName} hits ${made}/2 FT & retains ball.`, 'foul');
+        recordCrewInfraction(session.crew, {
+          officialId: flOff?.id,
+          type: 'ejection',
+          entityId: defender.id,
+          entityName: defender.name,
+          heatSpike: 12,
+        });
+        logPbp(session, defSide, `FLAGRANT 2! ${defender.name} is EJECTED!${flTag} ${shooter.lastName} hits ${made}/2 FT & retains ball.`, 'foul');
       } else {
-        logPbp(session, defSide, `FLAGRANT 1 on ${defender.lastName}! ${shooter.lastName} hits ${made}/2 FT & retains ball.`, 'foul');
+        logPbp(session, defSide, `FLAGRANT 1 on ${defender.lastName}!${flTag} ${shooter.lastName} hits ${made}/2 FT & retains ball.`, 'foul');
       }
       advanceClock(session, possSec * 0.65, false);
       return session;
@@ -932,6 +1013,7 @@ function advanceClock(session, seconds, flipPoss) {
       session.teamFouls = { home: 0, away: 0 };
       session.quarterScores.home.push(0);
       session.quarterScores.away.push(0);
+      driftCrewStandard(session.crew);
       // Adaptive coaches review quarter splits
       maybeAdaptDefense(session, 'home');
       maybeAdaptDefense(session, 'away');
@@ -943,6 +1025,7 @@ function advanceClock(session, seconds, flipPoss) {
       session.teamFouls = { home: 0, away: 0 };
       session.quarterScores.home.push(0);
       session.quarterScores.away.push(0);
+      driftCrewStandard(session.crew);
       logPbp(session, 'home', `Overtime ${session.ot} tips off tied at ${session.homeScore}!`, 'quarter');
     } else {
       session.clock = 0;
@@ -992,8 +1075,8 @@ export function simQuarter(session) {
   return session;
 }
 
-export function simulateGameInstant({ game, homeTeam, awayTeam, allPlayers }) {
-  const session = createGameSession({ game, homeTeam, awayTeam, allPlayers });
+export function simulateGameInstant({ game, homeTeam, awayTeam, allPlayers, referees = null }) {
+  const session = createGameSession({ game, homeTeam, awayTeam, allPlayers, referees });
   simToEnd(session);
   return session;
 }
@@ -1036,6 +1119,8 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
       home: session.box.home,
       away: session.box.away,
     };
+    const officiatingSummary = summarizeCrewForArchive(session.crew);
+    if (officiatingSummary) game.officiating = officiatingSummary;
     // Keep shots & pbp on user games or recent playoff games to keep IndexedDB nimble
     const userIds = Array.isArray(league.userTeamIds) && league.userTeamIds.length ? league.userTeamIds : [league.userTeamId];
     const isUserGame = userIds.includes(homeTeam.id) || userIds.includes(awayTeam.id);
@@ -1065,10 +1150,15 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
       mvpId: session.mvpId,
       quarterScores: session.quarterScores,
       boxScore: game.boxScore,
+      officiating: officiatingSummary || null,
     };
   }
 
   if (!recordGameOnLeague) return;
+
+  if (session.crew) {
+    commitCrewStats(league, session.crew, { isPlayoff });
+  }
 
   const homeWon = session.homeScore > session.awayScore;
 

@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import {
   LayoutDashboard, Users, Sliders, Calendar, BarChart3, ArrowLeftRight, Sparkles, History,
-  Menu, X, FastForward, Gamepad2, Save, CheckCircle2, ArrowLeft, Plus, Repeat,
+  Menu, X, FastForward, Gamepad2, Save, CheckCircle2, ArrowLeft, Plus, Repeat, Shield,
 } from 'lucide-react';
 import {
   createNewLeague, autoAssignRotation, calcOverall, detectArchetype, deriveBadges, deriveTendencies, emptyStatsLine,
@@ -17,6 +17,7 @@ import {
 } from './game/franchiseEngine.js';
 import { saveLeague, listLeagues, loadLeague, deleteLeague } from './game/storage.js';
 import { ensureLeaguePersonalities } from './game/personalityEngine.js';
+import { ensureLeagueReferees } from './game/refereeEngine.js';
 import { TeamSwatch, PlayerModal, BoxScoreModal, ConfirmDialog } from './components/Shared.jsx';
 import { LandingView } from './components/LandingView.jsx';
 import { LiveGameView } from './components/LiveGameView.jsx';
@@ -28,6 +29,7 @@ import { AnalyticsView } from './components/AnalyticsView.jsx';
 import { TradeView } from './components/TradeView.jsx';
 import { OffseasonView } from './components/OffseasonView.jsx';
 import { HistorySettingsView } from './components/HistorySettingsView.jsx';
+import OfficialsView from './components/OfficialsView.jsx';
 
 class FranchiseErrorBoundary extends React.Component {
   constructor(props) {
@@ -312,7 +314,7 @@ export default function App() {
     const tempLg = createNewLeague({ userTeamId: homeId, difficulty, quarterMinutes });
     const homeTeam = tempLg.teams.find(t => t.id === homeId);
     const awayTeam = tempLg.teams.find(t => t.id === awayId);
-    const session = createGameSession({ game: { id: 'ex', type: 'exhibition' }, homeTeam, awayTeam, allPlayers: tempLg.players });
+    const session = createGameSession({ game: { id: 'ex', type: 'exhibition' }, homeTeam, awayTeam, allPlayers: tempLg.players, referees: tempLg.referees });
     setLiveSession({ session, game: null, mode: 'play', userSide: 'home', isExhibition: true, isTutorial: false, difficulty, quarterMinutes, soundOn: true });
   };
 
@@ -321,7 +323,7 @@ export default function App() {
     const tempLg = createNewLeague({ userTeamId: 'BOS', difficulty: 'Rookie', quarterMinutes: 12 });
     const homeTeam = tempLg.teams.find(t => t.id === 'BOS');
     const awayTeam = tempLg.teams.find(t => t.id === 'LAL');
-    const session = createGameSession({ game: { id: 'tut', type: 'exhibition' }, homeTeam, awayTeam, allPlayers: tempLg.players });
+    const session = createGameSession({ game: { id: 'tut', type: 'exhibition' }, homeTeam, awayTeam, allPlayers: tempLg.players, referees: tempLg.referees });
     setLiveSession({ session, game: null, mode: 'play', userSide: 'home', isExhibition: true, isTutorial: true, difficulty: 'Rookie', quarterMinutes: 12, soundOn: true });
   };
 
@@ -330,7 +332,8 @@ export default function App() {
     const homeTeam = lg.teams.find(t => t.id === game.homeId);
     const awayTeam = lg.teams.find(t => t.id === game.awayId);
     if (!homeTeam || !awayTeam) return;
-    const session = createGameSession({ game, homeTeam, awayTeam, allPlayers: lg.players });
+    ensureLeagueReferees(lg);
+    const session = createGameSession({ game, homeTeam, awayTeam, allPlayers: lg.players, referees: lg.referees });
     const controlledIds = getUserTeamIds(lg);
     let userSide = 'spectate';
     if (game.homeId === lg.userTeamId) userSide = 'home';
@@ -475,7 +478,8 @@ export default function App() {
       if (target.played) return;
       const ht = lg.teams.find(t => t.id === target.homeId);
       const at = lg.teams.find(t => t.id === target.awayId);
-      const sess = simulateGameInstant({ game: target, homeTeam: ht, awayTeam: at, allPlayers: lg.players });
+      ensureLeagueReferees(lg);
+      const sess = simulateGameInstant({ game: target, homeTeam: ht, awayTeam: at, allPlayers: lg.players, referees: lg.referees });
       commitGameResult(lg, target, sess);
       const dayRes = finishDayAfterGame(lg, target);
       remainingUserToday = dayRes.remainingUserToday || [];
@@ -574,6 +578,7 @@ export default function App() {
     { id: 'gameplan', label: 'Coaching & AI', icon: Sliders },
     { id: 'standings', label: 'Schedule & Playoffs', icon: Calendar },
     { id: 'analytics', label: 'Stats & Analytics', icon: BarChart3 },
+    { id: 'officials', label: 'Officials (80)', icon: Shield },
     { id: 'trades', label: 'Trade Machine', icon: ArrowLeftRight },
     { id: 'offseason', label: isOffseason ? 'Offseason Hub' : 'Draft & Scouting', icon: Sparkles, badge: isOffseason ? '!' : null },
     { id: 'history', label: 'History & Settings', icon: History },
@@ -921,6 +926,10 @@ export default function App() {
 
           {nav === 'analytics' && (
             <AnalyticsView league={league} onOpenPlayer={(p) => openPlayerProfile(p, 'overview')} />
+          )}
+
+          {nav === 'officials' && (
+            <OfficialsView league={league} />
           )}
 
           {nav === 'trades' && (

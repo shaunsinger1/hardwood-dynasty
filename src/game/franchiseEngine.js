@@ -15,6 +15,7 @@ import {
   runDailyPersonalityPulse, computeTeamCulture, ensurePlayerPersonality,
   ensureLeaguePersonalities, revealPlayerTrait, ALL_TRAIT_KEYS,
 } from './personalityEngine.js';
+import { ensureLeagueReferees, progressRefereesOffseason } from './refereeEngine.js';
 
 export const TRADE_DEADLINE_DAY = 114;
 export const ALL_STAR_DAY = 122;
@@ -236,6 +237,7 @@ function runDayBoundaryEvents(league, day) {
 // Simulates all unplayed regular-season games scheduled on league.currentDay (in chronological tip-off order)
 export function simCurrentDay(league) {
   if (league.phase !== 'regular') return { gamesPlayed: 0 };
+  ensureLeagueReferees(league);
   const day = league.currentDay;
   // Also catch any unplayed stragglers from earlier days in chronological order
   const todays = league.schedule
@@ -245,7 +247,7 @@ export function simCurrentDay(league) {
     const homeTeam = getTeamById(league, g.homeId);
     const awayTeam = getTeamById(league, g.awayId);
     if (!homeTeam || !awayTeam) continue;
-    const sess = simulateGameInstant({ game: g, homeTeam, awayTeam, allPlayers: league.players });
+    const sess = simulateGameInstant({ game: g, homeTeam, awayTeam, allPlayers: league.players, referees: league.referees });
     commitGameResult(league, g, sess);
   }
   league.currentDay += 1;
@@ -258,6 +260,7 @@ export function simUntilGame(league, targetGame) {
   if (!league || !targetGame || league.phase !== 'regular' || targetGame.type !== 'regular') {
     return { gamesSimulated: 0 };
   }
+  ensureLeagueReferees(league);
   let gamesSimulated = 0;
   const targetDay = targetGame.day || 1;
   const targetTip = getGameTipMinutes(targetGame);
@@ -286,7 +289,7 @@ export function simUntilGame(league, targetGame) {
     const homeTeam = getTeamById(league, g.homeId);
     const awayTeam = getTeamById(league, g.awayId);
     if (!homeTeam || !awayTeam) continue;
-    const sess = simulateGameInstant({ game: g, homeTeam, awayTeam, allPlayers: league.players });
+    const sess = simulateGameInstant({ game: g, homeTeam, awayTeam, allPlayers: league.players, referees: league.referees });
     commitGameResult(league, g, sess);
     gamesSimulated++;
   }
@@ -300,6 +303,7 @@ export function finishDayAfterGame(league, playedGame) {
   if (!league || !playedGame || league.phase !== 'regular' || playedGame.type !== 'regular') {
     return { dayCompleted: false, remainingUserToday: [] };
   }
+  ensureLeagueReferees(league);
   const day = playedGame.day;
   const userIds = getUserTeamIds(league);
   const remainingUserToday = league.schedule
@@ -319,7 +323,7 @@ export function finishDayAfterGame(league, playedGame) {
     const ht = getTeamById(league, og.homeId);
     const at = getTeamById(league, og.awayId);
     if (!ht || !at) continue;
-    commitGameResult(league, og, simulateGameInstant({ game: og, homeTeam: ht, awayTeam: at, allPlayers: league.players }));
+    commitGameResult(league, og, simulateGameInstant({ game: og, homeTeam: ht, awayTeam: at, allPlayers: league.players, referees: league.referees }));
   }
 
   if (day >= league.currentDay) {
@@ -432,7 +436,8 @@ function playSinglePostseasonGame(league, homeId, awayId, label, type = 'playin'
     awayScore: 0,
     ot: 0,
   };
-  const sess = simulateGameInstant({ game: g, homeTeam, awayTeam, allPlayers: league.players });
+  ensureLeagueReferees(league);
+  const sess = simulateGameInstant({ game: g, homeTeam, awayTeam, allPlayers: league.players, referees: league.referees });
   commitGameResult(league, g, sess);
   league.schedule.push(g);
   return g;
@@ -1341,6 +1346,9 @@ export function simFreeAgencyAI(league) {
 export function runProgressionAndStartNextSeason(league) {
   const newYear = league.seasonYear + 1;
   ensureLeaguePersonalities(league);
+  ensureLeagueReferees(league);
+  const refProgLog = progressRefereesOffseason(league);
+  league.lastRefProgression = refProgLog;
   const teamMap = new Map(league.teams.map(t => [t.id, t]));
   const cultureByTeam = new Map();
   for (const t of league.teams) {

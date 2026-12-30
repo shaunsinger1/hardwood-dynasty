@@ -3,6 +3,7 @@
 import { CAP, DEFAULT_GAMEPLAN, OFF_SCHEMES, DEF_SCHEMES, TEAM_TEMPLATES, COACH_NAMES, POSITIONS } from './constants.js';
 import { PARODY_ROSTERS, PARODY_FREE_AGENTS, PARODY_PROSPECT_FIRSTS, PARODY_PROSPECT_LASTS } from './parodyRosters.js';
 import { generatePersonality, generateInitialRevealedTraits, computeTeamCulture } from './personalityEngine.js';
+import { generateRefereePool, REF_COUNT } from './refereeEngine.js';
 
 const FIRST_NAMES = [
   'Jalen', 'Marcus', 'Devin', 'Tyrese', 'Luka', 'Nikola', 'Shai', 'Anthony', 'Jayson', 'Jaylen',
@@ -1016,6 +1017,7 @@ export function createNewLeague({ userTeamId = 'BOS', userTeamIds = null, season
     },
     teams,
     players,
+    referees: generateRefereePool(seasonYear, REF_COUNT),
     schedule,
     gameArchive: {},
     playIn: null,
