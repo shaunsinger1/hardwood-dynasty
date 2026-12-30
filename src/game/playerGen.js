@@ -772,7 +772,7 @@ export function createNewLeague({ userTeamId = 'BOS', userTeamIds = null, season
         adaptiveAI: true,
       },
       status: tpl.tier === 'contender' ? 'Contender' : tpl.tier === 'playoff' ? 'Buyer' : tpl.tier === 'bubble' ? 'Balanced' : 'Rebuilder',
-      record: { wins: 0, losses: 0, homeW: 0, homeL: 0, awayW: 0, awayL: 0, confW: 0, confL: 0, streak: 0, last10: [] },
+      record: { wins: 0, losses: 0, homeW: 0, homeL: 0, awayW: 0, awayL: 0, confW: 0, confL: 0, divW: 0, divL: 0, streak: 0, last10: [] },
       stats: {
         gp: 0, ptsFor: 0, ptsAgainst: 0, poss: 0,
         fgm: 0, fga: 0, tpm: 0, tpa: 0, ftm: 0, fta: 0,
@@ -781,6 +781,7 @@ export function createNewLeague({ userTeamId = 'BOS', userTeamIds = null, season
         oppOreb: 0, oppDreb: 0, oppTov: 0,
       },
       championships: 0,
+      divTitles: 0,
     };
   });
 

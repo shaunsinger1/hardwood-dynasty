@@ -1033,6 +1033,10 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
         team.record.confW += won ? 1 : 0;
         team.record.confL += won ? 0 : 1;
       }
+      if (team.div && team.div === other.div) {
+        team.record.divW = (team.record.divW || 0) + (won ? 1 : 0);
+        team.record.divL = (team.record.divL || 0) + (won ? 0 : 1);
+      }
       team.record.streak = won ? (team.record.streak >= 0 ? team.record.streak + 1 : 1) : (team.record.streak <= 0 ? team.record.streak - 1 : -1);
       team.record.last10.push(won ? 'W' : 'L');
       if (team.record.last10.length > 10) team.record.last10.shift();

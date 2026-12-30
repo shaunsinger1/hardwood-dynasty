@@ -14,13 +14,89 @@ import { simulateGameInstant, commitGameResult } from './simEngine.js';
 export const TRADE_DEADLINE_DAY = 114;
 export const ALL_STAR_DAY = 122;
 
+export const CONFERENCE_DIVISIONS = {
+  East: ['Atlantic', 'Central', 'Southeast'],
+  West: ['Northwest', 'Pacific', 'Southwest'],
+};
+
+function divWinPct(team) {
+  const w = team.record?.divW || 0;
+  const l = team.record?.divL || 0;
+  return (w + l) > 0 ? w / (w + l) : 0.5;
+}
+
+function confWinPct(team) {
+  const w = team.record?.confW || 0;
+  const l = team.record?.confL || 0;
+  return (w + l) > 0 ? w / (w + l) : 0.5;
+}
+
+export function getDivisionStandings(league, conf = null) {
+  const confs = conf ? [conf] : ['East', 'West'];
+  const out = [];
+  for (const c of confs) {
+    for (const div of CONFERENCE_DIVISIONS[c]) {
+      const rows = league.teams
+        .filter(t => t.conf === c && t.div === div)
+        .map(t => ({ team: t, d: calcTeamDerived(t) }))
+        .sort((a, b) => {
+          if (b.d.winPct !== a.d.winPct) return b.d.winPct - a.d.winPct;
+          if (b.d.w !== a.d.w) return b.d.w - a.d.w;
+          const dwDiff = divWinPct(b.team) - divWinPct(a.team);
+          if (Math.abs(dwDiff) > 1e-6) return dwDiff;
+          const cwDiff = confWinPct(b.team) - confWinPct(a.team);
+          if (Math.abs(cwDiff) > 1e-6) return cwDiff;
+          return b.d.netRtg - a.d.netRtg;
+        });
+      if (rows.length > 0) {
+        const leadW = rows[0].d.w;
+        const leadL = rows[0].d.l;
+        rows.forEach((r, i) => {
+          r.divRank = i + 1;
+          r.isDivLeader = i === 0;
+          r.gb = ((leadW - r.d.w) + (r.d.l - leadL)) / 2;
+        });
+      }
+      out.push({ conf: c, div, rows, leader: rows[0] || null });
+    }
+  }
+  return out;
+}
+
+export function getDivisionWinners(league) {
+  const divs = getDivisionStandings(league);
+  const winners = { East: {}, West: {}, ids: new Set() };
+  for (const g of divs) {
+    if (g.leader) {
+      winners[g.conf][g.div] = g.leader.team.id;
+      winners.ids.add(g.leader.team.id);
+    }
+  }
+  return winners;
+}
+
 export function getStandings(league, conf = null) {
+  const divWinners = getDivisionWinners(league);
+  const divRankMap = new Map();
+  getDivisionStandings(league, conf).forEach(g => {
+    g.rows.forEach(r => divRankMap.set(r.team.id, r.divRank));
+  });
+
   const list = league.teams
     .filter(t => !conf || t.conf === conf)
-    .map(t => ({ team: t, d: calcTeamDerived(t) }))
+    .map(t => ({
+      team: t,
+      d: calcTeamDerived(t),
+      isDivWinner: divWinners.ids.has(t.id),
+      divRank: divRankMap.get(t.id) || 1,
+    }))
     .sort((a, b) => {
       if (b.d.winPct !== a.d.winPct) return b.d.winPct - a.d.winPct;
       if (b.d.w !== a.d.w) return b.d.w - a.d.w;
+      // NBA Tiebreaker: Division winner beats non-division winner on identical record
+      if (a.isDivWinner !== b.isDivWinner) return a.isDivWinner ? -1 : 1;
+      const cwDiff = confWinPct(b.team) - confWinPct(a.team);
+      if (Math.abs(cwDiff) > 1e-6) return cwDiff;
       return b.d.netRtg - a.d.netRtg;
     });
 
@@ -30,6 +106,13 @@ export function getStandings(league, conf = null) {
     list.forEach((row, i) => {
       row.seed = i + 1;
       row.gb = ((leadW - row.d.w) + (row.d.l - leadL)) / 2;
+      if (conf) {
+        if (row.seed === 1 && row.isDivWinner) row.clinchTag = 'z';
+        else if (row.isDivWinner) row.clinchTag = 'y';
+        else if (row.seed <= 6) row.clinchTag = 'x';
+        else if (row.seed <= 10) row.clinchTag = 'pi';
+        else row.clinchTag = null;
+      }
     });
   }
   return list;
@@ -161,11 +244,32 @@ export function startPlayIn(league) {
   league.phase = 'playin';
   const east = getStandings(league, 'East');
   const west = getStandings(league, 'West');
+  const divWinners = getDivisionWinners(league);
+
+  // Officially crown all 6 Division Winners (3 East, 3 West)
+  league.divisionWinners = {
+    East: { ...divWinners.East },
+    West: { ...divWinners.West },
+  };
+  for (const tid of divWinners.ids) {
+    const tm = getTeamById(league, tid);
+    if (tm) tm.divTitles = (tm.divTitles || 0) + 1;
+  }
+
+  const eastDivSummary = CONFERENCE_DIVISIONS.East.map(d => `${d}: ${divWinners.East[d]}`).join(' · ');
+  const westDivSummary = CONFERENCE_DIVISIONS.West.map(d => `${d}: ${divWinners.West[d]}`).join(' · ');
+  league.news.unshift({
+    id: nextId('nw'),
+    day: league.currentDay,
+    cat: 'Divisions',
+    text: `Division Champions crowned! East (${eastDivSummary}) | West (${westDivSummary}).`,
+  });
+
   const makeConf = (st) => ({
     seeds: st.map(r => r.team.id),
     game78: { homeId: st[6].team.id, awayId: st[7].team.id, winnerId: null, loserId: null, played: false, score: null, gameId: null },
     game910: { homeId: st[8].team.id, awayId: st[9].team.id, winnerId: null, loserId: null, played: false, score: null, gameId: null },
-    game8: { homeId: null, awayId: null, winnerId: null, played: false, score: null, gameId: null },
+    game8: { homeId: null, awayId: null, winnerId: null, loserId: null, played: false, score: null, gameId: null },
     seed7: null,
     seed8: null,
   });
@@ -200,39 +304,79 @@ function playSinglePostseasonGame(league, homeId, awayId, label, type = 'playin'
   return g;
 }
 
+export function applyPlayInGameOutcome(league, conf, slotKey, game) {
+  if (!league.playIn?.[conf]) return false;
+  const pi = league.playIn[conf];
+  const slot = pi[slotKey];
+  if (!slot || slot.played) return false;
+
+  slot.played = true;
+  slot.score = `${game.awayScore}-${game.homeScore}`;
+  slot.gameId = game.id;
+  slot.winnerId = game.homeScore > game.awayScore ? game.homeId : game.awayId;
+  slot.loserId = game.homeScore > game.awayScore ? game.awayId : game.homeId;
+
+  if (slotKey === 'game78') {
+    pi.seed7 = slot.winnerId;
+  } else if (slotKey === 'game8') {
+    pi.seed8 = slot.winnerId;
+  }
+
+  // Unlock the #8 Seed elimination game as soon as both 7v8 and 9v10 are decided
+  if (pi.game78.played && pi.game910.played && !pi.game8.played && !pi.game8.homeId) {
+    pi.game8.homeId = pi.game78.loserId;
+    pi.game8.awayId = pi.game910.winnerId;
+  }
+
+  // Auto-advance to Round 1 of Playoffs once both conferences crown #7 and #8 seeds
+  const allDone = ['East', 'West'].every(c => league.playIn[c]?.seed7 && league.playIn[c]?.seed8);
+  if (allDone && league.phase === 'playin') {
+    startPlayoffs(league);
+  }
+  return true;
+}
+
+export function createPlayInLiveGame(league, conf, slotKey) {
+  const slot = league.playIn?.[conf]?.[slotKey];
+  if (!slot || slot.played || !slot.homeId || !slot.awayId) return null;
+  const labelMap = { game78: `${conf} Play-In 7v8`, game910: `${conf} Play-In 9v10`, game8: `${conf} Play-In #8 Seed` };
+  return {
+    id: nextId('pg'),
+    seasonYear: league.seasonYear,
+    day: league.currentDay,
+    type: 'playin',
+    label: labelMap[slotKey] || `${conf} Play-In`,
+    homeId: slot.homeId,
+    awayId: slot.awayId,
+    played: false,
+    homeScore: 0,
+    awayScore: 0,
+    ot: 0,
+    _playIn: { conf, slotKey },
+  };
+}
+
+export function simPlayInGame(league, conf, slotKey) {
+  if (league.phase !== 'playin' || !league.playIn?.[conf]) return null;
+  const slot = league.playIn[conf][slotKey];
+  if (!slot || slot.played || !slot.homeId || !slot.awayId) return null;
+  const labelMap = { game78: `${conf} Play-In 7v8`, game910: `${conf} Play-In 9v10`, game8: `${conf} Play-In #8 Seed` };
+  const g = playSinglePostseasonGame(league, slot.homeId, slot.awayId, labelMap[slotKey] || `${conf} Play-In`, 'playin');
+  applyPlayInGameOutcome(league, conf, slotKey, g);
+  return g;
+}
+
 export function simPlayInRound(league) {
   if (league.phase !== 'playin' || !league.playIn) return;
   for (const conf of ['East', 'West']) {
-    const pi = league.playIn[conf];
-    if (!pi.game78.played) {
-      const g = playSinglePostseasonGame(league, pi.game78.homeId, pi.game78.awayId, `${conf} Play-In 7v8`);
-      pi.game78.played = true;
-      pi.game78.score = `${g.awayScore}-${g.homeScore}`;
-      pi.game78.gameId = g.id;
-      pi.game78.winnerId = g.homeScore > g.awayScore ? g.homeId : g.awayId;
-      pi.game78.loserId = g.homeScore > g.awayScore ? g.awayId : g.homeId;
-      pi.seed7 = pi.game78.winnerId;
-    }
-    if (!pi.game910.played) {
-      const g = playSinglePostseasonGame(league, pi.game910.homeId, pi.game910.awayId, `${conf} Play-In 9v10`);
-      pi.game910.played = true;
-      pi.game910.score = `${g.awayScore}-${g.homeScore}`;
-      pi.game910.gameId = g.id;
-      pi.game910.winnerId = g.homeScore > g.awayScore ? g.homeId : g.awayId;
-      pi.game910.loserId = g.homeScore > g.awayScore ? g.awayId : g.homeId;
-    }
-    if (!pi.game8.played && pi.game78.played && pi.game910.played) {
-      pi.game8.homeId = pi.game78.loserId;
-      pi.game8.awayId = pi.game910.winnerId;
-      const g = playSinglePostseasonGame(league, pi.game8.homeId, pi.game8.awayId, `${conf} Play-In #8 Seed`);
-      pi.game8.played = true;
-      pi.game8.score = `${g.awayScore}-${g.homeScore}`;
-      pi.game8.gameId = g.id;
-      pi.game8.winnerId = g.homeScore > g.awayScore ? g.homeId : g.awayId;
-      pi.seed8 = pi.game8.winnerId;
-    }
+    if (league.phase !== 'playin') break;
+    if (!league.playIn[conf].game78.played) simPlayInGame(league, conf, 'game78');
+    if (league.phase !== 'playin') break;
+    if (!league.playIn[conf].game910.played) simPlayInGame(league, conf, 'game910');
+    if (league.phase !== 'playin') break;
+    if (!league.playIn[conf].game8.played) simPlayInGame(league, conf, 'game8');
   }
-  startPlayoffs(league);
+  if (league.phase === 'playin') startPlayoffs(league);
 }
 
 function makeSeries(id, round, conf, highId, lowId, highSeed, lowSeed) {
@@ -240,6 +384,21 @@ function makeSeries(id, round, conf, highId, lowId, highSeed, lowSeed) {
     id, round, conf, highId, lowId, highSeed, lowSeed,
     highWins: 0, lowWins: 0, winnerId: null, games: [],
   };
+}
+
+function makeOrderedSeries(league, id, round, conf, idA, seedA, idB, seedB) {
+  // Higher (smaller number) seed gets home-court advantage; in Finals, better regular-season record gets home court
+  let aIsHigh = seedA <= seedB;
+  if (conf === 'Finals' || seedA === seedB) {
+    const tA = getTeamById(league, idA);
+    const tB = getTeamById(league, idB);
+    const wA = tA?.record?.wins || 0;
+    const wB = tB?.record?.wins || 0;
+    aIsHigh = wA >= wB;
+  }
+  return aIsHigh
+    ? makeSeries(id, round, conf, idA, idB, seedA, seedB)
+    : makeSeries(id, round, conf, idB, idA, seedB, seedA);
 }
 
 export function startPlayoffs(league) {
@@ -268,29 +427,63 @@ export function startPlayoffs(league) {
   };
 }
 
-export function simPlayoffGameInSeries(league, seriesId) {
+function findPlayoffSeries(league, seriesId) {
   const po = league.playoffs;
   if (!po) return null;
-  let target = null;
   for (const r of [1, 2, 3, 4]) {
     const f = po.rounds[r].find(s => s.id === seriesId);
-    if (f) { target = f; break; }
+    if (f) return f;
   }
-  if (!target || target.winnerId) return null;
+  return null;
+}
 
+export function createPlayoffLiveGame(league, seriesId) {
+  const target = findPlayoffSeries(league, seriesId);
+  if (!target || target.winnerId) return null;
   const gameNum = target.games.length + 1;
   const highIsHome = [1, 2, 5, 7].includes(gameNum);
   const homeId = highIsHome ? target.highId : target.lowId;
   const awayId = highIsHome ? target.lowId : target.highId;
-  const g = playSinglePostseasonGame(league, homeId, awayId, `${target.conf} R${target.round} G${gameNum}`, 'playoff');
-  target.games.push({ gameId: g.id, homeId, awayId, homeScore: g.homeScore, awayScore: g.awayScore });
-  const winner = g.homeScore > g.awayScore ? homeId : awayId;
+  return {
+    id: nextId('pg'),
+    seasonYear: league.seasonYear,
+    day: league.currentDay,
+    type: 'playoff',
+    label: `${target.conf} ${target.round === 4 ? 'Finals' : `R${target.round}`} G${gameNum}`,
+    homeId,
+    awayId,
+    played: false,
+    homeScore: 0,
+    awayScore: 0,
+    ot: 0,
+    _playoffSeriesId: seriesId,
+  };
+}
+
+export function applyPlayoffGameOutcome(league, seriesId, game) {
+  const target = findPlayoffSeries(league, seriesId);
+  if (!target || target.winnerId) return false;
+  target.games.push({ gameId: game.id, homeId: game.homeId, awayId: game.awayId, homeScore: game.homeScore, awayScore: game.awayScore });
+  const winner = game.homeScore > game.awayScore ? game.homeId : game.awayId;
   if (winner === target.highId) target.highWins += 1;
   else target.lowWins += 1;
   if (target.highWins === 4) target.winnerId = target.highId;
   if (target.lowWins === 4) target.winnerId = target.lowId;
 
   advancePlayoffRoundIfReady(league);
+  return true;
+}
+
+export function simPlayoffGameInSeries(league, seriesId) {
+  const target = findPlayoffSeries(league, seriesId);
+  if (!target || target.winnerId) return null;
+
+  const gameNum = target.games.length + 1;
+  const highIsHome = [1, 2, 5, 7].includes(gameNum);
+  const homeId = highIsHome ? target.highId : target.lowId;
+  const awayId = highIsHome ? target.lowId : target.highId;
+  const g = playSinglePostseasonGame(league, homeId, awayId, `${target.conf} ${target.round === 4 ? 'Finals' : `R${target.round}`} G${gameNum}`, 'playoff');
+  applyPlayoffGameOutcome(league, seriesId, g);
   return g;
 }
 
@@ -313,6 +506,10 @@ export function simEntirePlayoffs(league) {
   }
 }
 
+function seriesWinnerSeed(s) {
+  return s.winnerId === s.highId ? s.highSeed : s.lowSeed;
+}
+
 function advancePlayoffRoundIfReady(league) {
   const po = league.playoffs;
   const r = po.round;
@@ -323,23 +520,23 @@ function advancePlayoffRoundIfReady(league) {
     const east = cur.filter(s => s.conf === 'East');
     const west = cur.filter(s => s.conf === 'West');
     po.rounds[2] = [
-      makeSeries('East_R2_1', 2, 'East', east[0].winnerId, east[1].winnerId, 1, 4),
-      makeSeries('East_R2_2', 2, 'East', east[2].winnerId, east[3].winnerId, 3, 2),
-      makeSeries('West_R2_1', 2, 'West', west[0].winnerId, west[1].winnerId, 1, 4),
-      makeSeries('West_R2_2', 2, 'West', west[2].winnerId, west[3].winnerId, 3, 2),
+      makeOrderedSeries(league, 'East_R2_1', 2, 'East', east[0].winnerId, seriesWinnerSeed(east[0]), east[1].winnerId, seriesWinnerSeed(east[1])),
+      makeOrderedSeries(league, 'East_R2_2', 2, 'East', east[2].winnerId, seriesWinnerSeed(east[2]), east[3].winnerId, seriesWinnerSeed(east[3])),
+      makeOrderedSeries(league, 'West_R2_1', 2, 'West', west[0].winnerId, seriesWinnerSeed(west[0]), west[1].winnerId, seriesWinnerSeed(west[1])),
+      makeOrderedSeries(league, 'West_R2_2', 2, 'West', west[2].winnerId, seriesWinnerSeed(west[2]), west[3].winnerId, seriesWinnerSeed(west[3])),
     ];
     po.round = 2;
   } else if (r === 2) {
     const east = cur.filter(s => s.conf === 'East');
     const west = cur.filter(s => s.conf === 'West');
     po.rounds[3] = [
-      makeSeries('East_R3', 3, 'East', east[0].winnerId, east[1].winnerId, 1, 2),
-      makeSeries('West_R3', 3, 'West', west[0].winnerId, west[1].winnerId, 1, 2),
+      makeOrderedSeries(league, 'East_R3', 3, 'East', east[0].winnerId, seriesWinnerSeed(east[0]), east[1].winnerId, seriesWinnerSeed(east[1])),
+      makeOrderedSeries(league, 'West_R3', 3, 'West', west[0].winnerId, seriesWinnerSeed(west[0]), west[1].winnerId, seriesWinnerSeed(west[1])),
     ];
     po.round = 3;
   } else if (r === 3) {
     po.rounds[4] = [
-      makeSeries('Finals', 4, 'Finals', cur[0].winnerId, cur[1].winnerId, 1, 1),
+      makeOrderedSeries(league, 'Finals', 4, 'Finals', cur[0].winnerId, seriesWinnerSeed(cur[0]), cur[1].winnerId, seriesWinnerSeed(cur[1])),
     ];
     po.round = 4;
   } else if (r === 4) {
@@ -631,6 +828,7 @@ export function finalizeAwardsAndArchive(league) {
     royId: awards.royId,
     smoyId: awards.smoyId,
     mipId: awards.mipId,
+    divisionWinners: league.divisionWinners || null,
   });
 }
 
@@ -1006,7 +1204,7 @@ export function runProgressionAndStartNextSeason(league) {
 
   // Reset team records & stats
   league.teams.forEach(t => {
-    t.record = { wins: 0, losses: 0, homeW: 0, homeL: 0, awayW: 0, awayL: 0, confW: 0, confL: 0, streak: 0, last10: [] };
+    t.record = { wins: 0, losses: 0, homeW: 0, homeL: 0, awayW: 0, awayL: 0, confW: 0, confL: 0, divW: 0, divL: 0, streak: 0, last10: [] };
     t.stats = {
       gp: 0, ptsFor: 0, ptsAgainst: 0, poss: 0,
       fgm: 0, fga: 0, tpm: 0, tpa: 0, ftm: 0, fta: 0,
@@ -1044,6 +1242,7 @@ export function runProgressionAndStartNextSeason(league) {
   league.schedule = generateBalancedSchedule(league.teams, newYear);
   league.playIn = null;
   league.playoffs = null;
+  league.divisionWinners = null;
   league.draftClass = generateDraftClass(newYear, 64);
   league.scoutingPoints = 30;
   league.lotteryResults = null;

@@ -6,8 +6,9 @@ import {
 import { createNewLeague, autoAssignRotation, calcOverall, detectArchetype, deriveBadges, deriveTendencies, emptyStatsLine } from './game/playerGen.js';
 import { createGameSession, simulateGameInstant, commitGameResult } from './game/simEngine.js';
 import {
-  simDays, simToEndOfRegular, simPlayInRound, simPlayoffRound, simEntirePlayoffs,
-  simPlayoffGameInSeries, TRADE_DEADLINE_DAY, waivePlayer, extendPlayerContract, getNextUserGame,
+  simDays, simToEndOfRegular, simPlayInRound, simPlayInGame, createPlayInLiveGame, applyPlayInGameOutcome,
+  simPlayoffRound, simEntirePlayoffs, simPlayoffGameInSeries, createPlayoffLiveGame, applyPlayoffGameOutcome,
+  TRADE_DEADLINE_DAY, waivePlayer, extendPlayerContract, getNextUserGame,
   getUserTeamIds, switchActiveUserTeam, toggleControlledTeam,
 } from './game/franchiseEngine.js';
 import { saveLeague, listLeagues, loadLeague, deleteLeague } from './game/storage.js';
@@ -324,9 +325,20 @@ export default function App() {
 
   const handleFinishLiveGame = (finishedSession) => {
     if (liveSession && !liveSession.isExhibition && liveSession.game) {
+      const gRef = liveSession.game;
       mutateLeague((lg) => {
-        commitGameResult(lg, liveSession.game, finishedSession);
-        // Advance day if that game was on current day or past
+        commitGameResult(lg, gRef, finishedSession);
+        if (gRef._playIn) {
+          if (!lg.schedule.some(x => x.id === gRef.id)) lg.schedule.push(gRef);
+          applyPlayInGameOutcome(lg, gRef._playIn.conf, gRef._playIn.slotKey, gRef);
+          return;
+        }
+        if (gRef._playoffSeriesId) {
+          if (!lg.schedule.some(x => x.id === gRef.id)) lg.schedule.push(gRef);
+          applyPlayoffGameOutcome(lg, gRef._playoffSeriesId, gRef);
+          return;
+        }
+        // Regular season: advance day if that game was on current day or past
         const remainingToday = lg.schedule.some(g => g.type === 'regular' && !g.played && g.day === lg.currentDay);
         if (!remainingToday) {
           const otherToday = lg.schedule.filter(g => g.type === 'regular' && !g.played && g.day === lg.currentDay);
@@ -337,8 +349,8 @@ export default function App() {
           });
         }
         // Keep currentDay synced at least through played game day
-        if (liveSession.game.day >= lg.currentDay) {
-          lg.currentDay = liveSession.game.day + 1;
+        if (gRef.day >= lg.currentDay) {
+          lg.currentDay = gRef.day + 1;
         }
         const anyLeft = lg.schedule.some(g => g.type === 'regular' && !g.played);
         if (!anyLeft && lg.phase === 'regular') {
@@ -729,11 +741,21 @@ export default function App() {
               onOpenBoxScore={(g) => setSelectedGame(g)}
               onPlayGame={(g) => launchFranchiseGame(g, 'play')}
               onSimPlayIn={() => askConfirm({
-                title: 'Sim Play-In Tournament?',
-                message: 'Are you sure you want to simulate the entire Play-In round?',
+                title: 'Sim Remaining Play-In?',
+                message: 'Are you sure you want to simulate all remaining Play-In games and lock the Playoff bracket?',
                 confirmLabel: 'Yes, Sim Play-In',
                 onConfirm: () => { setConfirmModal(null); mutateLeague(lg => simPlayInRound(lg)); notify('Play-In complete! Playoffs bracket locked.'); },
               })}
+              onSimPlayInGame={(c, slotKey) => {
+                mutateLeague(lg => {
+                  const g = simPlayInGame(lg, c, slotKey);
+                  if (g) setSelectedGame(g);
+                });
+              }}
+              onPlayPlayInGame={(c, slotKey) => {
+                const g = createPlayInLiveGame(league, c, slotKey);
+                if (g) launchFranchiseGame(g, 'play');
+              }}
               onSimPlayoffRound={() => askConfirm({
                 title: 'Sim Current Playoff Round?',
                 message: 'Are you sure you want to simulate the rest of the current playoff round?',
@@ -757,6 +779,10 @@ export default function App() {
                   const g = simPlayoffGameInSeries(lg, sid);
                   if (g) setSelectedGame(g);
                 });
+              }}
+              onPlaySeriesGame={(sid) => {
+                const g = createPlayoffLiveGame(league, sid);
+                if (g) launchFranchiseGame(g, 'play');
               }}
             />
           )}
