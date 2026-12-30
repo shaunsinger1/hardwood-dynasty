@@ -16,6 +16,7 @@ import {
   getUserTeamIds, switchActiveUserTeam, toggleControlledTeam,
 } from './game/franchiseEngine.js';
 import { saveLeague, listLeagues, loadLeague, deleteLeague } from './game/storage.js';
+import { ensureLeaguePersonalities } from './game/personalityEngine.js';
 import { TeamSwatch, PlayerModal, BoxScoreModal, ConfirmDialog } from './components/Shared.jsx';
 import { LandingView } from './components/LandingView.jsx';
 import { LiveGameView } from './components/LiveGameView.jsx';
@@ -218,6 +219,7 @@ export default function App() {
       if (!Array.isArray(lg.userTeamIds) || lg.userTeamIds.length === 0) {
         lg.userTeamIds = [lg.userTeamId];
       }
+      ensureLeaguePersonalities(lg);
       setLeague(lg);
       setNav('hub');
       notify(`Loaded ${lg.userTeamIds.join(' + ')} (${lg.seasonYear})`);
@@ -272,14 +274,18 @@ export default function App() {
         archetype: cp.archetype || detectArchetype(cp.attrs, cp.pos || 'SF'),
         badges: cp.badges || deriveBadges(cp.attrs, cp.ovr || 75),
         tendencies: cp.tendencies || deriveTendencies(cp.attrs, cp.pos || 'SF'),
+        personality: cp.personality || null,
+        revealedTraits: cp.revealedTraits || null,
+        personalityEvents: cp.personalityEvents || [],
         contract: cp.contract || { salary: 8.0, yearsLeft: 2, option: null, birdYears: 1 },
-        morale: 85, chemistry: 80, fatigue: 0, injury: null, trainingFocus: 'Balanced',
+        morale: 85, chemistry: 80, fatigue: 0, injury: null, suspension: null, tradeDemand: false, trainingFocus: 'Balanced',
         draftYear: (lg.seasonYear - 3), draftPick: 15, scoutLevel: 5,
         seasonStats: emptyStatsLine(),
         playoffStats: emptyStatsLine(),
         careerStats: [], awards: [], shotLog: [],
       }));
       lg.teams.forEach(t => autoAssignRotation(lg.players.filter(p => p.teamId === t.id)));
+      ensureLeaguePersonalities(lg);
       await saveLeague(lg);
       await refreshSaves();
       setLeague(lg);
@@ -290,6 +296,7 @@ export default function App() {
       if (!Array.isArray(data.userTeamIds) || data.userTeamIds.length === 0) {
         data.userTeamIds = [data.userTeamId];
       }
+      ensureLeaguePersonalities(data);
       await saveLeague(data);
       await refreshSaves();
       setLeague(data);
@@ -793,7 +800,7 @@ export default function App() {
                 notify('Applied Adaptive AI gameplan adjustments!');
               }}
               onOpenBoxScore={(g) => setSelectedGame(g)}
-              onOpenPlayer={(p) => openPlayerProfile(p, 'overview')}
+              onOpenPlayer={(p, tab = 'overview') => openPlayerProfile(p, tab)}
               onNavigate={(dest) => setNav(dest)}
             />
           )}
@@ -849,7 +856,12 @@ export default function App() {
               onUpdateGameplan={(patch) => {
                 mutateLeague(lg => {
                   const t = lg.teams.find(x => x.id === lg.userTeamId);
+                  const switchedScheme = (patch.offScheme && patch.offScheme !== t.gameplan.offScheme)
+                    || (patch.defScheme && patch.defScheme !== t.gameplan.defScheme);
                   Object.assign(t.gameplan, patch);
+                  if (switchedScheme) {
+                    t.schemeFamiliarity = Math.max(44, Math.round((t.schemeFamiliarity ?? 68) - 14));
+                  }
                 }, false);
               }}
             />

@@ -3,6 +3,9 @@
 
 import { emptyStatsLine, clamp, rand, randInt, pick, nextId, calcOverall } from './playerGen.js';
 import { calcGameScore } from './analytics.js';
+import {
+  computeTeamCulture, getPlayerGameModifiers, ensurePlayerPersonality, revealPlayerTrait,
+} from './personalityEngine.js';
 
 function emptyGameLine(player) {
   return {
@@ -13,7 +16,7 @@ function emptyGameLine(player) {
     started: false,
     min: 0,
     pts: 0, oreb: 0, dreb: 0, reb: 0,
-    ast: 0, stl: 0, blk: 0, tov: 0, pf: 0,
+    ast: 0, stl: 0, blk: 0, tov: 0, pf: 0, techs: 0,
     fgm: 0, fga: 0, tpm: 0, tpa: 0, ftm: 0, fta: 0,
     plusMinus: 0,
     defFga: 0, defFgm: 0,
@@ -37,9 +40,9 @@ function emptyGameLine(player) {
 }
 
 function getAvailablePlayers(players, teamId) {
-  const roster = players.filter(p => p.teamId === teamId && !p.injury);
+  const roster = players.filter(p => p.teamId === teamId && !p.injury && !p.suspension);
   if (roster.length >= 5) return roster;
-  // Emergency fallback if injury crisis
+  // Emergency fallback if injury/suspension crisis
   return players.filter(p => p.teamId === teamId).sort((a, b) => b.ovr - a.ovr);
 }
 
@@ -85,19 +88,25 @@ export function createGameSession({ game, homeTeam, awayTeam, allPlayers }) {
   const homeFive = pickInitialFive(homeRoster);
   const awayFive = pickInitialFive(awayRoster);
 
+  const homeCulture = computeTeamCulture(homeTeam, homeRoster);
+  const awayCulture = computeTeamCulture(awayTeam, awayRoster);
+
   const box = {
     home: {},
     away: {},
   };
   const pMap = {};
+  const pMods = {};
 
   homeRoster.forEach(p => {
     box.home[p.id] = emptyGameLine(p);
     pMap[p.id] = p;
+    pMods[p.id] = getPlayerGameModifiers(p, homeTeam, homeCulture);
   });
   awayRoster.forEach(p => {
     box.away[p.id] = emptyGameLine(p);
     pMap[p.id] = p;
+    pMods[p.id] = getPlayerGameModifiers(p, awayTeam, awayCulture);
   });
 
   homeFive.forEach(p => { box.home[p.id].started = true; });
@@ -112,7 +121,9 @@ export function createGameSession({ game, homeTeam, awayTeam, allPlayers }) {
     awayTeam,
     homeRoster,
     awayRoster,
+    teamCulture: { home: homeCulture, away: awayCulture },
     pMap,
+    pMods,
     box,
     onCourt: {
       home: homeFive.map(p => p.id),
@@ -226,9 +237,11 @@ function maybeSubPlayers(session, side, elapsedMin) {
   const onSet = new Set(onIds);
   for (const p of roster) {
     const line = box[p.id];
+    const effProf = session.pMods?.[p.id]?.effProf ?? 70;
     if (onSet.has(p.id)) {
       line.min += elapsedMin;
-      const drainRate = 2.0 + ((team.gameplan?.pace ?? 55) / 100) * 1.1 - (hasBadge(p, 'Iron Man') ? 0.5 : 0);
+      const profCondMod = (effProf - 70) * 0.008;
+      const drainRate = Math.max(1.2, 2.0 + ((team.gameplan?.pace ?? 55) / 100) * 1.1 - (hasBadge(p, 'Iron Man') ? 0.5 : 0) - profCondMod);
       line.stamina = Math.max(42, line.stamina - elapsedMin * drainRate);
     } else {
       line.stamina = Math.min(100, line.stamina + elapsedMin * 5.2);
@@ -338,9 +351,13 @@ export function simPossession(session) {
   let possSec = clamp(baseDur + rand(-3.4, 3.4), 5.2, 22.0);
   if (possSec > session.clock) possSec = Math.max(2.0, session.clock);
 
+  const offCulture = session.teamCulture?.[offSide];
+  const defCulture = session.teamCulture?.[defSide];
   const homeCourtBonus = offSide === 'home' ? 2.2 : 0;
-  const offCoach = (offTeam.coach?.offRating ?? 78) - 75;
-  const defCoach = (defTeam.coach?.defRating ?? 78) - 75;
+  const offCoachStick = offCulture?.coachStickiness ?? 1.0;
+  const defCoachStick = defCulture?.coachStickiness ?? 1.0;
+  const offCoach = ((offTeam.coach?.offRating ?? 78) - 75) * offCoachStick;
+  const defCoach = ((defTeam.coach?.defRating ?? 78) - 75) * defCoachStick;
 
   // Choose primary ball handler / initiator (pass + handle + offIQ + passFreq so elite playmaking bigs like Jokic initiate too)
   const handler = pickWeighted(offPlayers, p => {
@@ -349,9 +366,10 @@ export function simPossession(session) {
     return Math.pow(Math.max(8, p.attrs.pass * 0.65 + p.attrs.handle * 0.42 + p.attrs.offIQ * 0.34 + step + passT), 2.25);
   });
 
-  // Choose shooter weighted by best scoring weapons (guard OR big!), shot creation, breakout year, and hot/cold streaks
+  // Choose shooter weighted by best scoring weapons, shot creation, breakout year, hot/cold streaks, ego & contract-year drive
   const shooterPick = pickWeighted(offPlayers, p => {
     const line = offBox[p.id];
+    const pm = session.pMods?.[p.id];
     const t = p.tendencies || {};
     const weapons = [p.attrs.three, p.attrs.mid, p.attrs.layup, p.attrs.close, p.attrs.post].sort((a, b) => b - a);
     const topScoring = weapons[0] * 0.56 + weapons[1] * 0.44 + (p.attrs.shotCreation ?? p.attrs.handle) * 0.42 + p.attrs.offIQ * 0.20;
@@ -366,8 +384,9 @@ export function simPossession(session) {
     const formUsage = 1 + clamp((p.form || 0) * 0.16, -0.14, 0.18)
       + (p.breakout ? (p.breakout.usageBoost || 0.20) : 0)
       - (p.slumpYear ? (p.slumpYear.usageDip || 0.10) : 0);
+    const personalityUsage = clamp(1 + (pm?.egoUsageMod || 0) + (pm?.contractUsageMod || 0), 0.85, 1.20);
     const doublePenalty = defAdj.doubleTarget === p.id ? 0.72 : 1.0;
-    return Math.max(5, (topScoring + topTend + starBump) * passDefer * lowCreatePen * inGameHot * formUsage * doublePenalty);
+    return Math.max(5, (topScoring + topTend + starBump) * passDefer * lowCreatePen * inGameHot * formUsage * personalityUsage * doublePenalty);
   });
   let shooter = shooterPick;
 
@@ -380,6 +399,34 @@ export function simPossession(session) {
 
   // Helper: realistic NBA FT% curve (~78.3% league avg, 91-92% elite, ~60% poor)
   const calcFtPct = (ftAttr, stam = 90) => clamp(0.49 + (ftAttr - 35) * 0.0074 + (stam - 88) * 0.0006, 0.46, 0.93);
+
+  // Temperament-driven Technical Foul check (rare ~0.35% per possession, heavily concentrated on volatile players)
+  if (Math.random() < 0.015) {
+    const allTen = [
+      ...offPlayers.map(p => ({ p, side: offSide, oppSide: defSide, oppPlayers: defPlayers, myBox: offBox, oppBox: defBox })),
+      ...defPlayers.map(p => ({ p, side: defSide, oppSide: offSide, oppPlayers: offPlayers, myBox: defBox, oppBox: offBox })),
+    ];
+    for (const item of allTen) {
+      const pm = session.pMods?.[item.p.id];
+      const prob = (pm?.techProbPerPoss ?? 0.00005) * 18; // scaled because gated by 0.015 outer check
+      if (Math.random() < prob) {
+        const tLine = item.myBox[item.p.id];
+        tLine.techs = (tLine.techs || 0) + 1;
+        const ftTaker = item.oppPlayers.reduce((b, o) => (o.attrs.ft > b.attrs.ft ? o : b), item.oppPlayers[0]);
+        const ftLine = item.oppBox[ftTaker.id];
+        const ftMade = Math.random() < calcFtPct(ftTaker.attrs.ft, ftLine.stamina);
+        ftLine.fta += 1;
+        if (ftMade) { ftLine.ftm += 1; addPoints(session, item.oppSide, 1, ftLine); }
+        if (tLine.techs >= 2) {
+          tLine.ejected = true;
+          logPbp(session, item.side, `2ND TECHNICAL FOUL! ${item.p.name} is EJECTED! ${ftTaker.lastName} ${ftMade ? 'sinks' : 'misses'} the technical FT.`, 'foul');
+        } else {
+          logPbp(session, item.side, `TECHNICAL FOUL on ${item.p.name} for jawing at officials — ${ftTaker.lastName} ${ftMade ? 'converts' : 'misses'} the tech FT.`, 'foul');
+        }
+        break;
+      }
+    }
+  }
 
   // Late-game intentional foul if trailing team wants to stop clock
   const trailing = (offSide === 'home' ? session.awayScore - session.homeScore : session.homeScore - session.awayScore);
@@ -420,13 +467,14 @@ export function simPossession(session) {
     return session;
   }
 
-  // Turnover check (~12.6% NBA league avg; steals ~7.8/team/game with elite thieves ~2.2-2.7 SPG)
+  // Turnover check (~12.6% NBA league avg; steals ~7.8/team/game; chemistry & scheme familiarity reduce sloppy TOVs)
   const teamDefPress = (defGP.defPressure ?? 55) / 100;
   const offMove = (offGP.ballMovement ?? 58) / 100;
   const handlerSkill = (handler.attrs.handle * 0.56 + handler.attrs.pass * 0.44) / 100;
   const avgSteal = defPlayers.reduce((s, d) => s + d.attrs.steal * 0.7 + (d.tendencies?.gambleSteal ?? 45) * 0.3, 0) / defPlayers.length / 100;
+  const handlerMods = session.pMods?.[handler.id];
   const tovProb = clamp(
-    0.116 + (teamDefPress - 0.55) * 0.045 + (offMove - 0.55) * 0.012 + (avgSteal - 0.58) * 0.055 - (handlerSkill - 0.70) * 0.095 + (hasBadge(handler, 'Floor General') ? -0.012 : 0),
+    0.116 + (teamDefPress - 0.55) * 0.045 + (offMove - 0.55) * 0.012 + (avgSteal - 0.58) * 0.055 - (handlerSkill - 0.70) * 0.095 + (hasBadge(handler, 'Floor General') ? -0.012 : 0) + (handlerMods?.chemTovMod || 0),
     0.065, 0.21
   );
 
@@ -545,7 +593,8 @@ export function simPossession(session) {
       return session;
     }
 
-    const screenPower = scrSet * 0.60 + screener.attrs.strength * 0.25 + screener.attrs.offIQ * 0.15;
+    const scrMods = session.pMods?.[screener.id];
+    const screenPower = scrSet * 0.60 + screener.attrs.strength * 0.25 + screener.attrs.offIQ * 0.15 + (scrMods?.selflessScreenMod || 0);
     const navPower = (hDef.attrs.screenNav ?? hDef.attrs.perimD) * 0.55 + (hDef.attrs.hipFluidity ?? hDef.attrs.speed) * 0.20 + (hDef.attrs.lateral ?? hDef.attrs.speed) * 0.15 + hDef.attrs.defIQ * 0.10;
 
     const smartRead = Math.random() < clamp(0.50 + (hDef.attrs.defIQ - 55) * 0.01, 0.38, 0.94);
@@ -626,7 +675,7 @@ export function simPossession(session) {
     }
   }
 
-  // Assisted & Potential Assist chance (NBA ~63% assisted FG; allow secondary passer if handler shoots off-ball/handoff)
+  // Assisted & Potential Assist chance (NBA ~63% assisted FG; boosted by Selflessness extra-pass culture)
   let passer = handler;
   let passerLine = hLine;
   if (shooter.id === handler.id && offPlayers.length > 1) {
@@ -637,33 +686,39 @@ export function simPossession(session) {
       passerLine = offBox[passer.id];
     }
   }
+  const passerMods = session.pMods?.[passer.id];
+  const shooterMods = session.pMods?.[shooter.id];
   const pullUpFactor = isThree ? ((shooter.tendencies?.pullUp3 ?? 45) - 45) * 0.0024 : 0;
   const passFreqMod = ((passer.tendencies?.passFreq ?? 50) - 50) * 0.0025;
   const assisted = forceAssisted || (shooter.id !== passer.id && Math.random() < clamp(
-    0.58 + offMove * 0.22 + (isThree ? 0.14 : zone === 'ra' ? 0.06 : 0) + (passer.attrs.pass - 68) * 0.0042 + passFreqMod - pullUpFactor + (defAdj.doubleTarget === passer.id ? 0.14 : 0),
+    0.58 + offMove * 0.22 + (isThree ? 0.14 : zone === 'ra' ? 0.06 : 0) + (passer.attrs.pass - 68) * 0.0042 + passFreqMod + (passerMods?.selflessPassMod || 0) - pullUpFactor + (defAdj.doubleTarget === passer.id ? 0.14 : 0),
     0.20, 0.90
   ));
   if (assisted) passerLine.potentialAst = (passerLine.potentialAst || 0) + 1;
 
-  // Calculate base make probability calibrated to real NBA shooting splits + multi-game form & breakout modifiers
+  // Calculate base make probability calibrated to real NBA shooting splits + form, breakout, clutch competitiveness, contract-year & chemistry
   const fatigueMod = (sLine.stamina - 88) * 0.0011;
   const streakMod = clamp(sLine.hotStreak * 0.011, -0.032, 0.036);
   const formEffMod = clamp((shooter.form || 0) * 0.042, -0.042, 0.045)
     + (shooter.breakout ? (shooter.breakout.effBoost || 0.025) : 0)
     - (shooter.slumpYear ? (shooter.slumpYear.effDip || 0.022) : 0);
-  const crunch = session.quarter >= 4 && session.clock < 240 && Math.abs(session.homeScore - session.awayScore) <= 6;
-  const clutchMod = crunch && hasBadge(shooter, 'Clutch Gene') ? 0.025 : 0;
+  const crunch = session.quarter >= 4 && session.clock < 270 && Math.abs(session.homeScore - session.awayScore) <= 8;
+  const clutchMod = crunch
+    ? ((hasBadge(shooter, 'Clutch Gene') ? 0.025 : 0) + (shooterMods?.clutchCompMod || 0))
+    : 0;
+  const personalityEffMod = (shooterMods?.contractEffMod || 0) + (shooterMods?.moraleMod || 0) + (shooterMods?.chemEffMod || 0);
   const assistMod = assisted ? 0.014 + (hasBadge(passer, 'Floor General') ? 0.008 : 0) : 0;
   const creationBonus = !assisted ? ((shooter.attrs.shotCreation ?? shooter.attrs.handle) - 68) * 0.0008 : 0;
   const rimDef = defPlayers.reduce((m, d) => {
-    const score = (d.attrs.rimContest ?? d.attrs.intD) * 0.45 + d.attrs.intD * 0.30 + d.attrs.block * 0.15 + (d.attrs.helpDef ?? d.attrs.defIQ) * 0.10;
+    const dSelfless = (session.pMods?.[d.id]?.selflessHelpMod || 0) * 60; // -3..+3 help-defense boost
+    const score = (d.attrs.rimContest ?? d.attrs.intD) * 0.45 + d.attrs.intD * 0.30 + d.attrs.block * 0.15 + (d.attrs.helpDef ?? d.attrs.defIQ) * 0.10 + dSelfless;
     return Math.max(m, score);
   }, 55);
   const poa = defender.attrs.poaD ?? defender.attrs.perimD;
   const lat = defender.attrs.lateral ?? defender.attrs.speed;
   const disc = defender.attrs.defDiscipline ?? defender.attrs.defIQ;
   const perimDef = defender.attrs.perimD * 0.35 + poa * 0.22 + lat * 0.10 + defender.attrs.defIQ * 0.15 + disc * 0.18;
-  const contestEdge = ((defender.tendencies?.contestFreq ?? 55) - 55) * 0.0004;
+  const contestEdge = ((defender.tendencies?.contestFreq ?? 55) - 55) * 0.0004 + (session.pMods?.[defender.id]?.selflessHelpMod || 0) * 0.15;
 
   let makeProb;
   if (isThree) {
@@ -687,9 +742,9 @@ export function simPossession(session) {
     const dMod = -((rimDef - 72) * 0.0020) - (defAdj.helpMod * 0.0055) - (defPlayers.some(d => hasBadge(d, 'Rim Protector')) ? 0.016 : 0) + gravityLaneMod * 0.45;
     makeProb = base + badge + dMod + (offCoach - defCoach) * 0.0009;
   }
-  makeProb = clamp(makeProb + fatigueMod + streakMod + formEffMod + clutchMod + assistMod, isThree ? 0.12 : 0.26, isThree ? 0.475 : 0.79);
+  makeProb = clamp(makeProb + fatigueMod + streakMod + formEffMod + clutchMod + personalityEffMod + assistMod, isThree ? 0.12 : 0.26, isThree ? 0.475 : 0.79);
 
-  // Shooting / Blocking / Hard vs Touch / Flagrant foul check
+  // Shooting / Blocking / Hard vs Touch / Flagrant foul check (volatile temperament raises flagrant risk)
   const foulBase = isThree ? 0.018 : zone === 'mid' ? 0.062 : zone === 'paint' ? 0.140 : 0.195;
   const drawMod = ((shooter.attrs.drawFoul ?? 60) - 60) * 0.0011 + ((shooter.tendencies?.foulDraw ?? 45) - 45) * 0.0007;
   const defFoulMod = -((disc - 60) * 0.0009) + ((defender.tendencies?.gambleSteal ?? 45) - 45) * 0.0005;
@@ -698,9 +753,10 @@ export function simPossession(session) {
   if (Math.random() < foulProb) {
     dLine.pf += 1;
     session.teamFouls[defSide] += 1;
-    const isHardFoul = isRim && Math.random() < clamp(0.24 + (teamDefPress - 0.55) * 0.4 + ((defender.attrs.strength - 65) * 0.004), 0.12, 0.50);
-    const isFlagrant = isHardFoul && Math.random() < 0.055;
-    const isFlagrant2 = isFlagrant && Math.random() < 0.12;
+    const defTemp = session.pMods?.[defender.id]?.tr?.temperament ?? 45;
+    const isHardFoul = isRim && Math.random() < clamp(0.24 + (teamDefPress - 0.55) * 0.4 + ((defender.attrs.strength - 65) * 0.004) + ((defTemp - 50) * 0.002), 0.12, 0.54);
+    const isFlagrant = isHardFoul && Math.random() < clamp(0.045 + Math.max(0, defTemp - 55) * 0.0018, 0.02, 0.14);
+    const isFlagrant2 = isFlagrant && Math.random() < clamp(0.08 + Math.max(0, defTemp - 65) * 0.004, 0.06, 0.28);
     const madeAndOne = !isFlagrant && Math.random() < (makeProb * (isHardFoul ? 0.12 : 0.58));
     const ftPct = calcFtPct(shooter.attrs.ft, sLine.stamina);
     if (dLine.pf >= 6) logPbp(session, defSide, `${defender.name} fouls out (6 PF)!`, 'foul');
@@ -772,7 +828,7 @@ export function simPossession(session) {
   shotDefenderLine.defFga = (shotDefenderLine.defFga || 0) + 1;
   if (isRim) shotDefenderLine.defRimFga = (shotDefenderLine.defRimFga || 0) + 1;
   if (isThree) shotDefenderLine.def3Fga = (shotDefenderLine.def3Fga || 0) + 1;
-  const contestProb = clamp(0.45 + ((shotDefender.tendencies?.contestFreq ?? 55) / 100) * 0.42 + ((shotDefender.attrs.helpDef ?? 60) - 60) * 0.003, 0.35, 0.92);
+  const contestProb = clamp(0.45 + ((shotDefender.tendencies?.contestFreq ?? 55) / 100) * 0.42 + ((shotDefender.attrs.helpDef ?? 60) - 60) * 0.003 + (session.pMods?.[shotDefender.id]?.selflessHelpMod || 0), 0.35, 0.94);
   if (Math.random() < contestProb) shotDefenderLine.contestedShots = (shotDefenderLine.contestedShots || 0) + 1;
 
   // Block check on 2PT shots (probabilistic & steep power curve so Wemby ~3.5 BPG, elite rim protectors ~2.3, wings ~0.6)
@@ -1090,22 +1146,37 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
           target.zones[z][1] += gl.zones[z][1];
         }
       }
-      // Subtle morale feedback from playing time & winning
+      // Morale feedback from playing time, winning, and Media Sensitivity in big markets
+      const tr = ensurePlayerPersonality(p, league.seasonYear);
+      const myTeam = sideName === 'home' ? homeTeam : awayTeam;
       const won = (sideName === 'home' && homeWon) || (sideName === 'away' && !homeWon);
-      p.morale = clamp((p.morale ?? 80) + (won ? 0.6 : -0.5), 40, 100);
+      const mediaAmp = (myTeam.market ?? 68) >= 78 && tr.mediaSensitivity >= 72 ? 1.45 : 1.0;
+      p.morale = clamp((p.morale ?? 80) + (won ? 0.65 : -0.55 * mediaAmp), 30, 100);
 
-      // Multi-game Hot & Cold Streak engine
+      // Multi-game Hot & Cold Streak engine (Resilience shortens slumps & boosts bounce-back!)
       if (gl.min >= 10) {
         const gmSc = calcGameScore(gl);
         const fgPct = gl.fga > 0 ? gl.fgm / gl.fga : 0.45;
+        const wasCold = (p.form || 0) <= -0.25;
         if ((gmSc >= 26 || (gl.pts >= 32 && fgPct >= 0.54)) && Math.random() < 0.36) {
           p.form = Math.round(rand(0.55, 0.92) * 100) / 100;
           p.formGamesLeft = randInt(4, 7);
-        } else if (gl.fga >= 9 && fgPct <= 0.28 && Math.random() < 0.40) {
+          // Bouncing straight back from a cold streak with a monster game reveals Resilience!
+          if (wasCold && tr.resilience >= 74 && !p.revealedTraits?.resilience && Math.random() < 0.55) {
+            revealPlayerTrait(league, p, 'resilience', {
+              title: 'Monster Bounce-Back',
+              text: `snapped right out of his slump with ${gl.pts} pts (${gl.fgm}/${gl.fga} FG), proving elite mental resilience.`,
+              impact: 'positive',
+            });
+          }
+        } else if (gl.fga >= 9 && fgPct <= 0.28 && Math.random() < clamp(0.40 - (tr.resilience - 65) * 0.003 + (tr.mediaSensitivity - 65) * 0.002, 0.22, 0.58)) {
           p.form = -Math.round(rand(0.50, 0.85) * 100) / 100;
-          p.formGamesLeft = randInt(3, 5);
+          const coldDays = tr.resilience >= 82 ? randInt(1, 3) : tr.resilience <= 45 ? randInt(4, 6) : randInt(3, 5);
+          p.formGamesLeft = coldDays;
         } else if ((p.formGamesLeft || 0) > 0) {
-          p.formGamesLeft -= 1;
+          // High resilience accelerates shaking off negative form
+          const tick = (p.form || 0) < 0 && tr.resilience >= 80 && Math.random() < 0.45 ? 2 : 1;
+          p.formGamesLeft = Math.max(0, p.formGamesLeft - tick);
           if (p.formGamesLeft <= 0) {
             const decayed = Math.round((p.form || 0) * 25) / 100;
             p.form = Math.abs(decayed) < 0.12 ? 0 : decayed;
@@ -1117,11 +1188,40 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
             p.formGamesLeft = randInt(3, 6);
           } else if (r > 0.970) {
             p.form = -Math.round(rand(0.46, 0.78) * 100) / 100;
-            p.formGamesLeft = randInt(3, 5);
+            p.formGamesLeft = tr.resilience >= 82 ? randInt(1, 3) : randInt(3, 5);
           } else {
             const faded = Math.round((p.form || 0) * 65) / 100;
             p.form = Math.abs(faded) < 0.08 ? 0 : faded;
           }
+        }
+
+        // Organic in-game trait discoveries (Temperament techs, Clutch Competitiveness, Selfless playmaking)
+        const uIds = Array.isArray(league.userTeamIds) && league.userTeamIds.length ? league.userTeamIds : [league.userTeamId];
+        const isUserP = uIds.includes(p.teamId);
+        if ((gl.techs || 0) >= 1 && (!p.revealedTraits?.temperament || gl.techs >= 2)) {
+          revealPlayerTrait(league, p, 'temperament', {
+            title: gl.techs >= 2 ? 'Ejected (2 Techs)!' : 'Technical Foul',
+            text: gl.techs >= 2
+              ? `lost his cool and got tossed with two technical fouls vs ${sideName === 'home' ? awayTeam.abbr : homeTeam.abbr}.`
+              : `picked up a technical foul arguing calls vs ${sideName === 'home' ? awayTeam.abbr : homeTeam.abbr}.`,
+            impact: 'negative',
+            forceNews: gl.techs >= 2 && isUserP,
+          });
+        }
+        const closeGame = Math.abs(session.homeScore - session.awayScore) <= 6;
+        if (closeGame && won && gl.pts >= 28 && tr.competitiveness >= 80 && !p.revealedTraits?.competitiveness && Math.random() < (isUserP ? 0.55 : 0.15)) {
+          revealPlayerTrait(league, p, 'competitiveness', {
+            title: 'Clutch Closer',
+            text: `took over in a nail-biter (${gl.pts} pts in a ${Math.abs(session.homeScore - session.awayScore)}-pt win) — unmistakable competitive fire.`,
+            impact: 'positive',
+          });
+        }
+        if (gl.ast >= 11 && tr.selflessness >= 80 && !p.revealedTraits?.selflessness && Math.random() < (isUserP ? 0.5 : 0.12)) {
+          revealPlayerTrait(league, p, 'selflessness', {
+            title: 'Playmaking Spark',
+            text: `dished ${gl.ast} assists while constantly swinging the extra pass vs ${sideName === 'home' ? awayTeam.abbr : homeTeam.abbr}.`,
+            impact: 'positive',
+          });
         }
       }
 
@@ -1150,7 +1250,7 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
             cat: 'Breakout',
             text: `${p.name} (${p.teamId}) is having a breakout year — up to ${p.ovr} OVR (${(target.pts / target.gp).toFixed(1)} PPG)!`,
           });
-          if (league.news.length > 40) league.news.pop();
+          if (league.news.length > 55) league.news.pop();
         }
       }
 
@@ -1189,27 +1289,48 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
   applySide(session.box.home, 'home');
   applySide(session.box.away, 'away');
 
-  // Tick down existing injuries and small chance of minor injury on played teams
+  // Team Growth: grow schemeFamiliarity based on roster Basketball IQ & Coachability
+  for (const [tm, side] of [[homeTeam, 'home'], [awayTeam, 'away']]) {
+    const learnRate = session.teamCulture?.[side]?.schemeLearningRate ?? 1.0;
+    const curFam = typeof tm.schemeFamiliarity === 'number' ? tm.schemeFamiliarity : 68;
+    tm.schemeFamiliarity = clamp(Math.round((curFam + 0.85 * learnRate) * 10) / 10, 20, 100);
+    if (session.teamCulture?.[side]?.chemistry) {
+      tm.chemistry = session.teamCulture[side].chemistry;
+    }
+  }
+
+  // Tick down existing injuries, suspensions, and small chance of minor injury (scaled by Professionalism & Resilience)
   const injuries = ['Ankle Sprain', 'Sore Knee', 'Hamstring Tightness', 'Calf Strain', 'Wrist Sprain', 'Back Spasms'];
   const controlledIds = Array.isArray(league.userTeamIds) && league.userTeamIds.length ? league.userTeamIds : [league.userTeamId];
   for (const teamId of [homeTeam.id, awayTeam.id]) {
     for (const p of league.players) {
       if (p.teamId !== teamId) continue;
+      const tr = ensurePlayerPersonality(p, league.seasonYear);
+      if (p.suspension) {
+        p.suspension.gamesLeft -= 1;
+        if (p.suspension.gamesLeft <= 0) p.suspension = null;
+      }
       if (p.injury) {
-        p.injury.gamesLeft -= 1;
+        // High Resilience can shave an extra game off recovery!
+        const extraHeal = tr.resilience >= 82 && p.injury.gamesLeft > 1 && Math.random() < 0.22 ? 1 : 0;
+        p.injury.gamesLeft -= (1 + extraHeal);
         if (p.injury.gamesLeft <= 0) p.injury = null;
-      } else if (isRegular && Math.random() < (hasBadge(p, 'Iron Man') ? 0.0014 : 0.0032)) {
-        const gLeft = Math.floor(rand(2, 11));
-        const type = pick(injuries);
-        p.injury = { type, gamesLeft: gLeft };
-        if (controlledIds.includes(teamId) || p.ovr >= 85) {
-          league.news.unshift({
-            id: nextId('nw'),
-            day: league.currentDay,
-            cat: 'Injury',
-            text: `${p.name} (${teamId}) sidelined ~${gLeft} games with ${type}.`,
-          });
-          if (league.news.length > 40) league.news.pop();
+      } else if (isRegular) {
+        const profFactor = clamp(1 - (tr.professionalism - 70) * 0.011, 0.65, 1.45);
+        const baseInj = hasBadge(p, 'Iron Man') ? 0.0014 : 0.0032;
+        if (Math.random() < baseInj * profFactor) {
+          const gLeft = Math.floor(rand(2, 11));
+          const type = pick(injuries);
+          p.injury = { type, gamesLeft: gLeft };
+          if (controlledIds.includes(teamId) || p.ovr >= 85) {
+            league.news.unshift({
+              id: nextId('nw'),
+              day: league.currentDay,
+              cat: 'Injury',
+              text: `${p.name} (${teamId}) sidelined ~${gLeft} games with ${type}.`,
+            });
+            if (league.news.length > 55) league.news.pop();
+          }
         }
       }
     }

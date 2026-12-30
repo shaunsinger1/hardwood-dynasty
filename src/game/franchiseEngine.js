@@ -11,6 +11,10 @@ import {
   calcAwardLadders, calcTeamDerived, calcPlayerTradeValue, calcPickTradeValue, getTeamPayroll,
 } from './analytics.js';
 import { simulateGameInstant, commitGameResult } from './simEngine.js';
+import {
+  runDailyPersonalityPulse, computeTeamCulture, ensurePlayerPersonality,
+  ensureLeaguePersonalities, revealPlayerTrait, ALL_TRAIT_KEYS,
+} from './personalityEngine.js';
 
 export const TRADE_DEADLINE_DAY = 114;
 export const ALL_STAR_DAY = 122;
@@ -207,6 +211,9 @@ function getTeamById(league, id) {
 }
 
 function runDayBoundaryEvents(league, day) {
+  // Locker-room chemistry updates & organic hidden-trait discovery events
+  runDailyPersonalityPulse(league, day);
+
   // Dynamic deadline AI trades & buyer/seller window refresh around Trade Deadline
   if (day === 80 || day === TRADE_DEADLINE_DAY - 10) {
     updateTeamStatuses(league);
@@ -779,16 +786,26 @@ export function evaluateTrade(league, teamAId, teamBId, outAPlayerIds = [], outB
 
 export function executeTrade(league, evalRes, teamAId, teamBId) {
   if (!evalRes.valid) return false;
-  evalRes.outA.forEach(p => { p.teamId = teamBId; p.contract.birdYears = 0; });
-  evalRes.outB.forEach(p => { p.teamId = teamAId; p.contract.birdYears = 0; });
+  evalRes.outA.forEach(p => { p.teamId = teamBId; p.contract.birdYears = 0; p.tradeDemand = false; p.morale = clamp((p.morale ?? 75) + 6, 40, 95); });
+  evalRes.outB.forEach(p => { p.teamId = teamAId; p.contract.birdYears = 0; p.tradeDemand = false; p.morale = clamp((p.morale ?? 75) + 6, 40, 95); });
   evalRes.picksA.forEach(pk => { pk.ownerTeamId = teamBId; });
   evalRes.picksB.forEach(pk => { pk.ownerTeamId = teamAId; });
 
-  autoAssignRotation(league.players.filter(p => p.teamId === teamAId));
-  autoAssignRotation(league.players.filter(p => p.teamId === teamBId));
+  const rosterA = league.players.filter(p => p.teamId === teamAId);
+  const rosterB = league.players.filter(p => p.teamId === teamBId);
+  autoAssignRotation(rosterA);
+  autoAssignRotation(rosterB);
 
   const tA = getTeamById(league, teamAId);
   const tB = getTeamById(league, teamBId);
+  if (tA) {
+    tA.chemistry = computeTeamCulture(tA, rosterA).chemistry;
+    if (evalRes.outB.length > 0) tA.schemeFamiliarity = Math.max(48, (tA.schemeFamiliarity ?? 68) - evalRes.outB.length * 3);
+  }
+  if (tB) {
+    tB.chemistry = computeTeamCulture(tB, rosterB).chemistry;
+    if (evalRes.outA.length > 0) tB.schemeFamiliarity = Math.max(48, (tB.schemeFamiliarity ?? 68) - evalRes.outA.length * 3);
+  }
   const descA = [...evalRes.outA.map(p => p.name), ...evalRes.picksA.map(pk => `${pk.year} R${pk.round} (${pk.originalTeamId})`)].join(', ');
   const descB = [...evalRes.outB.map(p => p.name), ...evalRes.picksB.map(pk => `${pk.year} R${pk.round} (${pk.originalTeamId})`)].join(', ');
 
@@ -1041,6 +1058,16 @@ export function scoutProspect(league, prospectId, cost = 3) {
   if (!p || p.scoutLevel >= 5) return false;
   league.scoutingPoints -= cost;
   p.scoutLevel = Math.min(5, (p.scoutLevel || 1) + 2);
+  ensurePlayerPersonality(p, league.seasonYear);
+  const hidden = ALL_TRAIT_KEYS.filter(k => !p.revealedTraits?.[k]);
+  if (hidden.length > 0 && p.scoutLevel >= 3) {
+    const key = pick(hidden);
+    revealPlayerTrait(league, p, key, {
+      title: 'Pre-Draft Interview Intel',
+      text: `background checks & combine interviews uncovered his true character makeup.`,
+      impact: 'info',
+    });
+  }
   return true;
 }
 
@@ -1163,16 +1190,26 @@ export function advanceToFreeAgency(league) {
 export function calcFreeAgentInterest(league, player, teamId, offeredSalary, years) {
   const team = getTeamById(league, teamId);
   if (!team) return { score: 0, willSign: false };
-  const ask = player.askingSalary || estimateFairSalary(player.ovr, player.age, player.potential);
+  const tr = ensurePlayerPersonality(player, league.seasonYear);
+  const baseAsk = player.askingSalary || estimateFairSalary(player.ovr, player.age, player.potential);
+  // Money Motivation adjusts asking price & willingness to take discounts
+  const moneyMult = clamp(1 + (tr.moneyMotivation - 58) * 0.004, 0.84, 1.18);
+  const ask = Math.round(baseAsk * moneyMult * 10) / 10;
   const moneyRatio = offeredSalary / Math.max(CAP.MIN_SALARY, ask);
-  const winFactor = (team.record.wins / Math.max(1, team.record.wins + team.record.losses)) * 20;
-  const marketFactor = ((team.market || 65) / 100) * 10;
+  const winFactor = (team.record.wins / Math.max(1, team.record.wins + team.record.losses)) * (16 + (tr.competitiveness - 60) * 0.14);
+  // Market Appetite: high craves big markets (80+), low prefers quiet small markets (<=60)
+  const teamMarket = team.market || 65;
+  const marketFitBonus = clamp((24 - Math.abs(tr.marketAppetite - teamMarket)) * 0.35, -10, 10);
+  // Loyalty bonus if player has Bird Rights / history with team
+  const loyaltyBonus = (player.contract?.birdYears >= 2 && tr.loyalty >= 65) ? (tr.loyalty - 55) * 0.22 : 0;
   const yearsBonus = (player.age >= 30 ? years * 2.5 : (years === 3 || years === 4 ? 5 : 1));
-  const score = clamp(Math.round(moneyRatio * 68 + winFactor + marketFactor + yearsBonus - 10), 5, 100);
+  const moneyWeight = 62 + (tr.moneyMotivation - 55) * 0.22;
+  const minRatio = clamp(0.92 + (tr.moneyMotivation - 60) * 0.0022 - (loyaltyBonus > 4 ? 0.05 : 0), 0.82, 1.02);
+  const score = clamp(Math.round(moneyRatio * moneyWeight + winFactor + marketFitBonus + loyaltyBonus + yearsBonus - 8), 5, 100);
   return {
     score,
     asking: ask,
-    willSign: moneyRatio >= 0.92 && score >= 66,
+    willSign: moneyRatio >= minRatio && score >= 66,
     label: score >= 82 ? 'Very Interested' : score >= 66 ? 'Likely to Sign' : score >= 50 ? 'On the Fence' : 'Wants More',
   };
 }
@@ -1194,6 +1231,7 @@ export function offerFreeAgentContract(league, playerId, salary, years) {
     p.teamId = teamId;
     p.contract = { salary: Math.round(salary * 10) / 10, yearsLeft: years, option: null, birdYears: 0 };
     p.morale = 90;
+    p.tradeDemand = false;
     autoAssignRotation(league.players.filter(x => x.teamId === teamId));
     league.news.unshift({
       id: nextId('nw'),
@@ -1213,6 +1251,7 @@ export function waivePlayer(league, playerId) {
   if (rosterCount <= 10) return false;
   p.teamId = null;
   p.contract = { salary: 0, yearsLeft: 0, option: null, birdYears: 0 };
+  p.tradeDemand = false;
   p.askingSalary = estimateFairSalary(p.ovr, p.age, p.potential);
   autoAssignRotation(league.players.filter(x => x.teamId === league.userTeamId));
   return true;
@@ -1221,11 +1260,35 @@ export function waivePlayer(league, playerId) {
 export function extendPlayerContract(league, playerId, salary, years) {
   const p = league.players.find(x => x.id === playerId && x.teamId === league.userTeamId);
   if (!p) return { ok: false, msg: 'Player not found.' };
-  const ask = estimateFairSalary(p.ovr, p.age, p.potential);
-  if (salary < ask * 0.9) return { ok: false, msg: `${p.name} wants at least $${(ask * 0.92).toFixed(1)}M/yr to extend.` };
+  const tr = ensurePlayerPersonality(p, league.seasonYear);
+  if (p.tradeDemand) {
+    return { ok: false, msg: `${p.name} has an active trade demand and refuses to discuss an extension right now.` };
+  }
+  const baseAsk = estimateFairSalary(p.ovr, p.age, p.potential);
+  // High loyalty grants a hometown discount; high moneyMotivation plays hardball
+  const loyaltyDisc = tr.loyalty >= 75 ? -(tr.loyalty - 70) * 0.004 : (55 - Math.min(55, tr.loyalty)) * 0.003;
+  const moneyPrem = (tr.moneyMotivation - 58) * 0.0035;
+  const threshold = clamp(0.90 + loyaltyDisc + moneyPrem, 0.78, 1.08);
+  if (salary < baseAsk * threshold) {
+    if (tr.moneyMotivation >= 78 && !p.revealedTraits?.moneyMotivation) {
+      revealPlayerTrait(league, p, 'moneyMotivation', {
+        title: 'Hardball Extension Talks',
+        text: `turned down an extension offer, signaling he plans to maximize every dollar.`,
+        impact: 'info',
+      });
+    }
+    return { ok: false, msg: `${p.name} wants at least $${(baseAsk * (threshold + 0.02)).toFixed(1)}M/yr to extend.` };
+  }
   p.contract.salary = Math.round(salary * 10) / 10;
   p.contract.yearsLeft = years;
   p.morale = Math.min(100, (p.morale ?? 80) + 12);
+  if (tr.loyalty >= 80 && salary <= baseAsk * 0.92 && !p.revealedTraits?.loyalty) {
+    revealPlayerTrait(league, p, 'loyalty', {
+      title: 'Team-Friendly Extension',
+      text: `signed a hometown-discount extension to keep the core together.`,
+      impact: 'positive',
+    });
+  }
   return { ok: true, msg: `${p.name} signed a ${years}-year extension ($${salary.toFixed(1)}M/yr)!` };
 }
 
@@ -1277,16 +1340,23 @@ export function simFreeAgencyAI(league) {
 
 export function runProgressionAndStartNextSeason(league) {
   const newYear = league.seasonYear + 1;
+  ensureLeaguePersonalities(league);
   const teamMap = new Map(league.teams.map(t => [t.id, t]));
+  const cultureByTeam = new Map();
+  for (const t of league.teams) {
+    cultureByTeam.set(t.id, computeTeamCulture(t, league.players.filter(p => p.teamId === t.id)));
+  }
   const progressionLog = [];
 
-  // Process retirements & aging / training progression
+  // Process retirements & aging / training progression (driven by Work Ethic, Coachability, Professionalism & Veteran Leadership Aura)
   league.players = league.players.filter(p => {
     p.age += 1;
+    const tr = ensurePlayerPersonality(p, newYear);
     // Prune unsigned low-rated veterans so league pool stays crisp (~450-485)
     if (!p.teamId && p.ovr < 69 && p.age >= 24) return false;
-    // Retire older declining vets
-    if (p.age >= 38 || (p.age >= 35 && p.ovr <= 68 && Math.random() < 0.55) || (p.age >= 36 && Math.random() < 0.35)) {
+    // High Work Ethic & Professionalism extend veteran longevity slightly!
+    const longevityAge = tr.workEthic >= 88 && tr.professionalism >= 88 ? 40 : 38;
+    if (p.age >= longevityAge || (p.age >= 35 && p.ovr <= 68 && Math.random() < 0.55) || (p.age >= 36 && tr.workEthic < 85 && Math.random() < 0.35)) {
       if (p.ovr >= 78 || p.awards?.length > 0) {
         league.news.unshift({ id: nextId('nw'), day: 0, cat: 'Retirement', text: `${p.name} retires at age ${p.age} after a storied career.` });
       }
@@ -1295,14 +1365,31 @@ export function runProgressionAndStartNextSeason(league) {
 
     const oldOvr = p.ovr;
     const team = p.teamId ? teamMap.get(p.teamId) : null;
-    const devBonus = team ? ((team.coach?.devRating ?? 75) - 75) * 0.08 : 0;
+    const culture = p.teamId ? cultureByTeam.get(p.teamId) : null;
+    const halo = culture?.leadershipAura || 0;
+    const effWork = clamp(tr.workEthic + halo * 0.4, 1, 99);
+    const effCoach = clamp(tr.coachability + halo * 0.35, 1, 99);
+    const effProf = clamp(tr.professionalism + halo * 0.35, 1, 99);
+
+    // Coach dev rating sticks harder for coachable players!
+    const coachMult = clamp(0.65 + (effCoach - 55) * 0.012, 0.55, 1.45);
+    const devBonus = team ? ((team.coach?.devRating ?? 75) - 75) * 0.09 * coachMult : 0;
+    // Work Ethic speeds young gains and slows age decline
+    const workGrowthMod = (effWork - 68) * 0.055; // -2.9 to +1.7 OVR/yr tilt
+    const leaderYouthBoost = p.age <= 25 ? clamp(halo * 0.14, -0.8, 1.4) : 0;
     let delta = 0;
 
-    if (p.age <= 22) delta = Math.max(0.5, (p.potential - p.ovr) * 0.28 + gauss(1.2, 1.5) + devBonus);
-    else if (p.age <= 25) delta = (p.potential - p.ovr) * 0.2 + gauss(0.6, 1.4) + devBonus;
-    else if (p.age <= 29) delta = gauss(0.0, 1.2);
-    else if (p.age <= 32) delta = gauss(-1.3, 1.2);
-    else delta = gauss(-2.8, 1.5);
+    if (p.age <= 22) delta = Math.max(0.3, (p.potential - p.ovr) * 0.28 + gauss(1.1, 1.4) + devBonus + workGrowthMod + leaderYouthBoost);
+    else if (p.age <= 25) delta = (p.potential - p.ovr) * 0.2 + gauss(0.5, 1.3) + devBonus + workGrowthMod * 0.85 + leaderYouthBoost;
+    else if (p.age <= 29) delta = gauss(0.0, 1.1) + workGrowthMod * 0.45;
+    else if (p.age <= 32) {
+      // High work ethic & professionalism significantly slow age decline!
+      const declineSlow = clamp(((effWork + effProf) / 2 - 68) * 0.032, -0.9, 1.0);
+      delta = gauss(-1.3, 1.1) + declineSlow;
+    } else {
+      const declineSlow = clamp(((effWork + effProf) / 2 - 68) * 0.045, -1.2, 1.4);
+      delta = gauss(-2.8, 1.4) + declineSlow;
+    }
 
     const d = Math.round(clamp(delta, -7, 8));
     const focus = p.trainingFocus || 'Balanced';
@@ -1315,9 +1402,13 @@ export function runProgressionAndStartNextSeason(league) {
       'Physical Conditioning': ['speed', 'stamina', 'strength', 'hustle'],
     }[focus] || [];
 
+    // Coachability & Work Ethic determine how much Training Focus actually sticks!
+    const focusGain = effCoach >= 84 && effWork >= 80 ? 3 : effCoach <= 46 ? 1 : 2;
+    const protectPhys = effProf >= 84 && effWork >= 82;
+
     for (const k of Object.keys(p.attrs)) {
-      const fBoost = focusKeys.includes(k) && p.age <= 29 ? 2 : 0;
-      const agedSpeed = (k === 'speed' || k === 'vert') && p.age >= 30 ? -1 : 0;
+      const fBoost = focusKeys.includes(k) && p.age <= 30 ? focusGain : 0;
+      const agedSpeed = (k === 'speed' || k === 'vert') && p.age >= 30 ? (protectPhys ? 0 : -1) : 0;
       p.attrs[k] = clamp(Math.round(p.attrs[k] + d + fBoost + agedSpeed + rand(-1, 1)), 32, 99);
     }
 
@@ -1329,6 +1420,8 @@ export function runProgressionAndStartNextSeason(league) {
     p.playoffStats = emptyStatsLine();
     p.shotLog = [];
     p.injury = null;
+    p.suspension = null;
+    p.tradeDemand = false;
     p.fatigue = 0;
 
     if (isUserControlledTeam(league, p.teamId) || Math.abs(p.ovr - oldOvr) >= 4) {
@@ -1337,7 +1430,7 @@ export function runProgressionAndStartNextSeason(league) {
     return true;
   });
 
-  // Reset team records & stats
+  // Reset team records & stats and refresh culture for new season
   league.teams.forEach(t => {
     t.record = { wins: 0, losses: 0, homeW: 0, homeL: 0, awayW: 0, awayL: 0, confW: 0, confL: 0, divW: 0, divL: 0, streak: 0, last10: [] };
     t.stats = {
@@ -1347,7 +1440,10 @@ export function runProgressionAndStartNextSeason(league) {
       oppFgm: 0, oppFga: 0, oppTpm: 0, oppTpa: 0, oppFtm: 0, oppFta: 0,
       oppOreb: 0, oppDreb: 0, oppTov: 0,
     };
-    autoAssignRotation(league.players.filter(p => p.teamId === t.id));
+    const r = league.players.filter(p => p.teamId === t.id);
+    autoAssignRotation(r);
+    t.schemeFamiliarity = Math.max(60, Math.round((t.schemeFamiliarity ?? 70) - 8));
+    t.chemistry = computeTeamCulture(t, r).chemistry;
   });
 
   // Add future picks (+3 years out) and prune expired picks

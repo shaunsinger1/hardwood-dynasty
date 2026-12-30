@@ -1,5 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { X, ArrowLeft, Award, TrendingUp, Activity, ShieldAlert, ArrowLeftRight, UserMinus, Sliders, RotateCcw, Save, Sparkles } from 'lucide-react';
+import {
+  X, ArrowLeft, Award, TrendingUp, Activity, ShieldAlert, ArrowLeftRight,
+  UserMinus, Sliders, RotateCcw, Save, Sparkles, Lock, Eye, Brain,
+} from 'lucide-react';
 import { BADGE_DEFS, TRAINING_FOCUS, POSITIONS } from '../game/constants.js';
 import {
   fmtPct, fmtNum, fmtMoney, fmtHeight, ovrClass, calcSeasonDerived, calcGameScore, calcGameAdvancedLine, safeDiv,
@@ -9,6 +12,10 @@ import {
   formatGameDate, formatTipTime, getGameHoliday,
 } from '../game/playerGen.js';
 import { sumBoxSide } from '../game/simEngine.js';
+import {
+  PERSONALITY_GROUPS, PERSONALITY_TRAITS, ALL_TRAIT_KEYS,
+  ensurePlayerPersonality, getTraitTierLabel, getTraitColor,
+} from '../game/personalityEngine.js';
 
 export function TeamSwatch({ team, size = '' }) {
   if (!team) return null;
@@ -327,10 +334,17 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
   const [tab, setTab] = useState(initialTab);
   const [careerView, setCareerView] = useState('traditional'); // 'traditional' | 'advanced'
   const [careerMode, setCareerMode] = useState('perGame'); // 'perGame' | 'totals'
+  const playerPersonality = ensurePlayerPersonality(player, league.seasonYear);
+  const revealedTraitsMap = player.revealedTraits || {};
+  const revealedCount = ALL_TRAIT_KEYS.filter(k => Boolean(revealedTraitsMap[k])).length;
+
   const [confirmCfg, setConfirmCfg] = useState(null);
-  const [editSubTab, setEditSubTab] = useState('attrs'); // 'attrs' | 'tendencies' | 'bio'
+  const [editSubTab, setEditSubTab] = useState('attrs'); // 'attrs' | 'tendencies' | 'personality' | 'bio'
   const [editAttrs, setEditAttrs] = useState(() => buildEditableAttrs(player.attrs));
   const [editTend, setEditTend] = useState(() => buildEditableTendencies(player.tendencies));
+  const [editPersonality, setEditPersonality] = useState(() => ({ ...playerPersonality }));
+  const [editRevealed, setEditRevealed] = useState(() => ({ ...revealedTraitsMap }));
+  const [personalityEditorUnlocked, setPersonalityEditorUnlocked] = useState(false);
   const [editBio, setEditBio] = useState(() => ({
     name: player.name || '',
     pos: player.pos || 'SF',
@@ -347,9 +361,13 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
   const [boxGame, setBoxGame] = useState(null);
 
   useEffect(() => {
+    const pers = ensurePlayerPersonality(player, league.seasonYear);
     setTab(initialTab);
     setEditAttrs(buildEditableAttrs(player.attrs));
     setEditTend(buildEditableTendencies(player.tendencies));
+    setEditPersonality({ ...pers });
+    setEditRevealed({ ...(player.revealedTraits || {}) });
+    setPersonalityEditorUnlocked(false);
     setEditBio({
       name: player.name || '',
       pos: player.pos || 'SF',
@@ -374,8 +392,11 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
   const liveBadges = deriveBadges(editAttrs, liveOvr);
 
   const resetEdits = () => {
+    const pers = ensurePlayerPersonality(player, league.seasonYear);
     setEditAttrs(buildEditableAttrs(player.attrs));
     setEditTend(buildEditableTendencies(player.tendencies));
+    setEditPersonality({ ...pers });
+    setEditRevealed({ ...(player.revealedTraits || {}) });
     setEditBio({
       name: player.name || '',
       pos: player.pos || 'SF',
@@ -411,6 +432,10 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
     for (const [k, v] of Object.entries(editTend)) {
       cleanTend[k] = clamp(Math.round(Number(v) || 0), 0, 99);
     }
+    const cleanPersonality = {};
+    for (const k of ALL_TRAIT_KEYS) {
+      cleanPersonality[k] = clamp(Math.round(Number(editPersonality[k]) || 50), 1, 99);
+    }
     const newOvr = calcOverall(cleanAttrs, editBio.pos);
     onSavePlayer(player.id, {
       name: cleanName,
@@ -426,6 +451,8 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
       weight: clamp(Math.round(Number(editBio.weight) || 215), 155, 330),
       attrs: cleanAttrs,
       tendencies: cleanTend,
+      personality: cleanPersonality,
+      revealedTraits: { ...editRevealed },
       ovr: newOvr,
       archetype: detectArchetype(cleanAttrs, editBio.pos),
       badges: deriveBadges(cleanAttrs, newOvr),
@@ -536,6 +563,15 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
                 {player.injury && (
                   <span className="tag tag-loss"><ShieldAlert size={12} /> {player.injury.type} ({player.injury.gamesLeft}g)</span>
                 )}
+                {player.suspension && (
+                  <span className="tag tag-loss">SUSPENDED ({player.suspension.gamesLeft}g)</span>
+                )}
+                {player.tradeDemand && (
+                  <span className="tag tag-loss">TRADE DEMAND</span>
+                )}
+                {player.teamId && player.contract?.yearsLeft === 1 && (
+                  <span className="tag tag-gold">CONTRACT YEAR</span>
+                )}
               </div>
               <div className="row-wrap" style={{ marginTop: 4, fontSize: 12.5, color: 'var(--text-secondary)' }}>
                 <span>{player.pos} / {player.secondaryPos}</span>
@@ -560,6 +596,7 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
             <div className="seg-tabs">
               {[
                 ['overview', 'Overview'],
+                ['personality', `Personality (${revealedCount}/15)`],
                 ['gamelog', `Game Logs (${player.gameLogs?.length || 0})`],
                 ['attributes', 'Attributes'],
                 ['shots', 'Shots'],
@@ -657,6 +694,48 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
                 </div>
               </div>
 
+              {/* Personality & Character Intel Snapshot (mostly hidden — revealed via events) */}
+              <div className="panel panel-pad stack-sm" style={{ borderColor: 'rgba(229,163,67,0.28)' }}>
+                <div className="row-between row-wrap" style={{ gap: 8 }}>
+                  <div className="row" style={{ gap: 7, alignItems: 'center' }}>
+                    <Brain size={14} className="text-gold" />
+                    <div className="eyebrow">Personality Profile · {revealedCount} / 15 Traits Revealed</div>
+                  </div>
+                  <button className="btn btn-sm" onClick={() => setTab('personality')}>
+                    Inspect All 15 Traits
+                  </button>
+                </div>
+                <div className="row-wrap" style={{ gap: 6, marginTop: 4 }}>
+                  {ALL_TRAIT_KEYS.filter(k => revealedTraitsMap[k]).map(k => {
+                    const def = PERSONALITY_TRAITS[k];
+                    const val = playerPersonality[k];
+                    return (
+                      <span
+                        key={k}
+                        className="tag"
+                        style={{ borderColor: getTraitColor(k, val), color: 'var(--text-primary)', fontSize: 11 }}
+                        title={`${def.desc} (${getTraitTierLabel(k, val)})`}
+                      >
+                        <strong>{def.label}:</strong>{' '}
+                        <span className="font-mono" style={{ color: getTraitColor(k, val), fontWeight: 700 }}>{val}</span>
+                        <span className="text-muted" style={{ fontSize: 10 }}>· {getTraitTierLabel(k, val)}</span>
+                      </span>
+                    );
+                  })}
+                  {revealedCount === 0 && (
+                    <span className="text-muted" style={{ fontSize: 12 }}>
+                      <Lock size={11} style={{ verticalAlign: -1, marginRight: 4 }} />
+                      All 15 personality traits are hidden — watch games, practices, and locker-room events to learn who {player.name} really is.
+                    </span>
+                  )}
+                  {revealedCount > 0 && revealedCount < 15 && (
+                    <span className="tag" style={{ fontSize: 10.5, opacity: 0.72 }}>
+                      <Lock size={10} /> {15 - revealedCount} Hidden (Unlock via Events)
+                    </span>
+                  )}
+                </div>
+              </div>
+
               <div className="panel panel-pad stack-sm">
                 <div className="eyebrow">Season Defensive, Rim &amp; Hustle Tracking</div>
                 <div className="grid-4" style={{ gap: 10, marginTop: 4 }}>
@@ -674,6 +753,129 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
                   <div><span className="text-muted" style={{ fontSize: 11 }}>ORB% / DRB%</span><div className="font-display tabular" style={{ fontSize: 19, fontWeight: 700 }}>{fmtPct(d.orbPct)}% / {fmtPct(d.drbPct)}%</div></div>
                   <div><span className="text-muted" style={{ fontSize: 11 }}>ORtg</span><div className="font-display tabular" style={{ fontSize: 19, fontWeight: 700 }}>{fmtNum(d.ortgInd, 1)}</div></div>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'personality' && (
+            <div className="stack-md">
+              <div className="panel panel-pad row-between row-wrap" style={{ gap: 10, borderColor: 'rgba(229,163,67,0.35)', background: 'rgba(229,163,67,0.05)' }}>
+                <div>
+                  <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+                    <Brain size={16} className="text-gold" />
+                    <div className="panel-title">15-Trait Personality Scouting Report</div>
+                  </div>
+                  <div className="text-secondary" style={{ fontSize: 12, marginTop: 3 }}>
+                    Ratings are 1–99 and start mostly hidden. Traits affect chemistry, skill growth, clutch play, techs, contract-year spikes, and trade demands — revealed organically through games &amp; locker-room events.
+                  </div>
+                </div>
+                <div className="row" style={{ gap: 8 }}>
+                  <span className="tag tag-gold">{revealedCount} / 15 Discovered</span>
+                  {player.tradeDemand && <span className="tag tag-loss">Trade Demand Active</span>}
+                  {player.suspension && <span className="tag tag-loss">Suspended {player.suspension.gamesLeft}g</span>}
+                </div>
+              </div>
+
+              <div className="grid-3">
+                {PERSONALITY_GROUPS.map(group => (
+                  <div key={group.id} className="panel panel-pad stack-sm">
+                    <div>
+                      <div className="eyebrow text-gold">{group.title}</div>
+                      <div className="text-muted" style={{ fontSize: 11, marginTop: 2 }}>{group.subtitle}</div>
+                    </div>
+                    <div className="stack-sm" style={{ gap: 10, marginTop: 4 }}>
+                      {group.keys.map(k => {
+                        const def = PERSONALITY_TRAITS[k];
+                        const rev = revealedTraitsMap[k];
+                        const val = playerPersonality[k];
+                        const color = getTraitColor(k, val);
+                        return (
+                          <div
+                            key={k}
+                            style={{
+                              padding: '8px 10px',
+                              borderRadius: 8,
+                              background: rev ? 'var(--bg-elevated)' : 'rgba(255,250,240,0.02)',
+                              border: rev ? '1px solid var(--border-default)' : '1px dashed var(--border-subtle)',
+                            }}
+                          >
+                            <div className="row-between" style={{ gap: 6 }}>
+                              <span style={{ fontWeight: 600, fontSize: 12.5 }}>{def.label}</span>
+                              {rev ? (
+                                <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+                                  <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>{getTraitTierLabel(k, val)}</span>
+                                  <span className="font-mono tabular" style={{ fontWeight: 800, fontSize: 13.5, color }}>{val}</span>
+                                </div>
+                              ) : (
+                                <span className="row text-muted font-mono" style={{ gap: 4, fontSize: 11.5 }}>
+                                  <Lock size={11} /> ??
+                                </span>
+                              )}
+                            </div>
+                            <div className="meter" style={{ marginTop: 5 }}>
+                              {rev ? (
+                                <div style={{ width: `${val}%`, background: color }} />
+                              ) : (
+                                <div style={{ width: '100%', background: 'repeating-linear-gradient(45deg, rgba(255,255,255,0.06), rgba(255,255,255,0.06) 6px, transparent 6px, transparent 12px)' }} />
+                              )}
+                            </div>
+                            <div className="text-muted" style={{ fontSize: 10.5, marginTop: 4, lineHeight: 1.35 }}>
+                              {def.desc}
+                            </div>
+                            {rev?.source && (
+                              <div style={{ fontSize: 9.5, color: 'var(--accent-gold)', marginTop: 3 }}>
+                                Learned via {rev.source}{rev.day > 0 ? ` (S${rev.season} · D${rev.day})` : ''}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Character & Locker-Room Event Timeline */}
+              <div className="panel panel-pad stack-sm">
+                <div className="row-between">
+                  <div className="eyebrow">Observed Character &amp; Locker-Room Moments</div>
+                  <span className="text-muted" style={{ fontSize: 11 }}>{player.personalityEvents?.length || 0} recorded</span>
+                </div>
+                {(!player.personalityEvents || player.personalityEvents.length === 0) ? (
+                  <div className="text-muted" style={{ fontSize: 12.5, padding: '8px 0' }}>
+                    No character events recorded yet. Play or simulate games to observe {player.name} in practice, clutch moments, slumps, contract years, and locker-room dynamics.
+                  </div>
+                ) : (
+                  <div className="stack-sm" style={{ maxHeight: 240, overflowY: 'auto' }}>
+                    {player.personalityEvents.map(ev => (
+                      <div
+                        key={ev.id}
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: 8,
+                          background: 'var(--bg-elevated)',
+                          borderLeft: `3px solid ${ev.impact === 'positive' ? 'var(--accent-win)' : ev.impact === 'negative' ? 'var(--accent-loss)' : 'var(--accent-gold)'}`,
+                        }}
+                      >
+                        <div className="row-between row-wrap" style={{ gap: 6 }}>
+                          <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+                            <strong style={{ fontSize: 12.5 }}>{ev.title}</strong>
+                            <span className="tag tag-gold" style={{ fontSize: 9.5, padding: '1px 5px' }}>
+                              {ev.traitLabel}: {ev.traitVal}
+                            </span>
+                            {ev.newlyRevealed && <span className="tag tag-win" style={{ fontSize: 9, padding: '1px 4px' }}>NEW</span>}
+                          </div>
+                          <span className="font-mono text-muted" style={{ fontSize: 10.5 }}>
+                            {ev.season} · Day {ev.day}
+                          </span>
+                        </div>
+                        <div className="text-secondary" style={{ fontSize: 12, marginTop: 3 }}>
+                          {player.name} {ev.text}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1168,6 +1370,7 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
                   {[
                     ['attrs', 'Attributes (33)'],
                     ['tendencies', 'Tendencies (14)'],
+                    ['personality', 'Personality (15)'],
                     ['bio', 'Bio & Physical'],
                   ].map(([st, lbl]) => (
                     <button key={st} className={`seg-tab ${editSubTab === st ? 'active' : ''}`} onClick={() => setEditSubTab(st)}>
@@ -1175,7 +1378,7 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
                     </button>
                   ))}
                 </div>
-                <span className="text-muted" style={{ fontSize: 11.5 }}>Drag sliders or type exact 0–99 values, then click Save Changes</span>
+                <span className="text-muted" style={{ fontSize: 11.5 }}>Drag sliders or type exact values, then click Save Changes</span>
               </div>
 
               {editSubTab === 'attrs' && (
@@ -1256,6 +1459,107 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
                     </div>
                   ))}
                 </div>
+              )}
+
+              {editSubTab === 'personality' && (
+                !personalityEditorUnlocked ? (
+                  <div className="panel panel-pad stack-md" style={{ textAlign: 'center', padding: '26px 20px' }}>
+                    <div className="row" style={{ justifyContent: 'center', gap: 8 }}>
+                      <Lock size={18} className="text-gold" />
+                      <div className="panel-title">Hidden Personality Traits (Spoiler Guard)</div>
+                    </div>
+                    <p className="text-secondary" style={{ fontSize: 13, maxWidth: 480, margin: '0 auto' }}>
+                      Personality traits are normally discovered organically through games &amp; locker-room events. Unlock Commissioner Editor mode to view, edit (1–99), or reveal/hide all 15 traits for {player.name}.
+                    </p>
+                    <div className="row" style={{ justifyContent: 'center', gap: 8 }}>
+                      <button className="btn btn-primary btn-sm" onClick={() => setPersonalityEditorUnlocked(true)}>
+                        <Eye size={13} /> Unlock Commissioner Personality Editor
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="stack-md">
+                    <div className="panel panel-pad row-between row-wrap" style={{ gap: 8 }}>
+                      <div className="text-secondary" style={{ fontSize: 12 }}>
+                        Commissioner Mode: Edit any of the 15 traits (1–99) or toggle visibility, then click <strong>Save Changes</strong> above.
+                      </div>
+                      <div className="row" style={{ gap: 6 }}>
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => {
+                            const allRev = {};
+                            ALL_TRAIT_KEYS.forEach(k => {
+                              allRev[k] = editRevealed[k] || { day: league.currentDay || 1, season: league.seasonYear || 2026, source: 'Commissioner Reveal' };
+                            });
+                            setEditRevealed(allRev);
+                          }}
+                        >
+                          <Eye size={12} /> Reveal All 15
+                        </button>
+                        <button className="btn btn-sm btn-ghost" onClick={() => setEditRevealed({})}>
+                          <Lock size={12} /> Hide All
+                        </button>
+                      </div>
+                    </div>
+                    <div className="grid-3">
+                      {PERSONALITY_GROUPS.map(g => (
+                        <div key={g.id} className="panel panel-pad stack-sm">
+                          <div className="eyebrow text-gold">{g.title}</div>
+                          {g.keys.map(key => {
+                            const def = PERSONALITY_TRAITS[key];
+                            const val = editPersonality[key] ?? 55;
+                            const isRev = Boolean(editRevealed[key]);
+                            return (
+                              <div key={key} className="stack-sm" style={{ gap: 3 }}>
+                                <div className="row-between" style={{ gap: 6 }}>
+                                  <span className="text-secondary" style={{ fontSize: 11.5 }}>{def.label}</span>
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    style={{ padding: '1px 5px', fontSize: 10 }}
+                                    onClick={() => setEditRevealed(prev => {
+                                      const next = { ...prev };
+                                      if (next[key]) delete next[key];
+                                      else next[key] = { day: league.currentDay || 1, season: league.seasonYear || 2026, source: 'Commissioner Reveal' };
+                                      return next;
+                                    })}
+                                    title={isRev ? 'Click to hide trait' : 'Click to reveal trait'}
+                                  >
+                                    {isRev ? <Eye size={10} /> : <Lock size={10} />} {isRev ? 'Shown' : 'Hidden'}
+                                  </button>
+                                </div>
+                                <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+                                  <input
+                                    type="range"
+                                    className="slider"
+                                    style={{ flex: 1 }}
+                                    min={1}
+                                    max={99}
+                                    step={1}
+                                    value={val}
+                                    onChange={e => setEditPersonality(prev => ({ ...prev, [key]: Number(e.target.value) }))}
+                                  />
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={99}
+                                    value={val}
+                                    onChange={e => setEditPersonality(prev => ({ ...prev, [key]: clamp(Number(e.target.value) || 1, 1, 99) }))}
+                                    style={{
+                                      width: 44, padding: '2px 4px', textAlign: 'center', borderRadius: 5,
+                                      background: 'var(--bg-input)', color: getTraitColor(key, val),
+                                      border: '1px solid var(--border-subtle)', fontFamily: 'var(--font-mono)', fontSize: 11.5, fontWeight: 700,
+                                    }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )
               )}
 
               {editSubTab === 'bio' && (

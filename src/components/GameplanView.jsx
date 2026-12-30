@@ -2,12 +2,16 @@ import React from 'react';
 import { Zap, Shield, Flame } from 'lucide-react';
 import { OFF_SCHEMES, DEF_SCHEMES } from '../game/constants.js';
 import { buildAdaptiveReport, calcTeamDerived, fmtPct, fmtNum } from '../game/analytics.js';
+import { computeTeamCulture } from '../game/personalityEngine.js';
 
 export function GameplanView({ league, onUpdateGameplan }) {
   const team = league.teams.find(t => t.id === league.userTeamId);
   const gp = team.gameplan;
   const td = calcTeamDerived(team);
-  const report = buildAdaptiveReport(team, null, league.players.filter(p => p.teamId === team.id), []);
+  const roster = league.players.filter(p => p.teamId === team.id);
+  const culture = computeTeamCulture(team, roster);
+  const schemeFam = Math.round(team.schemeFamiliarity ?? 68);
+  const report = buildAdaptiveReport(team, null, roster, []);
 
   const sliders = [
     { key: 'pace', label: 'Pace & Tempo', lo: 'Grind-It-Out', hi: '7 Seconds or Less', group: 'off' },
@@ -25,24 +29,31 @@ export function GameplanView({ league, onUpdateGameplan }) {
   return (
     <div className="stack-lg">
       {/* Coaching Staff & Adaptive Toggle */}
-      <div className="panel panel-pad row-between row-wrap">
-        <div className="row-wrap" style={{ gap: 22 }}>
-          <div>
-            <div className="eyebrow">Head Coach</div>
-            <div className="font-display" style={{ fontSize: 28, fontWeight: 800 }}>{team.coach.name}</div>
+      <div className="panel panel-pad stack-sm">
+        <div className="row-between row-wrap" style={{ gap: 12 }}>
+          <div className="row-wrap" style={{ gap: 22 }}>
+            <div>
+              <div className="eyebrow">Head Coach</div>
+              <div className="font-display" style={{ fontSize: 28, fontWeight: 800 }}>{team.coach.name}</div>
+            </div>
+            <div className="row" style={{ gap: 16 }}>
+              <div><span className="eyebrow">OFF</span><div className="font-display text-gold" style={{ fontSize: 24, fontWeight: 800 }}>{team.coach.offRating}</div></div>
+              <div><span className="eyebrow">DEF</span><div className="font-display text-info" style={{ fontSize: 24, fontWeight: 800 }}>{team.coach.defRating}</div></div>
+              <div><span className="eyebrow">DEV</span><div className="font-display text-win" style={{ fontSize: 24, fontWeight: 800 }}>{team.coach.devRating}</div></div>
+              <div><span className="eyebrow">SCHEME FIT</span><div className={`font-display ${schemeFam >= 80 ? 'text-win' : schemeFam < 58 ? 'text-loss' : 'text-gold'}`} style={{ fontSize: 24, fontWeight: 800 }}>{schemeFam}%</div></div>
+              <div><span className="eyebrow">BUY-IN</span><div className="font-display" style={{ fontSize: 24, fontWeight: 800 }}>{Math.round(culture.coachStickiness * 100)}%</div></div>
+            </div>
           </div>
-          <div className="row" style={{ gap: 16 }}>
-            <div><span className="eyebrow">OFF</span><div className="font-display text-gold" style={{ fontSize: 24, fontWeight: 800 }}>{team.coach.offRating}</div></div>
-            <div><span className="eyebrow">DEF</span><div className="font-display text-info" style={{ fontSize: 24, fontWeight: 800 }}>{team.coach.defRating}</div></div>
-            <div><span className="eyebrow">DEV</span><div className="font-display text-win" style={{ fontSize: 24, fontWeight: 800 }}>{team.coach.devRating}</div></div>
-          </div>
+          <button
+            className={`btn ${gp.adaptiveAI ? 'btn-win' : ''}`}
+            onClick={() => onUpdateGameplan({ adaptiveAI: !gp.adaptiveAI })}
+          >
+            <Zap size={14} /> Adaptive In-Game AI: {gp.adaptiveAI ? 'ON' : 'OFF'}
+          </button>
         </div>
-        <button
-          className={`btn ${gp.adaptiveAI ? 'btn-win' : ''}`}
-          onClick={() => onUpdateGameplan({ adaptiveAI: !gp.adaptiveAI })}
-        >
-          <Zap size={14} /> Adaptive In-Game AI: {gp.adaptiveAI ? 'ON' : 'OFF'}
-        </button>
+        <div className="text-muted" style={{ fontSize: 11.5 }}>
+          Roster Basketball IQ &amp; Coachability govern how fast your team masters new schemes ({Math.round(culture.schemeLearningRate * 100)}% learning speed) and how strongly coaching sticks.
+        </div>
       </div>
 
       {/* Scheme Presets */}

@@ -2,6 +2,7 @@
 
 import { CAP, DEFAULT_GAMEPLAN, OFF_SCHEMES, DEF_SCHEMES, TEAM_TEMPLATES, COACH_NAMES, POSITIONS } from './constants.js';
 import { PARODY_ROSTERS, PARODY_FREE_AGENTS, PARODY_PROSPECT_FIRSTS, PARODY_PROSPECT_LASTS } from './parodyRosters.js';
+import { generatePersonality, generateInitialRevealedTraits, computeTeamCulture } from './personalityEngine.js';
 
 const FIRST_NAMES = [
   'Jalen', 'Marcus', 'Devin', 'Tyrese', 'Luka', 'Nikola', 'Shai', 'Anthony', 'Jayson', 'Jaylen',
@@ -407,6 +408,8 @@ export function generatePlayer({
     chemistry: randInt(68, 92),
     fatigue: 0,
     injury: null, // null or { type, gamesLeft }
+    suspension: null, // null or { gamesLeft, reason }
+    tradeDemand: false,
     trainingFocus: 'Balanced',
     draftYear: isProspect ? seasonYear : seasonYear - Math.max(0, finalAge - randInt(19, 22)),
     draftPick: isProspect ? null : randInt(1, 60),
@@ -417,6 +420,10 @@ export function generatePlayer({
     awards: [],
     shotLog: [], // recent shot samples [{x, y, made, zone, gameId}]
   };
+
+  player.personality = generatePersonality(player);
+  player.revealedTraits = generateInitialRevealedTraits(player, seasonYear);
+  player.personalityEvents = [];
 
   return player;
 }
@@ -843,13 +850,18 @@ export function seedSeasonBreakouts(players, seasonYear) {
     p.formGamesLeft = 0;
   }
 
-  // 1. Breakout candidates: rostered young/rising players (age 19-26, OVR 71-85)
+  // 1. Breakout candidates: rostered young/rising players (age 19-26, OVR 75-86), boosted by Work Ethic & Coachability
   const breakoutPool = players
     .filter(p => p.teamId && p.age >= 19 && p.age <= 26 && p.ovr >= 75 && p.ovr <= 86)
-    .map(p => ({
-      p,
-      score: Math.max(1, (p.potential - p.ovr) * 1.4 + (27 - p.age) * 2.0 + (p.ovr - 72) * 1.2 + ((p.rotation?.targetMin || 16) - 14) * 0.6) * rand(0.45, 1.55),
-    }))
+    .map(p => {
+      const we = p.personality?.workEthic ?? 68;
+      const co = p.personality?.coachability ?? 68;
+      const traitBoost = 1 + ((we - 68) * 0.009 + (co - 68) * 0.005);
+      return {
+        p,
+        score: Math.max(1, (p.potential - p.ovr) * 1.4 + (27 - p.age) * 2.0 + (p.ovr - 72) * 1.2 + ((p.rotation?.targetMin || 16) - 14) * 0.6) * clamp(traitBoost, 0.55, 1.55) * rand(0.45, 1.55),
+      };
+    })
     .sort((a, b) => b.score - a.score);
 
   const numBreakouts = randInt(12, 16);
@@ -867,10 +879,15 @@ export function seedSeasonBreakouts(players, seasonYear) {
     }
   }
 
-  // 2. Surprise down-year veterans (age 29-38, OVR 72-87)
+  // 2. Surprise down-year veterans (age 29-38, OVR 72-87), mitigated by high Work Ethic & Professionalism
   const slumpPool = players
     .filter(p => p.teamId && p.age >= 29 && p.ovr >= 72 && p.ovr <= 87 && !p.breakout)
-    .map(p => ({ p, score: (p.age - 27) * rand(0.4, 1.6) }))
+    .map(p => {
+      const we = p.personality?.workEthic ?? 68;
+      const pr = p.personality?.professionalism ?? 68;
+      const resist = clamp(1 - ((we - 65) * 0.008 + (pr - 65) * 0.006), 0.45, 1.55);
+      return { p, score: (p.age - 27) * resist * rand(0.4, 1.6) };
+    })
     .sort((a, b) => b.score - a.score);
 
   const numSlumps = randInt(5, 7);
@@ -924,6 +941,8 @@ export function createNewLeague({ userTeamId = 'BOS', userTeamIds = null, season
         defScheme,
         adaptiveAI: true,
       },
+      chemistry: 75,
+      schemeFamiliarity: 68,
       status: tpl.tier === 'contender' ? 'Contender' : tpl.tier === 'playoff' ? 'Buyer' : tpl.tier === 'bubble' ? 'Balanced' : 'Rebuilder',
       record: { wins: 0, losses: 0, homeW: 0, homeL: 0, awayW: 0, awayL: 0, confW: 0, confL: 0, divW: 0, divL: 0, streak: 0, last10: [] },
       stats: {
@@ -942,6 +961,12 @@ export function createNewLeague({ userTeamId = 'BOS', userTeamIds = null, season
   for (const tpl of TEAM_TEMPLATES) {
     const roster = generateRosterForTeam(tpl, seasonYear, usedNames);
     players.push(...roster);
+  }
+
+  // Initialize authentic starting locker-room chemistry per team based on roster personalities
+  for (const t of teams) {
+    const teamRoster = players.filter(p => p.teamId === t.id);
+    t.chemistry = computeTeamCulture(t, teamRoster).chemistry;
   }
 
   // Seed free agent pool with parody veterans + young flyers

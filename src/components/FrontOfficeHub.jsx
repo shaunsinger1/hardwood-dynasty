@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  Gamepad2, Eye, FastForward, Calendar, Zap, TrendingUp, Award, AlertTriangle, ArrowRight,
+  Gamepad2, Eye, FastForward, Calendar, Zap, TrendingUp, Award, AlertTriangle, ArrowRight, Brain,
 } from 'lucide-react';
 import {
   calcTeamDerived, getTeamOverall, getTeamPayroll, getCapStatusLabel, buildAdaptiveReport, fmtNum, fmtPct, fmtMoney,
@@ -11,6 +11,7 @@ import {
 import {
   formatGameDate, formatTipTime, getGameHoliday, getDayHoliday, compareGamesChrono,
 } from '../game/playerGen.js';
+import { computeTeamCulture } from '../game/personalityEngine.js';
 import { TeamSwatch, OvrPill } from './Shared.jsx';
 
 export function FrontOfficeHub({
@@ -46,6 +47,8 @@ export function FrontOfficeHub({
   const myRoster = league.players.filter(p => p.teamId === userTeam.id);
   const oppRoster = oppTeam ? league.players.filter(p => p.teamId === oppTeam.id) : [];
 
+  const culture = computeTeamCulture(userTeam, myRoster);
+  const schemeFam = Math.round(userTeam.schemeFamiliarity ?? 68);
   const adaptive = buildAdaptiveReport(userTeam, oppTeam, myRoster, oppRoster);
 
   const recentGames = league.schedule
@@ -54,10 +57,13 @@ export function FrontOfficeHub({
     .slice(0, 6);
 
   const topPlayers = [...myRoster].sort((a, b) => b.ovr - a.ovr).slice(0, 5);
-  const injured = myRoster.filter(p => p.injury);
+  const injured = myRoster.filter(p => p.injury || p.suspension);
   const isRegular = league.phase === 'regular';
   const nextHoliday = nextGame ? getGameHoliday(nextGame) : null;
   const todayHoliday = getDayHoliday(league.seasonYear, league.currentDay);
+  const recentPersonalityNews = (league.news || [])
+    .filter(n => n.cat === 'Personality' && (!n.teamId || n.teamId === userTeam.id))
+    .slice(0, 4);
 
   return (
     <div className="stack-lg">
@@ -76,9 +82,11 @@ export function FrontOfficeHub({
           <div className="stat-tile-sub">ORtg {fmtNum(td.ortg)} · DRtg {fmtNum(td.drtg)}</div>
         </div>
         <div className="stat-tile">
-          <div className="eyebrow">Pace &amp; 3PT Rate</div>
-          <div className="stat-tile-value">{fmtNum(td.pace)}</div>
-          <div className="stat-tile-sub">3PAR {fmtPct(td.tpar)}% · eFG {fmtPct(td.efgPct)}%</div>
+          <div className="eyebrow">Chemistry &amp; Scheme</div>
+          <div className={`stat-tile-value ${culture.chemistry >= 80 ? 'text-win' : culture.chemistry < 62 ? 'text-loss' : 'text-gold'}`}>
+            {culture.chemistry}%
+          </div>
+          <div className="stat-tile-sub">Scheme Fit {schemeFam}% · Aura {culture.leadershipAura >= 0 ? `+${culture.leadershipAura.toFixed(1)}` : culture.leadershipAura.toFixed(1)}</div>
         </div>
         <div className="stat-tile">
           <div className="eyebrow">Team Rating</div>
@@ -292,14 +300,60 @@ export function FrontOfficeHub({
             </div>
           </div>
 
-          {/* Injury Report */}
+          {/* Locker-Room & Personality Pulse */}
+          <div className="panel panel-pad stack-sm" style={{ borderColor: 'rgba(229,163,67,0.28)' }}>
+            <div className="row-between">
+              <div className="panel-title"><Brain size={15} className="text-gold" /> Locker Room &amp; Culture</div>
+              <span className={`tag ${culture.chemistry >= 80 ? 'tag-win' : culture.chemistry < 62 ? 'tag-loss' : 'tag-gold'}`}>
+                {culture.chemistry}% Chem
+              </span>
+            </div>
+            {culture.strengthNotes.map((s, i) => (
+              <div key={`st_${i}`} style={{ fontSize: 12, color: 'var(--accent-win)', padding: '5px 8px', borderRadius: 7, background: 'rgba(53,196,122,0.08)' }}>
+                • {s}
+              </div>
+            ))}
+            {culture.frictionNotes.map((f, i) => (
+              <div key={`fr_${i}`} style={{ fontSize: 12, color: 'var(--accent-loss)', padding: '5px 8px', borderRadius: 7, background: 'rgba(227,93,86,0.10)' }}>
+                • {f}
+              </div>
+            ))}
+            {recentPersonalityNews.length > 0 ? (
+              <div className="stack-sm" style={{ gap: 5, marginTop: 2 }}>
+                <div className="eyebrow" style={{ fontSize: 10 }}>Recent Personality Discoveries</div>
+                {recentPersonalityNews.map(n => {
+                  const targetP = n.playerId ? league.players.find(x => x.id === n.playerId) : null;
+                  return (
+                    <button
+                      key={n.id}
+                      onClick={() => targetP && onOpenPlayer(targetP, 'personality')}
+                      style={{
+                        width: '100%', textAlign: 'left', padding: '7px 9px', borderRadius: 8, cursor: targetP ? 'pointer' : 'default',
+                        background: 'var(--bg-elevated)', border: '1px solid var(--border-subtle)', fontSize: 11.5, color: 'var(--text-secondary)',
+                      }}
+                    >
+                      {n.text}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="text-muted" style={{ fontSize: 11.5 }}>
+                Players&apos; 15 hidden personality traits unlock organically as you play &amp; sim games. Click any player to inspect their scouting card.
+              </div>
+            )}
+          </div>
+
+          {/* Injury & Suspension Report */}
           {injured.length > 0 && (
             <div className="panel panel-pad stack-sm">
-              <div className="panel-title"><AlertTriangle size={15} className="text-loss" /> Injury Report</div>
+              <div className="panel-title"><AlertTriangle size={15} className="text-loss" /> Unavailable Report</div>
               {injured.map(p => (
                 <div key={p.id} className="row-between" style={{ fontSize: 12.5 }}>
                   <span><strong>{p.name}</strong> ({p.pos})</span>
-                  <span className="tag tag-loss">{p.injury.type} · {p.injury.gamesLeft}g</span>
+                  {p.injury
+                    ? <span className="tag tag-loss">{p.injury.type} · {p.injury.gamesLeft}g</span>
+                    : <span className="tag tag-loss">Suspended · {p.suspension.gamesLeft}g</span>}
                 </div>
               ))}
             </div>
@@ -344,12 +398,19 @@ export function FrontOfficeHub({
           {/* League Wire */}
           <div className="panel panel-pad stack-sm">
             <div className="panel-title"><Award size={15} className="text-gold" /> League Wire</div>
-            {league.news.slice(0, 6).map(n => (
-              <div key={n.id} style={{ fontSize: 12.5, paddingBottom: 7, borderBottom: '1px solid var(--border-subtle)' }}>
-                <span className="tag" style={{ marginRight: 6, fontSize: 9.5, padding: '1px 5px' }}>{n.cat}</span>
-                <span className="text-secondary">{n.text}</span>
-              </div>
-            ))}
+            {league.news.slice(0, 6).map(n => {
+              const targetP = n.playerId ? league.players.find(x => x.id === n.playerId) : null;
+              return (
+                <div
+                  key={n.id}
+                  onClick={() => targetP && onOpenPlayer(targetP, n.cat === 'Personality' ? 'personality' : 'overview')}
+                  style={{ fontSize: 12.5, paddingBottom: 7, borderBottom: '1px solid var(--border-subtle)', cursor: targetP ? 'pointer' : 'default' }}
+                >
+                  <span className={`tag ${n.cat === 'Personality' ? 'tag-gold' : ''}`} style={{ marginRight: 6, fontSize: 9.5, padding: '1px 5px' }}>{n.cat}</span>
+                  <span className="text-secondary">{n.text}</span>
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>

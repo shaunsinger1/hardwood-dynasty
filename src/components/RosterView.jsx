@@ -3,6 +3,7 @@ import { RefreshCw, ShieldAlert, Sliders } from 'lucide-react';
 import { CAP, TRAINING_FOCUS } from '../game/constants.js';
 import { getTeamPayroll, getCapStatusLabel, fmtMoney, fmtNum, fmtPct, calcSeasonDerived } from '../game/analytics.js';
 import { getUserTeamIds, isUserControlledTeam } from '../game/franchiseEngine.js';
+import { computeTeamCulture } from '../game/personalityEngine.js';
 import { OvrPill, TeamSwatch } from './Shared.jsx';
 
 export function RosterView({ league, onOpenPlayer, onEditPlayer, onToggleStarter, onChangeMinutes, onAutoBalance, onUpdateFocus }) {
@@ -24,6 +25,7 @@ export function RosterView({ league, onOpenPlayer, onEditPlayer, onToggleStarter
       .filter(p => p.teamId === team.id)
       .sort((a, b) => ((b.rotation?.isStarter ? 1 : 0) - (a.rotation?.isStarter ? 1 : 0)) || (b.rotation?.targetMin ?? 0) - (a.rotation?.targetMin ?? 0) || b.ovr - a.ovr);
 
+  const culture = team ? computeTeamCulture(team, roster) : null;
   const payroll = team ? getTeamPayroll(league.players, team.id) : 0;
   const capStatus = getCapStatusLabel(payroll);
   const totalMin = roster.reduce((s, p) => s + (p.rotation?.targetMin ?? 0), 0);
@@ -89,6 +91,14 @@ export function RosterView({ league, onOpenPlayer, onEditPlayer, onToggleStarter
                   {totalMin} / 240 MIN · {starterCount} Starters
                 </div>
               </div>
+              {culture && (
+                <div>
+                  <div className="eyebrow">Locker Room</div>
+                  <div className={`font-display tabular ${culture.chemistry >= 80 ? 'text-win' : culture.chemistry < 62 ? 'text-loss' : 'text-gold'}`} style={{ fontSize: 24, fontWeight: 800 }}>
+                    {culture.chemistry}% Chem
+                  </div>
+                </div>
+              )}
             </div>
             {canManageRotation && (
               <button className="btn btn-primary btn-sm" onClick={() => onAutoBalance(team.id)}>
@@ -120,7 +130,7 @@ export function RosterView({ league, onOpenPlayer, onEditPlayer, onToggleStarter
             {isFAView ? `Free Agents (${roster.length})` : `Roster & Minutes (${roster.length}/${CAP.ROSTER_MAX})`}
           </div>
           <span className="text-muted" style={{ fontSize: 12 }}>
-            Click <strong>Edit</strong> on any player to edit all attributes &amp; tendencies
+            Click any player to inspect stats &amp; personality traits, or click <strong>Edit</strong>
           </span>
         </div>
         <div className="table-wrap">
@@ -166,6 +176,8 @@ export function RosterView({ league, onOpenPlayer, onEditPlayer, onToggleStarter
                       <div style={{ fontWeight: 600 }}>
                         #{p.jersey} {p.name}
                         {p.injury && <span className="tag tag-loss" style={{ marginLeft: 5, fontSize: 9.5 }}><ShieldAlert size={10} /> {p.injury.gamesLeft}g</span>}
+                        {p.suspension && <span className="tag tag-loss" style={{ marginLeft: 5, fontSize: 9.5 }}>SUSP {p.suspension.gamesLeft}g</span>}
+                        {p.tradeDemand && <span className="tag tag-loss" style={{ marginLeft: 5, fontSize: 9.5 }}>TRADE REQ</span>}
                       </div>
                       <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{p.archetype}</div>
                     </td>
