@@ -1,0 +1,963 @@
+// Deep Franchise Mode Engine: Calendar Sim, Play-In, Playoffs, Trades, Cap, Lottery, Draft, Free Agency, Progression
+
+import { CAP, LOTTERY_ODDS, TRAINING_FOCUS } from './constants.js';
+import {
+  nextId, clamp, rand, randInt, pick, gauss,
+  emptyStatsLine, calcOverall, detectArchetype, deriveBadges, estimateFairSalary,
+  autoAssignRotation, generateDraftClass, generateBalancedSchedule, generatePlayer,
+} from './playerGen.js';
+import {
+  calcAwardLadders, calcTeamDerived, calcPlayerTradeValue, calcPickTradeValue, getTeamPayroll,
+} from './analytics.js';
+import { simulateGameInstant, commitGameResult } from './simEngine.js';
+
+export const TRADE_DEADLINE_DAY = 114;
+export const ALL_STAR_DAY = 122;
+
+export function getStandings(league, conf = null) {
+  const list = league.teams
+    .filter(t => !conf || t.conf === conf)
+    .map(t => ({ team: t, d: calcTeamDerived(t) }))
+    .sort((a, b) => {
+      if (b.d.winPct !== a.d.winPct) return b.d.winPct - a.d.winPct;
+      if (b.d.w !== a.d.w) return b.d.w - a.d.w;
+      return b.d.netRtg - a.d.netRtg;
+    });
+
+  if (list.length > 0) {
+    const leadW = list[0].d.w;
+    const leadL = list[0].d.l;
+    list.forEach((row, i) => {
+      row.seed = i + 1;
+      row.gb = ((leadW - row.d.w) + (row.d.l - leadL)) / 2;
+    });
+  }
+  return list;
+}
+
+export function getMaxRegularDay(league) {
+  let m = 170;
+  for (const g of league.schedule) if (g.type === 'regular' && g.day > m) m = g.day;
+  return m;
+}
+
+export function getNextUserGame(league) {
+  const uid = league.userTeamId;
+  return league.schedule
+    .filter(g => !g.played && (g.homeId === uid || g.awayId === uid))
+    .sort((a, b) => a.day - b.day)[0] || null;
+}
+
+function getTeamById(league, id) {
+  return league.teams.find(t => t.id === id);
+}
+
+// Simulates all unplayed regular-season games scheduled on league.currentDay
+export function simCurrentDay(league) {
+  if (league.phase !== 'regular') return { gamesPlayed: 0 };
+  const day = league.currentDay;
+  const todays = league.schedule.filter(g => g.type === 'regular' && !g.played && g.day === day);
+  for (const g of todays) {
+    const homeTeam = getTeamById(league, g.homeId);
+    const awayTeam = getTeamById(league, g.awayId);
+    if (!homeTeam || !awayTeam) continue;
+    const sess = simulateGameInstant({ game: g, homeTeam, awayTeam, allPlayers: league.players });
+    commitGameResult(league, g, sess);
+  }
+  league.currentDay += 1;
+
+  // Dynamic deadline AI trades & buyer/seller window refresh around Trade Deadline
+  if (day === 80 || day === TRADE_DEADLINE_DAY - 10) {
+    updateTeamStatuses(league);
+  }
+  if (day === TRADE_DEADLINE_DAY) {
+    league.news.unshift({ id: nextId('nw'), day, cat: 'Deadline', text: `Trade Deadline has passed! Rosters are locked for the playoff push.` });
+  } else if (day > 55 && day < TRADE_DEADLINE_DAY && day % 14 === 0) {
+    runMinorAITrade(league);
+  }
+
+  // Check if regular season finished
+  const remaining = league.schedule.some(g => g.type === 'regular' && !g.played);
+  if (!remaining) {
+    startPlayIn(league);
+  }
+  return { gamesPlayed: todays.length };
+}
+
+export function simDays(league, n = 7, stopAtUserGame = false) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    if (league.phase !== 'regular') break;
+    if (stopAtUserGame && i > 0) {
+      const hasUserToday = league.schedule.some(g => g.type === 'regular' && !g.played && g.day === league.currentDay && (g.homeId === league.userTeamId || g.awayId === league.userTeamId));
+      if (hasUserToday) break;
+    }
+    const r = simCurrentDay(league);
+    total += r.gamesPlayed;
+  }
+  return total;
+}
+
+export function simToEndOfRegular(league) {
+  let safety = 0;
+  while (league.phase === 'regular' && safety < 220) {
+    simCurrentDay(league);
+    safety++;
+  }
+}
+
+export function updateTeamStatuses(league) {
+  for (const t of league.teams) {
+    const d = calcTeamDerived(t);
+    if (d.gp < 15) continue;
+    if (d.winPct >= 0.62) t.status = 'Contender';
+    else if (d.winPct >= 0.51) t.status = 'Buyer';
+    else if (d.winPct >= 0.41) t.status = 'Balanced';
+    else t.status = 'Rebuilder';
+  }
+}
+
+// ===== PLAY-IN & PLAYOFFS =====
+
+export function startPlayIn(league) {
+  league.phase = 'playin';
+  const east = getStandings(league, 'East');
+  const west = getStandings(league, 'West');
+  const makeConf = (st) => ({
+    seeds: st.map(r => r.team.id),
+    game78: { homeId: st[6].team.id, awayId: st[7].team.id, winnerId: null, loserId: null, played: false, score: null, gameId: null },
+    game910: { homeId: st[8].team.id, awayId: st[9].team.id, winnerId: null, loserId: null, played: false, score: null, gameId: null },
+    game8: { homeId: null, awayId: null, winnerId: null, played: false, score: null, gameId: null },
+    seed7: null,
+    seed8: null,
+  });
+  league.playIn = { East: makeConf(east), West: makeConf(west) };
+  league.news.unshift({
+    id: nextId('nw'),
+    day: league.currentDay,
+    cat: 'Postseason',
+    text: `Regular season complete! Play-In Tournament tips off. #1 East: ${east[0].team.name} (${east[0].d.w}-${east[0].d.l}), #1 West: ${west[0].team.name} (${west[0].d.w}-${west[0].d.l}).`,
+  });
+}
+
+function playSinglePostseasonGame(league, homeId, awayId, label, type = 'playin') {
+  const homeTeam = getTeamById(league, homeId);
+  const awayTeam = getTeamById(league, awayId);
+  const g = {
+    id: nextId('pg'),
+    seasonYear: league.seasonYear,
+    day: league.currentDay,
+    type,
+    label,
+    homeId,
+    awayId,
+    played: false,
+    homeScore: 0,
+    awayScore: 0,
+    ot: 0,
+  };
+  const sess = simulateGameInstant({ game: g, homeTeam, awayTeam, allPlayers: league.players });
+  commitGameResult(league, g, sess);
+  league.schedule.push(g);
+  return g;
+}
+
+export function simPlayInRound(league) {
+  if (league.phase !== 'playin' || !league.playIn) return;
+  for (const conf of ['East', 'West']) {
+    const pi = league.playIn[conf];
+    if (!pi.game78.played) {
+      const g = playSinglePostseasonGame(league, pi.game78.homeId, pi.game78.awayId, `${conf} Play-In 7v8`);
+      pi.game78.played = true;
+      pi.game78.score = `${g.awayScore}-${g.homeScore}`;
+      pi.game78.gameId = g.id;
+      pi.game78.winnerId = g.homeScore > g.awayScore ? g.homeId : g.awayId;
+      pi.game78.loserId = g.homeScore > g.awayScore ? g.awayId : g.homeId;
+      pi.seed7 = pi.game78.winnerId;
+    }
+    if (!pi.game910.played) {
+      const g = playSinglePostseasonGame(league, pi.game910.homeId, pi.game910.awayId, `${conf} Play-In 9v10`);
+      pi.game910.played = true;
+      pi.game910.score = `${g.awayScore}-${g.homeScore}`;
+      pi.game910.gameId = g.id;
+      pi.game910.winnerId = g.homeScore > g.awayScore ? g.homeId : g.awayId;
+      pi.game910.loserId = g.homeScore > g.awayScore ? g.awayId : g.homeId;
+    }
+    if (!pi.game8.played && pi.game78.played && pi.game910.played) {
+      pi.game8.homeId = pi.game78.loserId;
+      pi.game8.awayId = pi.game910.winnerId;
+      const g = playSinglePostseasonGame(league, pi.game8.homeId, pi.game8.awayId, `${conf} Play-In #8 Seed`);
+      pi.game8.played = true;
+      pi.game8.score = `${g.awayScore}-${g.homeScore}`;
+      pi.game8.gameId = g.id;
+      pi.game8.winnerId = g.homeScore > g.awayScore ? g.homeId : g.awayId;
+      pi.seed8 = pi.game8.winnerId;
+    }
+  }
+  startPlayoffs(league);
+}
+
+function makeSeries(id, round, conf, highId, lowId, highSeed, lowSeed) {
+  return {
+    id, round, conf, highId, lowId, highSeed, lowSeed,
+    highWins: 0, lowWins: 0, winnerId: null, games: [],
+  };
+}
+
+export function startPlayoffs(league) {
+  league.phase = 'playoffs';
+  const buildR1 = (conf) => {
+    const pi = league.playIn[conf];
+    const s = pi.seeds;
+    return [
+      makeSeries(`${conf}_R1_1`, 1, conf, s[0], pi.seed8, 1, 8),
+      makeSeries(`${conf}_R1_2`, 1, conf, s[3], s[4], 4, 5),
+      makeSeries(`${conf}_R1_3`, 1, conf, s[2], s[5], 3, 6),
+      makeSeries(`${conf}_R1_4`, 1, conf, s[1], pi.seed7, 2, 7),
+    ];
+  };
+  league.playoffs = {
+    round: 1,
+    rounds: {
+      1: [...buildR1('East'), ...buildR1('West')],
+      2: [],
+      3: [],
+      4: [],
+    },
+    championId: null,
+    runnerUpId: null,
+    finalsMvpId: null,
+  };
+}
+
+export function simPlayoffGameInSeries(league, seriesId) {
+  const po = league.playoffs;
+  if (!po) return null;
+  let target = null;
+  for (const r of [1, 2, 3, 4]) {
+    const f = po.rounds[r].find(s => s.id === seriesId);
+    if (f) { target = f; break; }
+  }
+  if (!target || target.winnerId) return null;
+
+  const gameNum = target.games.length + 1;
+  const highIsHome = [1, 2, 5, 7].includes(gameNum);
+  const homeId = highIsHome ? target.highId : target.lowId;
+  const awayId = highIsHome ? target.lowId : target.highId;
+  const g = playSinglePostseasonGame(league, homeId, awayId, `${target.conf} R${target.round} G${gameNum}`, 'playoff');
+  target.games.push({ gameId: g.id, homeId, awayId, homeScore: g.homeScore, awayScore: g.awayScore });
+  const winner = g.homeScore > g.awayScore ? homeId : awayId;
+  if (winner === target.highId) target.highWins += 1;
+  else target.lowWins += 1;
+  if (target.highWins === 4) target.winnerId = target.highId;
+  if (target.lowWins === 4) target.winnerId = target.lowId;
+
+  advancePlayoffRoundIfReady(league);
+  return g;
+}
+
+export function simPlayoffRound(league) {
+  const po = league.playoffs;
+  if (!po || league.phase !== 'playoffs') return;
+  const r = po.round;
+  for (const s of po.rounds[r]) {
+    while (!s.winnerId) {
+      simPlayoffGameInSeries(league, s.id);
+    }
+  }
+}
+
+export function simEntirePlayoffs(league) {
+  let safety = 0;
+  while (league.phase === 'playoffs' && safety < 6) {
+    simPlayoffRound(league);
+    safety++;
+  }
+}
+
+function advancePlayoffRoundIfReady(league) {
+  const po = league.playoffs;
+  const r = po.round;
+  const cur = po.rounds[r];
+  if (!cur.length || !cur.every(s => s.winnerId)) return;
+
+  if (r === 1) {
+    const east = cur.filter(s => s.conf === 'East');
+    const west = cur.filter(s => s.conf === 'West');
+    po.rounds[2] = [
+      makeSeries('East_R2_1', 2, 'East', east[0].winnerId, east[1].winnerId, 1, 4),
+      makeSeries('East_R2_2', 2, 'East', east[2].winnerId, east[3].winnerId, 3, 2),
+      makeSeries('West_R2_1', 2, 'West', west[0].winnerId, west[1].winnerId, 1, 4),
+      makeSeries('West_R2_2', 2, 'West', west[2].winnerId, west[3].winnerId, 3, 2),
+    ];
+    po.round = 2;
+  } else if (r === 2) {
+    const east = cur.filter(s => s.conf === 'East');
+    const west = cur.filter(s => s.conf === 'West');
+    po.rounds[3] = [
+      makeSeries('East_R3', 3, 'East', east[0].winnerId, east[1].winnerId, 1, 2),
+      makeSeries('West_R3', 3, 'West', west[0].winnerId, west[1].winnerId, 1, 2),
+    ];
+    po.round = 3;
+  } else if (r === 3) {
+    po.rounds[4] = [
+      makeSeries('Finals', 4, 'Finals', cur[0].winnerId, cur[1].winnerId, 1, 1),
+    ];
+    po.round = 4;
+  } else if (r === 4) {
+    const fin = cur[0];
+    const champId = fin.winnerId;
+    const runnerId = fin.highId === champId ? fin.lowId : fin.highId;
+    po.championId = champId;
+    po.runnerUpId = runnerId;
+    const champTeam = getTeamById(league, champId);
+    champTeam.championships = (champTeam.championships || 0) + 1;
+
+    // Finals MVP: highest playoff PPG+impact on champion
+    const champs = league.players.filter(p => p.teamId === champId && p.playoffStats?.gp > 0);
+    champs.sort((a, b) => {
+      const sa = a.playoffStats, sb = b.playoffStats;
+      return (sb.pts + sb.reb * 0.7 + sb.ast * 1.1) / sb.gp - (sa.pts + sa.reb * 0.7 + sa.ast * 1.1) / sa.gp;
+    });
+    po.finalsMvpId = champs[0]?.id || null;
+
+    league.news.unshift({
+      id: nextId('nw'),
+      day: league.currentDay,
+      cat: 'Champion',
+      text: `${champTeam.city} ${champTeam.name} win the ${league.seasonYear} Championship! Finals MVP: ${champs[0]?.name || '—'}.`,
+    });
+
+    finalizeAwardsAndArchive(league);
+    league.phase = 'awards';
+  }
+}
+
+// ===== TRADE ENGINE =====
+
+export function evaluateTrade(league, teamAId, teamBId, outAPlayerIds = [], outBPlayerIds = [], outAPickIds = [], outBPickIds = []) {
+  const teamA = getTeamById(league, teamAId);
+  const teamB = getTeamById(league, teamBId);
+  if (!teamA || !teamB || teamAId === teamBId) {
+    return { valid: false, accepted: false, reason: 'Select two distinct teams.' };
+  }
+  if (league.phase === 'regular' && league.currentDay > TRADE_DEADLINE_DAY) {
+    return { valid: false, accepted: false, reason: 'Trade deadline has passed for this season.' };
+  }
+
+  const outA = league.players.filter(p => outAPlayerIds.includes(p.id) && p.teamId === teamAId);
+  const outB = league.players.filter(p => outBPlayerIds.includes(p.id) && p.teamId === teamBId);
+  const picksA = league.draftPicks.filter(pk => outAPickIds.includes(pk.id) && pk.ownerTeamId === teamAId);
+  const picksB = league.draftPicks.filter(pk => outBPickIds.includes(pk.id) && pk.ownerTeamId === teamBId);
+
+  if (outA.length + picksA.length === 0 || outB.length + picksB.length === 0) {
+    return { valid: false, accepted: false, reason: 'Add assets from both teams to propose a trade.' };
+  }
+
+  const salOutA = outA.reduce((s, p) => s + (p.contract?.salary || 0), 0);
+  const salOutB = outB.reduce((s, p) => s + (p.contract?.salary || 0), 0);
+  const payA = getTeamPayroll(league.players, teamAId);
+  const payB = getTeamPayroll(league.players, teamBId);
+  const newPayA = payA - salOutA + salOutB;
+  const newPayB = payB - salOutB + salOutA;
+
+  // Roster limits (allow flex during offseason)
+  const countA = league.players.filter(p => p.teamId === teamAId).length - outA.length + outB.length;
+  const countB = league.players.filter(p => p.teamId === teamBId).length - outB.length + outA.length;
+  const capErrors = [];
+  if (countA > CAP.ROSTER_MAX || countB > CAP.ROSTER_MAX) capErrors.push(`Rosters cannot exceed ${CAP.ROSTER_MAX} players.`);
+  if (league.phase === 'regular' && (countA < 10 || countB < 10)) capErrors.push('Rosters must retain at least 10 players.');
+
+  // NBA-inspired salary matching (125% + $2.5M when over soft cap)
+  if (newPayA > CAP.SALARY_CAP && salOutB > salOutA * 1.25 + 3.0) {
+    capErrors.push(`${teamA.abbr} must send out more salary (max incoming $${(salOutA * 1.25 + 3).toFixed(1)}M).`);
+  }
+  if (newPayB > CAP.SALARY_CAP && salOutA > salOutB * 1.25 + 3.0) {
+    capErrors.push(`${teamB.abbr} must send out more salary (max incoming $${(salOutB * 1.25 + 3).toFixed(1)}M).`);
+  }
+
+  // Value calculation from teamB's perspective (AI side)
+  const valInForB = outA.reduce((s, p) => s + calcPlayerTradeValue(p, teamB.status), 0) +
+                    picksA.reduce((s, pk) => s + calcPickTradeValue(pk, league.teams, league.seasonYear), 0);
+  const valOutForB = outB.reduce((s, p) => s + calcPlayerTradeValue(p, teamB.status), 0) +
+                     picksB.reduce((s, pk) => s + calcPickTradeValue(pk, league.teams, league.seasonYear), 0);
+
+  const ratio = valOutForB > 0 ? valInForB / valOutForB : 1.5;
+  const accepted = capErrors.length === 0 && ratio >= 0.96;
+
+  let reason = capErrors[0] || '';
+  if (!reason) {
+    if (ratio >= 1.15) reason = `${teamB.name} love this package and would accept immediately.`;
+    else if (ratio >= 0.96) reason = `Fair value for ${teamB.name} (${teamB.status}). They agree to the deal!`;
+    else if (ratio >= 0.80) reason = `Close! ${teamB.name} want slightly more value (add a pick or upgrade talent).`;
+    else reason = `${teamB.name} decline — incoming value falls short of what they're giving up.`;
+  }
+
+  return {
+    valid: capErrors.length === 0,
+    accepted,
+    reason,
+    salOutA, salOutB,
+    newPayA, newPayB,
+    valInForB, valOutForB,
+    ratio,
+    outA, outB, picksA, picksB,
+  };
+}
+
+export function executeTrade(league, evalRes, teamAId, teamBId) {
+  if (!evalRes.valid) return false;
+  evalRes.outA.forEach(p => { p.teamId = teamBId; p.contract.birdYears = 0; });
+  evalRes.outB.forEach(p => { p.teamId = teamAId; p.contract.birdYears = 0; });
+  evalRes.picksA.forEach(pk => { pk.ownerTeamId = teamBId; });
+  evalRes.picksB.forEach(pk => { pk.ownerTeamId = teamAId; });
+
+  autoAssignRotation(league.players.filter(p => p.teamId === teamAId));
+  autoAssignRotation(league.players.filter(p => p.teamId === teamBId));
+
+  const tA = getTeamById(league, teamAId);
+  const tB = getTeamById(league, teamBId);
+  const descA = [...evalRes.outA.map(p => p.name), ...evalRes.picksA.map(pk => `${pk.year} R${pk.round} (${pk.originalTeamId})`)].join(', ');
+  const descB = [...evalRes.outB.map(p => p.name), ...evalRes.picksB.map(pk => `${pk.year} R${pk.round} (${pk.originalTeamId})`)].join(', ');
+
+  league.tradeLog.unshift({
+    id: nextId('tr'),
+    day: league.currentDay,
+    year: league.seasonYear,
+    teamAId, teamBId,
+    descA, descB,
+  });
+  league.news.unshift({
+    id: nextId('nw'),
+    day: league.currentDay,
+    cat: 'Trade',
+    text: `BLOCKBUSTER: ${tA.abbr} sends ${descA} to ${tB.abbr} for ${descB}.`,
+  });
+  return true;
+}
+
+export function findTradeOffers(league, userPlayerId) {
+  const userP = league.players.find(p => p.id === userPlayerId);
+  if (!userP || userP.teamId !== league.userTeamId) return [];
+  const offers = [];
+  const mySal = userP.contract?.salary || 0;
+
+  for (const t of league.teams) {
+    if (t.id === league.userTeamId) continue;
+    const tVal = calcPlayerTradeValue(userP, t.status);
+    const roster = league.players.filter(p => p.teamId === t.id).sort((a, b) => b.ovr - a.ovr);
+    // Find a similar-salary player or combo
+    const match = roster.find(c => {
+      const s = c.contract?.salary || 0;
+      const val = calcPlayerTradeValue(c, t.status);
+      return Math.abs(s - mySal) <= Math.max(8, mySal * 0.4) && val >= tVal * 0.72 && val <= tVal * 1.1;
+    });
+    const tPick = league.draftPicks.find(pk => pk.ownerTeamId === t.id && pk.round === 1 && pk.year <= league.seasonYear + 2);
+    if (match) {
+      const outB = [match.id];
+      const pksB = (calcPlayerTradeValue(match, t.status) < tVal * 0.9 && tPick) ? [tPick.id] : [];
+      const ev = evaluateTrade(league, league.userTeamId, t.id, [userPlayerId], outB, [], pksB);
+      if (ev.valid && ev.ratio >= 0.92) {
+        offers.push({
+          teamId: t.id,
+          team: t,
+          playersIn: [match],
+          picksIn: pksB.map(id => league.draftPicks.find(pk => pk.id === id)),
+          eval: ev,
+        });
+      }
+    }
+  }
+  return offers.sort((a, b) => b.eval.valOutForB - a.eval.valOutForB).slice(0, 6);
+}
+
+function runMinorAITrade(league) {
+  const buyers = league.teams.filter(t => t.id !== league.userTeamId && (t.status === 'Contender' || t.status === 'Buyer'));
+  const sellers = league.teams.filter(t => t.id !== league.userTeamId && t.status === 'Rebuilder');
+  if (!buyers.length || !sellers.length) return;
+  const b = pick(buyers);
+  const s = pick(sellers);
+  const vet = league.players.filter(p => p.teamId === s.id && p.age >= 28 && p.ovr >= 74 && p.ovr <= 84)[0];
+  const filler = league.players.filter(p => p.teamId === b.id && p.age <= 26 && p.ovr >= 68 && p.ovr <= 79 && Math.abs((p.contract?.salary || 0) - (vet?.contract?.salary || 0)) < 10)[0];
+  const pk = league.draftPicks.find(p => p.ownerTeamId === b.id && p.round === 1 && p.year >= league.seasonYear);
+  if (vet && filler && pk) {
+    const ev = evaluateTrade(league, b.id, s.id, [filler.id], [vet.id], [pk.id], []);
+    if (ev.valid) executeTrade(league, ev, b.id, s.id);
+  }
+}
+
+// ===== OFFSEASON: AWARDS -> LOTTERY -> DRAFT -> FREE AGENCY -> PROGRESSION =====
+
+export function finalizeAwardsAndArchive(league) {
+  const ladders = calcAwardLadders(league);
+  const awards = {
+    mvpId: ladders.mvp[0]?.player.id || null,
+    dpoyId: ladders.dpoy[0]?.player.id || null,
+    royId: ladders.roy[0]?.player.id || null,
+    smoyId: ladders.smoy[0]?.player.id || null,
+    mipId: ladders.mip[0]?.player.id || null,
+    allNbaIds: ladders.allNba.slice(0, 15).map(x => x.player.id),
+    finalsMvpId: league.playoffs?.finalsMvpId || null,
+    championId: league.playoffs?.championId || null,
+  };
+  league.awardsThisYear = awards;
+
+  // Stamp awards on players & archive season stats into careerStats
+  const stamp = (pid, label) => {
+    const p = league.players.find(x => x.id === pid);
+    if (p) p.awards.push(`${league.seasonYear} ${label}`);
+  };
+  if (awards.mvpId) stamp(awards.mvpId, 'MVP');
+  if (awards.dpoyId) stamp(awards.dpoyId, 'DPOY');
+  if (awards.royId) stamp(awards.royId, 'ROY');
+  if (awards.smoyId) stamp(awards.smoyId, '6MOY');
+  if (awards.mipId) stamp(awards.mipId, 'MIP');
+  if (awards.finalsMvpId) stamp(awards.finalsMvpId, 'Finals MVP');
+  awards.allNbaIds.slice(0, 5).forEach(id => stamp(id, 'All-NBA 1st'));
+
+  for (const p of league.players) {
+    if (p.seasonStats && p.seasonStats.gp > 0) {
+      p.careerStats.push({
+        year: league.seasonYear,
+        teamId: p.teamId,
+        gp: p.seasonStats.gp,
+        min: p.seasonStats.min,
+        pts: p.seasonStats.pts,
+        reb: p.seasonStats.reb,
+        ast: p.seasonStats.ast,
+        stl: p.seasonStats.stl,
+        blk: p.seasonStats.blk,
+        tov: p.seasonStats.tov,
+        fgm: p.seasonStats.fgm,
+        fga: p.seasonStats.fga,
+        tpm: p.seasonStats.tpm,
+        tpa: p.seasonStats.tpa,
+        ftm: p.seasonStats.ftm,
+        fta: p.seasonStats.fta,
+      });
+    }
+  }
+
+  // Record league history
+  league.history.unshift({
+    year: league.seasonYear,
+    championId: league.playoffs?.championId,
+    runnerUpId: league.playoffs?.runnerUpId,
+    finalsMvpId: league.playoffs?.finalsMvpId,
+    mvpId: awards.mvpId,
+    dpoyId: awards.dpoyId,
+    royId: awards.royId,
+    smoyId: awards.smoyId,
+    mipId: awards.mipId,
+  });
+}
+
+export function advanceToLottery(league) {
+  league.phase = 'lottery';
+  league.lotteryResults = null;
+}
+
+export function runDraftLottery(league) {
+  // Bottom 14 teams by record (worst -> best)
+  const overall = [...league.teams]
+    .sort((a, b) => {
+      const wpA = a.record.wins / Math.max(1, a.record.wins + a.record.losses);
+      const wpB = b.record.wins / Math.max(1, b.record.wins + b.record.losses);
+      return wpA - wpB;
+    });
+  const lotteryPool = overall.slice(0, 14).map((t, i) => ({
+    teamId: t.id,
+    team: t,
+    origRank: i + 1,
+    odds: LOTTERY_ODDS[i] / 10,
+  }));
+
+  // Draw top 4 weighted
+  const winners = [];
+  const avail = [...lotteryPool];
+  for (let slot = 0; slot < 4; slot++) {
+    const sum = avail.reduce((s, x) => s + x.odds, 0);
+    let r = Math.random() * sum;
+    let idx = 0;
+    for (let i = 0; i < avail.length; i++) {
+      r -= avail[i].odds;
+      if (r <= 0) { idx = i; break; }
+    }
+    winners.push(avail.splice(idx, 1)[0]);
+  }
+  const restLottery = avail; // sorted worst-to-best
+  const final14 = [...winners, ...restLottery];
+  const playoffTeams = overall.slice(14); // 15..30
+
+  const orderR1 = [...final14.map(x => x.teamId), ...playoffTeams.map(t => t.id)];
+  const orderR2 = overall.map(t => t.id);
+
+  // Map pick ownership using traded picks!
+  const draftOrder = [];
+  orderR1.forEach((origId, idx) => {
+    const pk = league.draftPicks.find(p => p.year === league.seasonYear && p.round === 1 && p.originalTeamId === origId);
+    draftOrder.push({ pick: idx + 1, round: 1, originalTeamId: origId, teamId: pk ? pk.ownerTeamId : origId, selectedId: null });
+  });
+  orderR2.forEach((origId, idx) => {
+    const pk = league.draftPicks.find(p => p.year === league.seasonYear && p.round === 2 && p.originalTeamId === origId);
+    draftOrder.push({ pick: 31 + idx, round: 2, originalTeamId: origId, teamId: pk ? pk.ownerTeamId : origId, selectedId: null });
+  });
+
+  league.lotteryResults = final14.map((x, idx) => ({
+    slot: idx + 1,
+    teamId: x.teamId,
+    origRank: x.origRank,
+    delta: x.origRank - (idx + 1),
+    odds: x.odds,
+  }));
+  league.draftOrder = draftOrder;
+  league.draftPickIndex = 0;
+  return league.lotteryResults;
+}
+
+export function startDraft(league) {
+  if (!league.draftOrder) runDraftLottery(league);
+  league.phase = 'draft';
+}
+
+export function scoutProspect(league, prospectId, cost = 3) {
+  if ((league.scoutingPoints || 0) < cost) return false;
+  const p = league.draftClass.find(x => x.id === prospectId);
+  if (!p || p.scoutLevel >= 5) return false;
+  league.scoutingPoints -= cost;
+  p.scoutLevel = Math.min(5, (p.scoutLevel || 1) + 2);
+  return true;
+}
+
+function rookieScaleSalary(pickNum) {
+  if (pickNum === 1) return 12.6;
+  if (pickNum <= 5) return Math.round((12.6 - (pickNum - 1) * 1.15) * 10) / 10;
+  if (pickNum <= 14) return Math.round((7.8 - (pickNum - 5) * 0.44) * 10) / 10;
+  if (pickNum <= 30) return Math.round((3.8 - (pickNum - 14) * 0.08) * 10) / 10;
+  return CAP.MIN_SALARY;
+}
+
+export function makeDraftSelection(league, prospectId) {
+  if (league.phase !== 'draft' || !league.draftOrder) return null;
+  const slot = league.draftOrder[league.draftPickIndex];
+  if (!slot) return null;
+  const idx = league.draftClass.findIndex(p => p.id === prospectId);
+  if (idx < 0) return null;
+
+  const prospect = league.draftClass.splice(idx, 1)[0];
+  prospect.teamId = slot.teamId;
+  prospect.draftYear = league.seasonYear;
+  prospect.draftPick = slot.pick;
+  prospect.scoutLevel = 5;
+  prospect.contract = {
+    salary: rookieScaleSalary(slot.pick),
+    yearsLeft: slot.round === 1 ? 4 : 2,
+    option: slot.round === 1 ? 'Team' : null,
+    birdYears: 0,
+  };
+  prospect.seasonStats = emptyStatsLine();
+  prospect.playoffStats = emptyStatsLine();
+  league.players.push(prospect);
+  slot.selectedId = prospect.id;
+  slot.selectedName = prospect.name;
+  slot.selectedPos = prospect.pos;
+  slot.selectedOvr = prospect.ovr;
+  league.draftPickIndex += 1;
+
+  if (slot.pick <= 5 || slot.teamId === league.userTeamId) {
+    league.news.unshift({
+      id: nextId('nw'),
+      day: league.currentDay,
+      cat: 'Draft',
+      text: `Pick #${slot.pick}: ${slot.teamId} selects ${prospect.name} (${prospect.pos}, ${prospect.archetype})!`,
+    });
+  }
+
+  if (league.draftPickIndex >= league.draftOrder.length) {
+    advanceToFreeAgency(league);
+  }
+  return prospect;
+}
+
+export function simNextDraftPick(league) {
+  if (league.phase !== 'draft' || !league.draftOrder) return null;
+  const slot = league.draftOrder[league.draftPickIndex];
+  if (!slot || !league.draftClass.length) return null;
+  // CPU picks BPA weighted slightly by position need + scouting noise
+  const roster = league.players.filter(p => p.teamId === slot.teamId);
+  const scored = league.draftClass.map(p => {
+    const samePos = roster.filter(r => r.pos === p.pos).length;
+    const needBonus = samePos <= 1 ? 3 : samePos >= 4 ? -3 : 0;
+    return { p, score: p.ovr * 0.55 + p.potential * 0.45 + needBonus + gauss(0, 2.2) };
+  }).sort((a, b) => b.score - a.score);
+  return makeDraftSelection(league, scored[0].p.id);
+}
+
+export function simUntilUserPick(league) {
+  let safety = 0;
+  while (league.phase === 'draft' && safety < 65) {
+    const slot = league.draftOrder?.[league.draftPickIndex];
+    if (!slot || slot.teamId === league.userTeamId) break;
+    simNextDraftPick(league);
+    safety++;
+  }
+}
+
+export function simRemainingDraft(league) {
+  let safety = 0;
+  while (league.phase === 'draft' && safety < 65) {
+    simNextDraftPick(league);
+    safety++;
+  }
+}
+
+export function advanceToFreeAgency(league) {
+  // Advance contracts by 1 year & release expiring contracts into Free Agency!
+  const released = [];
+  for (const p of league.players) {
+    if (!p.teamId) continue;
+    p.contract.yearsLeft = Math.max(0, (p.contract.yearsLeft || 1) - 1);
+    p.contract.birdYears = (p.contract.birdYears || 0) + 1;
+    if (p.contract.yearsLeft === 0) {
+      released.push(p);
+      p.teamId = null;
+      p.contract.salary = 0;
+      p.askingSalary = estimateFairSalary(p.ovr, p.age, p.potential);
+    }
+  }
+  // Also price existing unsigned FAs
+  league.players.filter(p => !p.teamId).forEach(p => {
+    p.askingSalary = estimateFairSalary(p.ovr, p.age, p.potential);
+  });
+
+  league.news.unshift({
+    id: nextId('nw'),
+    day: league.currentDay,
+    cat: 'Free Agency',
+    text: `Free Agency is open! ${released.length} veterans hit the open market.`,
+  });
+  league.phase = 'freeagency';
+  league.faDay = 1;
+}
+
+export function calcFreeAgentInterest(league, player, teamId, offeredSalary, years) {
+  const team = getTeamById(league, teamId);
+  if (!team) return { score: 0, willSign: false };
+  const ask = player.askingSalary || estimateFairSalary(player.ovr, player.age, player.potential);
+  const moneyRatio = offeredSalary / Math.max(CAP.MIN_SALARY, ask);
+  const winFactor = (team.record.wins / Math.max(1, team.record.wins + team.record.losses)) * 20;
+  const marketFactor = ((team.market || 65) / 100) * 10;
+  const yearsBonus = (player.age >= 30 ? years * 2.5 : (years === 3 || years === 4 ? 5 : 1));
+  const score = clamp(Math.round(moneyRatio * 68 + winFactor + marketFactor + yearsBonus - 10), 5, 100);
+  return {
+    score,
+    asking: ask,
+    willSign: moneyRatio >= 0.92 && score >= 66,
+    label: score >= 82 ? 'Very Interested' : score >= 66 ? 'Likely to Sign' : score >= 50 ? 'On the Fence' : 'Wants More',
+  };
+}
+
+export function offerFreeAgentContract(league, playerId, salary, years) {
+  const p = league.players.find(x => x.id === playerId && !x.teamId);
+  if (!p) return { ok: false, msg: 'Player is no longer available.' };
+  const teamId = league.userTeamId;
+  const rosterCount = league.players.filter(x => x.teamId === teamId).length;
+  if (rosterCount >= CAP.ROSTER_MAX) return { ok: false, msg: `Roster full (${CAP.ROSTER_MAX} max). Waive a player first.` };
+  const payroll = getTeamPayroll(league.players, teamId);
+  const overCap = payroll + salary > CAP.SALARY_CAP;
+  if (overCap && salary > CAP.MLE && p.contract.birdYears < 2) {
+    return { ok: false, msg: `Over cap! Max offer without Bird Rights is MLE ($${CAP.MLE.toFixed(1)}M) or minimum.` };
+  }
+
+  const interest = calcFreeAgentInterest(league, p, teamId, salary, years);
+  if (interest.willSign) {
+    p.teamId = teamId;
+    p.contract = { salary: Math.round(salary * 10) / 10, yearsLeft: years, option: null, birdYears: 0 };
+    p.morale = 90;
+    autoAssignRotation(league.players.filter(x => x.teamId === teamId));
+    league.news.unshift({
+      id: nextId('nw'),
+      day: league.currentDay,
+      cat: 'Signing',
+      text: `${teamId} signs ${p.name} (${p.pos}, ${p.ovr} OVR) — ${years}yr / $${(salary * years).toFixed(1)}M.`,
+    });
+    return { ok: true, msg: `${p.name} accepted your offer and signed!` };
+  }
+  return { ok: false, msg: `${p.name} declined (${interest.label}). Wants closer to $${interest.asking.toFixed(1)}M/yr.` };
+}
+
+export function waivePlayer(league, playerId) {
+  const p = league.players.find(x => x.id === playerId && x.teamId === league.userTeamId);
+  if (!p) return false;
+  const rosterCount = league.players.filter(x => x.teamId === league.userTeamId).length;
+  if (rosterCount <= 10) return false;
+  p.teamId = null;
+  p.contract = { salary: 0, yearsLeft: 0, option: null, birdYears: 0 };
+  p.askingSalary = estimateFairSalary(p.ovr, p.age, p.potential);
+  autoAssignRotation(league.players.filter(x => x.teamId === league.userTeamId));
+  return true;
+}
+
+export function extendPlayerContract(league, playerId, salary, years) {
+  const p = league.players.find(x => x.id === playerId && x.teamId === league.userTeamId);
+  if (!p) return { ok: false, msg: 'Player not found.' };
+  const ask = estimateFairSalary(p.ovr, p.age, p.potential);
+  if (salary < ask * 0.9) return { ok: false, msg: `${p.name} wants at least $${(ask * 0.92).toFixed(1)}M/yr to extend.` };
+  p.contract.salary = Math.round(salary * 10) / 10;
+  p.contract.yearsLeft = years;
+  p.morale = Math.min(100, (p.morale ?? 80) + 12);
+  return { ok: true, msg: `${p.name} signed a ${years}-year extension ($${salary.toFixed(1)}M/yr)!` };
+}
+
+export function simFreeAgencyAI(league) {
+  // AI teams aggressively fill rosters and sign top remaining FAs
+  const freeAgents = league.players.filter(p => !p.teamId).sort((a, b) => b.ovr - a.ovr);
+  let signed = 0;
+  for (const fa of freeAgents) {
+    if (fa.ovr < 68 && Math.random() < 0.5) continue;
+    const suitors = league.teams
+      .filter(t => t.id !== league.userTeamId)
+      .filter(t => league.players.filter(x => x.teamId === t.id).length < CAP.ROSTER_MAX)
+      .sort((a, b) => getTeamPayroll(league.players, a.id) - getTeamPayroll(league.players, b.id));
+    if (!suitors.length) break;
+    const pickTeam = suitors[randInt(0, Math.min(5, suitors.length - 1))];
+    const sal = Math.min(fa.askingSalary || CAP.MIN_SALARY, Math.max(CAP.MIN_SALARY, CAP.SALARY_CAP - getTeamPayroll(league.players, pickTeam.id) > 6 ? fa.askingSalary : CAP.MIN_SALARY));
+    fa.teamId = pickTeam.id;
+    fa.contract = { salary: Math.round(sal * 10) / 10, yearsLeft: randInt(1, fa.age <= 27 ? 3 : 2), option: null, birdYears: 0 };
+    signed++;
+    if (fa.ovr >= 80) {
+      league.news.unshift({ id: nextId('nw'), day: league.currentDay, cat: 'Signing', text: `${pickTeam.name} sign free agent ${fa.name} (${fa.ovr} OVR) at $${fa.contract.salary.toFixed(1)}M/yr.` });
+    }
+    if (signed >= 24) break;
+  }
+
+  // Ensure every AI team has at least 12 players
+  for (const t of league.teams) {
+    const r = league.players.filter(x => x.teamId === t.id);
+    let need = CAP.ROSTER_MIN - r.length;
+    while (need > 0) {
+      const filler = league.players.find(x => !x.teamId);
+      if (filler) {
+        filler.teamId = t.id;
+        filler.contract = { salary: CAP.MIN_SALARY, yearsLeft: 1, option: null, birdYears: 0 };
+      } else {
+        const np = generatePlayer({ targetOvr: randInt(61, 68), age: randInt(21, 28), teamId: t.id, seasonYear: league.seasonYear });
+        np.contract = { salary: CAP.MIN_SALARY, yearsLeft: 1, option: null, birdYears: 0 };
+        league.players.push(np);
+      }
+      need--;
+    }
+    if (t.id !== league.userTeamId) autoAssignRotation(league.players.filter(x => x.teamId === t.id));
+  }
+
+  league.faDay = (league.faDay || 1) + 1;
+  return signed;
+}
+
+export function runProgressionAndStartNextSeason(league) {
+  const newYear = league.seasonYear + 1;
+  const teamMap = new Map(league.teams.map(t => [t.id, t]));
+  const progressionLog = [];
+
+  // Process retirements & aging / training progression
+  league.players = league.players.filter(p => {
+    p.age += 1;
+    // Prune unsigned low-rated veterans so league pool stays crisp (~450-485)
+    if (!p.teamId && p.ovr < 69 && p.age >= 24) return false;
+    // Retire older declining vets
+    if (p.age >= 38 || (p.age >= 35 && p.ovr <= 68 && Math.random() < 0.55) || (p.age >= 36 && Math.random() < 0.35)) {
+      if (p.ovr >= 78 || p.awards?.length > 0) {
+        league.news.unshift({ id: nextId('nw'), day: 0, cat: 'Retirement', text: `${p.name} retires at age ${p.age} after a storied career.` });
+      }
+      return false;
+    }
+
+    const oldOvr = p.ovr;
+    const team = p.teamId ? teamMap.get(p.teamId) : null;
+    const devBonus = team ? ((team.coach?.devRating ?? 75) - 75) * 0.08 : 0;
+    let delta = 0;
+
+    if (p.age <= 22) delta = Math.max(0.5, (p.potential - p.ovr) * 0.28 + gauss(1.2, 1.5) + devBonus);
+    else if (p.age <= 25) delta = (p.potential - p.ovr) * 0.2 + gauss(0.6, 1.4) + devBonus;
+    else if (p.age <= 29) delta = gauss(0.0, 1.2);
+    else if (p.age <= 32) delta = gauss(-1.3, 1.2);
+    else delta = gauss(-2.8, 1.5);
+
+    const d = Math.round(clamp(delta, -7, 8));
+    const focus = p.trainingFocus || 'Balanced';
+    const focusKeys = {
+      '3-Point Shooting': ['three', 'ft', 'mid'],
+      'Slash & Finish': ['layup', 'close', 'vert'],
+      'Playmaking': ['pass', 'handle', 'offIQ'],
+      'Perimeter Defense': ['perimD', 'steal', 'defIQ'],
+      'Rim Protection': ['intD', 'block', 'drb'],
+      'Physical Conditioning': ['speed', 'stamina', 'strength'],
+    }[focus] || [];
+
+    for (const k of Object.keys(p.attrs)) {
+      const fBoost = focusKeys.includes(k) && p.age <= 29 ? 2 : 0;
+      const agedSpeed = (k === 'speed' || k === 'vert') && p.age >= 30 ? -1 : 0;
+      p.attrs[k] = clamp(Math.round(p.attrs[k] + d + fBoost + agedSpeed + rand(-1, 1)), 32, 99);
+    }
+
+    p.ovr = calcOverall(p.attrs, p.pos);
+    p.potential = Math.max(p.ovr, p.potential - (p.age >= 26 ? 1 : 0));
+    p.archetype = detectArchetype(p.attrs, p.pos);
+    p.badges = deriveBadges(p.attrs, p.ovr);
+    p.seasonStats = emptyStatsLine();
+    p.playoffStats = emptyStatsLine();
+    p.shotLog = [];
+    p.injury = null;
+    p.fatigue = 0;
+
+    if (p.teamId === league.userTeamId || Math.abs(p.ovr - oldOvr) >= 4) {
+      progressionLog.push({ id: p.id, name: p.name, teamId: p.teamId, pos: p.pos, age: p.age, oldOvr, newOvr: p.ovr, diff: p.ovr - oldOvr });
+    }
+    return true;
+  });
+
+  // Reset team records & stats
+  league.teams.forEach(t => {
+    t.record = { wins: 0, losses: 0, homeW: 0, homeL: 0, awayW: 0, awayL: 0, confW: 0, confL: 0, streak: 0, last10: [] };
+    t.stats = {
+      gp: 0, ptsFor: 0, ptsAgainst: 0, poss: 0,
+      fgm: 0, fga: 0, tpm: 0, tpa: 0, ftm: 0, fta: 0,
+      oreb: 0, dreb: 0, reb: 0, ast: 0, stl: 0, blk: 0, tov: 0, pf: 0,
+      oppFgm: 0, oppFga: 0, oppTpm: 0, oppTpa: 0, oppFtm: 0, oppFta: 0,
+      oppOreb: 0, oppDreb: 0, oppTov: 0,
+    };
+    autoAssignRotation(league.players.filter(p => p.teamId === t.id));
+  });
+
+  // Add future picks (+3 years out) and prune expired picks
+  league.draftPicks = league.draftPicks.filter(pk => pk.year > league.seasonYear);
+  const futureYear = newYear + 3;
+  league.teams.forEach(t => {
+    league.draftPicks.push({ id: `pk_${futureYear}_1_${t.id}`, year: futureYear, round: 1, originalTeamId: t.id, ownerTeamId: t.id });
+    league.draftPicks.push({ id: `pk_${futureYear}_2_${t.id}`, year: futureYear, round: 2, originalTeamId: t.id, ownerTeamId: t.id });
+  });
+
+  league.seasonYear = newYear;
+  league.currentDay = 1;
+  league.phase = 'regular';
+  league.schedule = generateBalancedSchedule(league.teams, newYear);
+  league.playIn = null;
+  league.playoffs = null;
+  league.draftClass = generateDraftClass(newYear, 64);
+  league.scoutingPoints = 30;
+  league.lotteryResults = null;
+  league.draftOrder = null;
+  league.draftPickIndex = 0;
+  league.awardsThisYear = null;
+  league.lastProgression = progressionLog
+    .filter(x => x.teamId === league.userTeamId)
+    .sort((a, b) => b.diff - a.diff);
+
+  league.news.unshift({
+    id: nextId('nw'),
+    day: 1,
+    cat: 'Season',
+    text: `Welcome to the ${newYear}–${(newYear + 1).toString().slice(-2)} season! Training camp wrapped and tip-off awaits.`,
+  });
+  return league.lastProgression;
+}

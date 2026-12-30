@@ -1,0 +1,352 @@
+// Advanced basketball analytics, box score metrics, Four Factors, award ladders, scouting, and cap helpers
+
+import { CAP } from './constants.js';
+
+export function safeDiv(a, b, fallback = 0) {
+  return b > 0 ? a / b : fallback;
+}
+
+export function fmtPct(val, digits = 1) {
+  if (!Number.isFinite(val)) return '0.0';
+  return (val * 100).toFixed(digits);
+}
+
+export function fmtNum(val, digits = 1) {
+  if (!Number.isFinite(val)) return '0.0';
+  return val.toFixed(digits);
+}
+
+export function fmtMoney(millions) {
+  if (!Number.isFinite(millions)) return '$0.0M';
+  const sign = millions < 0 ? '-' : '';
+  return `${sign}$${Math.abs(millions).toFixed(1)}M`;
+}
+
+export function fmtHeight(inches) {
+  const ft = Math.floor(inches / 12);
+  const rem = inches % 12;
+  return `${ft}'${rem}"`;
+}
+
+export function ovrClass(ovr) {
+  if (ovr >= 90) return 'ovr-elite';
+  if (ovr >= 83) return 'ovr-star';
+  if (ovr >= 76) return 'ovr-starter';
+  if (ovr >= 68) return 'ovr-role';
+  return 'ovr-raw';
+}
+
+export function getTeamPayroll(players, teamId) {
+  return players
+    .filter(p => p.teamId === teamId)
+    .reduce((sum, p) => sum + (p.contract?.salary || 0), 0);
+}
+
+export function getTeamRoster(players, teamId) {
+  return players
+    .filter(p => p.teamId === teamId)
+    .sort((a, b) => (a.rotation?.order ?? 99) - (b.rotation?.order ?? 99) || b.ovr - a.ovr);
+}
+
+export function getTeamOverall(players, teamId) {
+  const r = getTeamRoster(players, teamId).sort((a, b) => b.ovr - a.ovr);
+  if (!r.length) return 60;
+  const top8 = r.slice(0, 8);
+  const weights = [0.22, 0.18, 0.15, 0.12, 0.11, 0.09, 0.07, 0.06];
+  let sum = 0, wsum = 0;
+  top8.forEach((p, i) => {
+    sum += p.ovr * weights[i];
+    wsum += weights[i];
+  });
+  return Math.round(sum / wsum);
+}
+
+// Compute Game Score (Hollinger) for a single game line
+export function calcGameScore(s) {
+  if (!s) return 0;
+  return (
+    s.pts +
+    0.4 * s.fgm -
+    0.7 * s.fga -
+    0.4 * (s.fta - s.ftm) +
+    0.7 * s.oreb +
+    0.3 * s.dreb +
+    s.stl +
+    0.7 * s.ast +
+    0.7 * s.blk -
+    0.4 * s.pf -
+    s.tov
+  );
+}
+
+export function calcSeasonDerived(s, teamStats = null) {
+  const gp = Math.max(0, s.gp || 0);
+  const min = s.min || 0;
+  const fgPct = safeDiv(s.fgm, s.fga);
+  const tpPct = safeDiv(s.tpm, s.tpa);
+  const ftPct = safeDiv(s.ftm, s.fta);
+  const tsa = s.fga + 0.44 * s.fta;
+  const tsPct = safeDiv(s.pts, 2 * tsa);
+  const efgPct = safeDiv(s.fgm + 0.5 * s.tpm, s.fga);
+  const tpar = safeDiv(s.tpa, s.fga);
+  const ftr = safeDiv(s.fta, s.fga);
+  const tovPct = safeDiv(s.tov, s.fga + 0.44 * s.fta + s.tov);
+  const astTo = safeDiv(s.ast, Math.max(0.5, s.tov));
+
+  const teamMin = teamStats ? Math.max(1, teamStats.gp * 240) : Math.max(min * 5, 1);
+  const teamPlays = teamStats ? (teamStats.fga + 0.44 * teamStats.fta + teamStats.tov) : Math.max(1, (s.fga + 0.44 * s.fta + s.tov) * 5);
+  const teamFgm = teamStats ? teamStats.fgm : Math.max(1, s.fgm * 5);
+  const teamReb = teamStats ? (teamStats.oreb + teamStats.dreb) : Math.max(1, s.reb * 5);
+  const oppReb = teamStats ? (teamStats.oppOreb + teamStats.oppDreb) : teamReb;
+  const oppFga = teamStats ? Math.max(1, teamStats.oppFga - teamStats.oppTpa) : Math.max(1, teamPlays * 0.55);
+  const oppPoss = teamStats ? Math.max(1, teamStats.poss) : Math.max(1, teamPlays);
+
+  // Usage %
+  const usgPct = min > 0
+    ? safeDiv(100 * (s.fga + 0.44 * s.fta + s.tov) * (teamMin / 5), min * teamPlays) / 100
+    : 0;
+  // Assist %
+  const astDenom = (min / (teamMin / 5)) * teamFgm - s.fgm;
+  const astPct = astDenom > 0.5 ? Math.min(0.65, Math.max(0, safeDiv(s.ast, astDenom))) : 0;
+  // Rebound percentages
+  const orbPct = min > 0 && teamStats ? Math.min(0.32, safeDiv(s.oreb * (teamMin / 5), min * (teamStats.oreb + teamStats.oppDreb))) : 0;
+  const drbPct = min > 0 && teamStats ? Math.min(0.45, safeDiv(s.dreb * (teamMin / 5), min * (teamStats.dreb + teamStats.oppOreb))) : 0;
+  const trbPct = min > 0 ? Math.min(0.35, safeDiv(s.reb * (teamMin / 5), min * (teamReb + oppReb))) : 0;
+  // Block % & Steal %
+  const blkPct = min > 0 ? Math.min(0.18, safeDiv(s.blk * (teamMin / 5), min * oppFga)) : 0;
+  const stlPct = min > 0 ? Math.min(0.08, safeDiv(s.stl * (teamMin / 5), min * oppPoss)) : 0;
+
+  // Hollinger Game Score per game -> scaled PER approximation (league avg = 15.0)
+  const gmSc = gp > 0 ? calcGameScore(s) / gp : 0;
+  const mpg = gp > 0 ? min / gp : 0;
+  const per = mpg > 2 ? Math.max(0, (gmSc / mpg) * 34.5 * 0.65 + 7.5 + (tsPct - 0.56) * 20) : 0;
+
+  // BPM proxy using efficiency, playmaking, defense, rebound rates
+  const bpm = mpg > 4
+    ? (tsPct - 0.565) * 28 +
+      (astPct - 0.14) * 14 +
+      (trbPct - 0.10) * 18 +
+      (stlPct - 0.015) * 140 +
+      (blkPct - 0.018) * 65 -
+      (tovPct - 0.13) * 22 +
+      (usgPct - 0.20) * 6
+    : 0;
+
+  // VORP & Win Shares estimate
+  const possPlayed = min * safeDiv(oppPoss, teamMin, 100 / 240);
+  const vorp = gp > 0 ? ((bpm - (-2.0)) * (min / Math.max(1, teamMin))) * (teamStats ? teamStats.gp / 82 : gp / 82) : 0;
+  const ws = gp > 0 ? Math.max(-2, ((bpm + 3.2) * (min / 2400)) * 2.2) : 0;
+  const ortgInd = possPlayed > 0 ? 108 + bpm * 1.45 + (tsPct - 0.56) * 35 : 0;
+
+  // Per game averages
+  const ppg = safeDiv(s.pts, gp);
+  const rpg = safeDiv(s.reb, gp);
+  const apg = safeDiv(s.ast, gp);
+  const spg = safeDiv(s.stl, gp);
+  const bpg = safeDiv(s.blk, gp);
+  const tpg = safeDiv(s.tov, gp);
+  const fpg = safeDiv(s.pf, gp);
+  const pmPg = safeDiv(s.plusMinus, gp);
+
+  return {
+    gp, mpg, ppg, rpg, apg, spg, bpg, tpg, fpg, pmPg,
+    fgPct, tpPct, ftPct, tsPct, efgPct, tpar, ftr, tovPct, astTo,
+    usgPct, astPct, orbPct, drbPct, trbPct, blkPct, stlPct,
+    gmSc, per, bpm, vorp, ws, ortgInd,
+  };
+}
+
+export function calcTeamDerived(team) {
+  const s = team.stats || {};
+  const gp = Math.max(0, s.gp || 0);
+  const poss = Math.max(1, s.poss || 0);
+  const ppg = safeDiv(s.ptsFor, gp);
+  const oppPpg = safeDiv(s.ptsAgainst, gp);
+  const pace = gp > 0 ? poss / gp : 99;
+  const ortg = gp > 0 ? (s.ptsFor / poss) * 100 : 112;
+  const drtg = gp > 0 ? (s.ptsAgainst / poss) * 100 : 112;
+  const netRtg = ortg - drtg;
+  const fgPct = safeDiv(s.fgm, s.fga);
+  const tpPct = safeDiv(s.tpm, s.tpa);
+  const ftPct = safeDiv(s.ftm, s.fta);
+  const tsPct = safeDiv(s.ptsFor, 2 * (s.fga + 0.44 * s.fta));
+  const efgPct = safeDiv(s.fgm + 0.5 * s.tpm, s.fga);
+  const tovPct = safeDiv(s.tov, s.fga + 0.44 * s.fta + s.tov);
+  const orbPct = safeDiv(s.oreb, s.oreb + s.oppDreb);
+  const drbPct = safeDiv(s.dreb, s.dreb + s.oppOreb);
+  const ftRate = safeDiv(s.ftm, s.fga);
+  const oppEfgPct = safeDiv(s.oppFgm + 0.5 * s.oppTpm, s.oppFga);
+  const oppTovPct = safeDiv(s.oppTov, s.oppFga + 0.44 * s.oppFta + s.oppTov);
+  const oppFtRate = safeDiv(s.oppFtm, s.oppFga);
+  const tpar = safeDiv(s.tpa, s.fga);
+
+  // Pythagorean expected wins (NBA exponent 13.91)
+  const expWinPct = gp > 0 && s.ptsFor > 0 && s.ptsAgainst > 0
+    ? Math.pow(s.ptsFor, 13.91) / (Math.pow(s.ptsFor, 13.91) + Math.pow(s.ptsAgainst, 13.91))
+    : 0.5;
+  const expWins = expWinPct * gp;
+
+  const w = team.record?.wins || 0;
+  const l = team.record?.losses || 0;
+  const winPct = safeDiv(w, w + l);
+
+  return {
+    gp, w, l, winPct, ppg, oppPpg, diff: ppg - oppPpg,
+    pace, ortg, drtg, netRtg, fgPct, tpPct, ftPct, tsPct,
+    efgPct, tovPct, orbPct, drbPct, ftRate, tpar,
+    oppEfgPct, oppTovPct, oppFtRate, expWins,
+  };
+}
+
+export function calcAwardLadders(league) {
+  const teamMap = new Map(league.teams.map(t => [t.id, t]));
+  const active = league.players.filter(p => p.teamId && p.seasonStats.gp >= Math.min(10, Math.max(1, Math.floor((league.currentDay || 1) / 3))));
+
+  const scored = active.map(p => {
+    const team = teamMap.get(p.teamId);
+    const d = calcSeasonDerived(p.seasonStats, team?.stats);
+    const td = team ? calcTeamDerived(team) : { winPct: 0.5 };
+    const mvp = d.ppg * 1.15 + d.rpg * 0.72 + d.apg * 1.25 + d.spg * 1.8 + d.bpg * 1.5 - d.tpg * 0.9 + d.per * 0.8 + td.winPct * 26 + (d.tsPct - 0.55) * 32;
+    const dpoy = d.bpg * 5.2 + d.spg * 4.4 + d.drbPct * 32 + p.attrs.intD * 0.14 + p.attrs.perimD * 0.14 - (td.drtg ? (td.drtg - 110) * 0.85 : 0) + td.winPct * 12;
+    const roy = p.draftYear === league.seasonYear ? (d.ppg * 1.4 + d.rpg * 0.9 + d.apg * 1.3 + d.per * 0.6 + d.spg * 1.5 + d.bpg * 1.2) : -999;
+    const isBench = !p.rotation?.isStarter || (p.seasonStats.gs / Math.max(1, p.seasonStats.gp)) < 0.45;
+    const smoy = isBench ? (d.ppg * 1.45 + d.rpg * 0.8 + d.apg * 1.1 + d.per * 0.55 + td.winPct * 10) : -999;
+    const prev = p.careerStats?.length ? p.careerStats[p.careerStats.length - 1] : null;
+    const prevPpg = prev && prev.gp > 5 ? prev.pts / prev.gp : Math.max(4, d.ppg - 1);
+    const mip = prev ? ((d.ppg - prevPpg) * 2.2 + (d.tsPct - 0.54) * 18 + td.winPct * 8) : (p.age <= 24 ? d.ppg * 0.5 + d.per * 0.4 : -999);
+    const allNba = mvp * 0.82 + d.bpm * 1.6;
+    return { player: p, team, d, mvp, dpoy, roy, smoy, mip, allNba };
+  });
+
+  const top = (key, n = 5) => scored.filter(x => x[key] > -500).sort((a, b) => b[key] - a[key]).slice(0, n);
+  return {
+    mvp: top('mvp', 6),
+    dpoy: top('dpoy', 6),
+    roy: top('roy', 6),
+    smoy: top('smoy', 6),
+    mip: top('mip', 6),
+    allNba: top('allNba', 15),
+  };
+}
+
+// Trade valuation model used by AI GMs & Trade Finder
+export function calcPlayerTradeValue(player, teamStatus = 'Balanced') {
+  const ovr = player.ovr;
+  const age = player.age;
+  const pot = player.potential;
+  const sal = player.contract?.salary || 0;
+  const yrs = player.contract?.yearsLeft || 1;
+
+  // Base exponential talent value
+  let val = Math.pow(Math.max(0, ovr - 58), 1.82) * 0.9;
+  // Upside for young players
+  if (age <= 24) {
+    val += (pot - ovr) * (teamStatus === 'Rebuilder' ? 6.2 : 3.6);
+    val += (25 - age) * (teamStatus === 'Rebuilder' ? 14 : 6);
+  }
+  // Veteran discount for rebuilders
+  if (age >= 31) {
+    val *= teamStatus === 'Contender' ? 0.94 : 0.72;
+  }
+  // Surplus contract value (rookie/bargain vs overpay)
+  const expectedSal = ovr >= 88 ? 42 : ovr >= 82 ? 25 : ovr >= 76 ? 12 : 4;
+  const surplus = expectedSal - sal;
+  val += surplus * (yrs >= 2 ? 2.4 : 1.1);
+  if (sal > 32 && ovr < 81) val -= (sal - 24) * 5.0; // bad contract penalty
+  if (player.injury && player.injury.gamesLeft > 15) val *= 0.85;
+  return Math.max(8, Math.round(val));
+}
+
+export function calcPickTradeValue(pick, teams, seasonYear) {
+  const orig = teams.find(t => t.id === pick.originalTeamId);
+  const w = orig?.record?.wins || 0;
+  const l = orig?.record?.losses || 0;
+  const wp = w + l > 0 ? w / (w + l) : (orig?.tier === 'contender' ? 0.65 : orig?.tier === 'playoff' ? 0.54 : orig?.tier === 'bubble' ? 0.48 : 0.32);
+  const yrsOut = Math.max(0, pick.year - seasonYear);
+  const discount = Math.pow(0.87, yrsOut);
+  if (pick.round === 1) {
+    const base = 100 + (1 - wp) * 320;
+    return Math.round(base * discount);
+  }
+  return Math.round((32 + (1 - wp) * 44) * discount);
+}
+
+// Scouting fog-of-war helper for draft prospects
+export function getScoutedProspectView(prospect) {
+  const lvl = prospect.scoutLevel || 1;
+  const spread = Math.max(0, (5 - lvl) * 0.25); // 1.0 -> 0.0
+  const estOvr = Math.round(prospect.ovr + (prospect.scoutedOvrOffset || 0) * spread);
+  const estPot = Math.round(prospect.potential + (prospect.scoutedPotOffset || 0) * spread);
+  const errOvr = Math.round((5 - lvl) * 1.8);
+  const errPot = Math.round((5 - lvl) * 2.5);
+  return {
+    lvl,
+    estOvr: Math.max(50, Math.min(99, estOvr)),
+    estPot: Math.max(55, Math.min(99, estPot)),
+    ovrRange: errOvr > 0 ? `${Math.max(48, estOvr - errOvr)}–${Math.min(99, estOvr + errOvr)}` : `${prospect.ovr}`,
+    potRange: errPot > 0 ? `${Math.max(52, estPot - errPot)}–${Math.min(99, estPot + errPot)}` : `${prospect.potential}`,
+    exact: lvl >= 4,
+  };
+}
+
+export function getCapStatusLabel(payroll) {
+  if (payroll >= CAP.SECOND_APRON) return { label: '2nd Apron', cls: 'tag-loss' };
+  if (payroll >= CAP.FIRST_APRON) return { label: '1st Apron', cls: 'tag-loss' };
+  if (payroll >= CAP.LUXURY_TAX) return { label: 'Luxury Tax', cls: 'tag-gold' };
+  if (payroll >= CAP.SALARY_CAP) return { label: 'Over Cap', cls: 'tag-info' };
+  return { label: 'Cap Space', cls: 'tag-win' };
+}
+
+// Adaptive AI coaching scout report: inspects recent opponent & team stats to advise counters
+export function buildAdaptiveReport(team, oppTeam, teamPlayers, oppPlayers) {
+  const td = calcTeamDerived(team);
+  const od = oppTeam ? calcTeamDerived(oppTeam) : null;
+  const notes = [];
+  const rec = {};
+
+  if (od && od.gp >= 3) {
+    if (od.tpar > 0.41) {
+      notes.push(`${oppTeam.name} launch ${(od.tpar * 100).toFixed(1)}% of shots from three. Tighten perimeter switching and lower paint packing.`);
+      rec.defScheme = 'Perimeter Lock';
+      rec.switchRate = 76;
+      rec.helpDefense = 42;
+    } else if (od.tpar < 0.30) {
+      notes.push(`${oppTeam.name} attack the paint relentlessly (${(od.tpar * 100).toFixed(1)}% 3PA rate). Pack the paint and contest at the rim.`);
+      rec.defScheme = 'Pack the Paint';
+      rec.helpDefense = 84;
+    }
+    if (od.pace >= 102) {
+      notes.push(`High-tempo opponent (${od.pace.toFixed(1)} pace). Control transition defense and slow possessions to protect legs.`);
+    }
+    if (od.drtg > 115.5) {
+      notes.push(`Vulnerable defense (${od.drtg.toFixed(1)} DRtg). Increase rim pressure and keep ball movement crisp to exploit rotations.`);
+      rec.rimAttack = 72;
+      rec.ballMovement = 72;
+    } else if (od.drtg < 109.5) {
+      notes.push(`Elite half-court defense (${od.drtg.toFixed(1)} DRtg). Push early offense before they get set.`);
+      rec.transitionPush = 78;
+      rec.pace = Math.max(66, team.gameplan.pace);
+    }
+  }
+
+  // Own team strengths/weaknesses
+  const best3 = [...teamPlayers].sort((a, b) => b.attrs.three - a.attrs.three).slice(0, 3);
+  const avg3 = best3.reduce((s, p) => s + p.attrs.three, 0) / Math.max(1, best3.length);
+  if (avg3 >= 83 && team.gameplan.threeRate < 62) {
+    notes.push(`Your top shooters average ${avg3.toFixed(0)} 3PT rating. Raising 3PT Volume unlocks higher expected value.`);
+    rec.threeRate = 72;
+  }
+
+  if (td.gp >= 3 && td.tovPct > 0.145) {
+    notes.push(`Turnover rate is elevated at ${(td.tovPct * 100).toFixed(1)}%. Consider dialing back pace or isolating your lead handler.`);
+  }
+  if (td.gp >= 3 && td.orbPct > 0.27) {
+    notes.push(`Crashing the glass well (${(td.orbPct * 100).toFixed(1)}% ORB%). Second-chance points are fueling your offense.`);
+  }
+
+  if (notes.length === 0) {
+    notes.push(`Balanced matchup profile. Adaptive AI will monitor hot hands, foul trouble, and shot zones every quarter.`);
+  }
+
+  return { notes, recommended: rec };
+}

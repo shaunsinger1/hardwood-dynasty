@@ -1,0 +1,473 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Play, Pause, FastForward, Volume2, VolumeX, ArrowLeft, Zap, SlidersHorizontal, Gamepad2,
+} from 'lucide-react';
+import { CourtEngine, PLAY_NAMES } from '../game/courtEngine.js';
+import { simPossession, simQuarter, simToEnd, finalizeSession } from '../game/simEngine.js';
+import { sfx } from '../game/soundEngine.js';
+import { calcGameScore } from '../game/analytics.js';
+import { TeamSwatch, ShotChart } from './Shared.jsx';
+import { ControllerSettingsPanel } from './ControllerSettingsPanel.jsx';
+
+function fmtClock(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${r.toString().padStart(2, '0')}`;
+}
+
+export function LiveGameView({
+  session,
+  mode: initialMode = 'play', // 'play' | 'simcast'
+  userSide = 'home',
+  quarterMinutes = 4,
+  difficulty = 'Pro',
+  soundOn = true,
+  onToggleSound,
+  onFinish,
+  onExitWithoutSave,
+}) {
+  const [mode, setMode] = useState(initialMode);
+  const [hud, setHud] = useState({
+    homeScore: session.homeScore,
+    awayScore: session.awayScore,
+    quarter: session.quarter,
+    clockSec: quarterMinutes * 60,
+    shotClock: 24,
+    possession: session.possession,
+    activePlay: '5-Out',
+    paused: false,
+    ended: session.done,
+    controlledName: '',
+    controlledTurbo: 100,
+    hasBall: false,
+    lastPbp: session.pbp[0]?.text || 'Tip-off ready!',
+  });
+  const [simRunning, setSimRunning] = useState(initialMode === 'simcast');
+  const [simSpeed, setSimSpeed] = useState(1); // possessions/sec = simSpeed * 1.6
+  const [showPauseDrawer, setShowPauseDrawer] = useState(false);
+  const [showControllerSetup, setShowControllerSetup] = useState(false);
+  const [, forceTick] = useState(0);
+
+  const canvasRef = useRef(null);
+  const engineRef = useRef(null);
+
+  // Sync audio flag
+  useEffect(() => {
+    sfx.enabled = soundOn;
+  }, [soundOn]);
+
+  // Mount live 5v5 Canvas engine when mode === 'play'
+  useEffect(() => {
+    if (mode !== 'play' || !canvasRef.current) return;
+    if (session.done) {
+      setHud(h => ({ ...h, ended: true, homeScore: session.homeScore, awayScore: session.awayScore }));
+      return;
+    }
+    const eng = new CourtEngine(canvasRef.current, session, {
+      userSide,
+      quarterMinutes,
+      difficulty,
+      onHUD: (next) => {
+        setHud(next);
+        setShowPauseDrawer(next.paused);
+      },
+      onGameEnd: () => {
+        setHud(h => ({ ...h, ended: true, homeScore: session.homeScore, awayScore: session.awayScore }));
+      },
+    });
+    engineRef.current = eng;
+    eng.start();
+    return () => {
+      eng.destroy();
+      engineRef.current = null;
+    };
+  }, [mode, session, userSide, quarterMinutes, difficulty]);
+
+  // Simcast auto-possession loop when mode === 'simcast'
+  useEffect(() => {
+    if (mode !== 'simcast' || !simRunning || session.done) return;
+    const ms = simSpeed === 4 ? 140 : simSpeed === 2 ? 320 : 680;
+    const timer = setInterval(() => {
+      simPossession(session);
+      setHud(h => ({
+        ...h,
+        homeScore: session.homeScore,
+        awayScore: session.awayScore,
+        quarter: session.quarter,
+        clockSec: session.clock,
+        possession: session.possession,
+        ended: session.done,
+        lastPbp: session.pbp[0]?.text || '',
+      }));
+      forceTick(n => n + 1);
+      if (session.done) setSimRunning(false);
+    }, ms);
+    return () => clearInterval(timer);
+  }, [mode, simRunning, simSpeed, session]);
+
+  const handleSimRest = () => {
+    if (engineRef.current) {
+      engineRef.current.destroy();
+      engineRef.current = null;
+    }
+    simToEnd(session);
+    setSimRunning(false);
+    setShowPauseDrawer(false);
+    setHud(h => ({
+      ...h,
+      homeScore: session.homeScore,
+      awayScore: session.awayScore,
+      quarter: session.quarter,
+      clockSec: 0,
+      ended: true,
+    }));
+    forceTick(n => n + 1);
+  };
+
+  const handleSimQuarter = () => {
+    simQuarter(session);
+    setHud(h => ({
+      ...h,
+      homeScore: session.homeScore,
+      awayScore: session.awayScore,
+      quarter: session.quarter,
+      clockSec: session.clock,
+      ended: session.done,
+      lastPbp: session.pbp[0]?.text || '',
+    }));
+    forceTick(n => n + 1);
+  };
+
+  const handleJumpIn = () => {
+    setSimRunning(false);
+    setMode('play');
+  };
+
+  const handleSub = (side, outId, inId) => {
+    const arr = session.onCourt[side];
+    const idx = arr.indexOf(outId);
+    if (idx >= 0) {
+      arr[idx] = inId;
+      if (engineRef.current) engineRef.current.syncLineups();
+      forceTick(n => n + 1);
+    }
+  };
+
+  const home = session.homeTeam;
+  const away = session.awayTeam;
+  const mvp = session.mvpId ? session.pMap[session.mvpId] : null;
+  const mvpLine = session.mvpId ? (session.box.home[session.mvpId] || session.box.away[session.mvpId]) : null;
+  const mySide = userSide === 'spectate' ? 'home' : userSide;
+  const myRoster = mySide === 'home' ? session.homeRoster : session.awayRoster;
+  const myOnIds = new Set(session.onCourt[mySide]);
+  const qLabel = hud.quarter > 4 ? `OT${hud.quarter - 4}` : `Q${hud.quarter}`;
+
+  return (
+    <div className="live-game-root">
+      {/* Broadcast Scoreboard Bar */}
+      <div className="scoreboard-bar">
+        <div className="score-bug-team">
+          <button className="btn btn-sm btn-ghost" onClick={onExitWithoutSave} title="Back to Front Office">
+            <ArrowLeft size={16} />
+          </button>
+          <TeamSwatch team={away} size="lg" />
+          <div>
+            <div className="eyebrow">{away.city}</div>
+            <div className="font-display" style={{ fontSize: 22, fontWeight: 800, lineHeight: 1 }}>
+              {away.name}
+              {hud.possession === 'away' && !hud.ended && <span style={{ color: 'var(--accent-gold)', marginLeft: 8 }}>●</span>}
+            </div>
+          </div>
+          <div className="score-num" style={{ color: hud.awayScore > hud.homeScore ? 'var(--accent-gold)' : 'var(--text-primary)' }}>
+            {hud.awayScore}
+          </div>
+        </div>
+
+        <div className="clock-box">
+          <div className="row" style={{ gap: 10 }}>
+            <span className="tag tag-gold" style={{ padding: '1px 7px', fontSize: 11 }}>{hud.ended ? 'FINAL' : qLabel}</span>
+            <span className="font-mono" style={{ fontSize: 22, fontWeight: 700, lineHeight: 1 }}>{hud.ended ? '0:00' : fmtClock(hud.clockSec)}</span>
+            {mode === 'play' && !hud.ended && (
+              <span className="font-mono" style={{ fontSize: 15, color: hud.shotClock <= 5 ? 'var(--accent-loss)' : 'var(--accent-gold)', fontWeight: 700 }}>
+                :{String(hud.shotClock).padStart(2, '0')}
+              </span>
+            )}
+          </div>
+          <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 3 }}>
+            {session.dynamicAdjust[mySide]?.label ? `AI: ${session.dynamicAdjust[mySide].label}` : (home.arena || 'Live Broadcast')}
+          </div>
+        </div>
+
+        <div className="score-bug-team right">
+          <div className="score-num" style={{ color: hud.homeScore > hud.awayScore ? 'var(--accent-gold)' : 'var(--text-primary)' }}>
+            {hud.homeScore}
+          </div>
+          <div>
+            <div className="eyebrow">{home.city}</div>
+            <div className="font-display" style={{ fontSize: 22, fontWeight: 800, lineHeight: 1 }}>
+              {hud.possession === 'home' && !hud.ended && <span style={{ color: 'var(--accent-gold)', marginRight: 8 }}>●</span>}
+              {home.name}
+            </div>
+          </div>
+          <TeamSwatch team={home} size="lg" />
+          <div className="row" style={{ gap: 4, marginLeft: 8 }}>
+            <button className="btn btn-sm btn-ghost" onClick={onToggleSound} title="Toggle Sound">
+              {soundOn ? <Volume2 size={16} /> : <VolumeX size={16} />}
+            </button>
+            {mode === 'play' && !hud.ended && (
+              <button className="btn btn-sm" onClick={() => engineRef.current?.togglePause()}>
+                {hud.paused ? <Play size={14} /> : <Pause size={14} />}
+              </button>
+            )}
+            {!hud.ended && (
+              <button className="btn btn-sm" onClick={handleSimRest}>
+                <FastForward size={13} /> Sim End
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Mode 1: Real-Time 5v5 Canvas */}
+      {mode === 'play' && !hud.ended && (
+        <>
+          <div className="court-stage">
+            <canvas ref={canvasRef} width={1128} height={600} className="court-canvas" />
+          </div>
+
+          {/* Bottom sleek control strip */}
+          <div style={{ background: '#0f1217', borderTop: '1px solid var(--border-subtle)', padding: '8px 18px' }} className="row-between row-wrap">
+            <div className="row-wrap" style={{ gap: 12, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              <span><span className="keycap">WASD</span> Move</span>
+              <span><span className="keycap">Shift</span> Sprint</span>
+              <span><span className="keycap">Space</span> {hud.hasBall ? 'Hold & Release Shot' : 'Block / Rebound'}</span>
+              <span><span className="keycap">E</span> Pass</span>
+              <span><span className="keycap">Q</span> Screen</span>
+              <span><span className="keycap">F</span> {hud.possession === mySide ? 'Crossover' : 'Steal'}</span>
+              <span><span className="keycap">Tab</span> {hud.possession === mySide ? 'Play' : 'Switch'}</span>
+            </div>
+
+            <div className="row-wrap" style={{ gap: 8 }}>
+              <div className="seg-tabs">
+                {PLAY_NAMES.map(pn => (
+                  <button
+                    key={pn}
+                    className={`seg-tab ${hud.activePlay === pn ? 'active' : ''}`}
+                    style={{ padding: '4px 9px', fontSize: 11 }}
+                    onClick={() => engineRef.current?.setPlay(pn)}
+                  >
+                    {pn}
+                  </button>
+                ))}
+              </div>
+              <button className="btn btn-sm" onClick={() => { setMode('simcast'); setSimRunning(true); }}>
+                Simcast
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Mode 2: Live Simcast / Watch + Shot Chart + Jump-In */}
+      {mode === 'simcast' && !hud.ended && (
+        <div className="page-body stack-md" style={{ maxWidth: 1360 }}>
+          <div className="panel panel-pad row-between row-wrap">
+            <div className="row-wrap" style={{ gap: 8 }}>
+              <button className="btn btn-sm btn-primary" onClick={() => setSimRunning(r => !r)}>
+                {simRunning ? <Pause size={13} /> : <Play size={13} />} {simRunning ? 'Pause' : 'Resume'}
+              </button>
+              <div className="seg-tabs">
+                {[1, 2, 4].map(sp => (
+                  <button key={sp} className={`seg-tab ${simSpeed === sp ? 'active' : ''}`} onClick={() => setSimSpeed(sp)}>{sp}x</button>
+                ))}
+              </div>
+              <button className="btn btn-sm" onClick={handleSimQuarter}>Sim Quarter</button>
+              <button className="btn btn-sm" onClick={handleSimRest}>Sim to Final</button>
+            </div>
+            <button className="btn btn-win" onClick={handleJumpIn}>
+              <Gamepad2 size={15} /> Jump In &amp; Play 5v5
+            </button>
+          </div>
+
+          <div className="grid-asymmetric">
+            <div className="stack-md">
+              <div className="grid-2">
+                <ShotChart shots={session.shots.filter(s => s.side === 'away')} title={`${away.name} Live Shots`} compact />
+                <ShotChart shots={session.shots.filter(s => s.side === 'home')} title={`${home.name} Live Shots`} compact />
+              </div>
+
+              <div className="panel">
+                <div className="panel-header">
+                  <div className="panel-title">Live Box Score</div>
+                </div>
+                <div className="grid-2" style={{ gap: 0 }}>
+                  {['away', 'home'].map(sk => {
+                    const tm = sk === 'home' ? home : away;
+                    const rows = session.onCourt[sk].map(id => session.box[sk][id]).filter(Boolean);
+                    return (
+                      <div key={sk} className="table-wrap" style={{ borderRight: sk === 'away' ? '1px solid var(--border-subtle)' : 'none' }}>
+                        <table className="data-table">
+                          <thead><tr><th>{tm.abbr} On Floor</th><th className="num">PTS</th><th className="num">REB</th><th className="num">AST</th><th className="num">FG</th></tr></thead>
+                          <tbody>
+                            {rows.map(l => (
+                              <tr key={l.playerId}>
+                                <td>{l.name} <span className="text-muted" style={{ fontSize: 10 }}>{l.pos}</span></td>
+                                <td className="num" style={{ fontWeight: 700 }}>{l.pts}</td>
+                                <td className="num">{l.reb}</td>
+                                <td className="num">{l.ast}</td>
+                                <td className="num">{l.fgm}/{l.fga}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="panel panel-pad stack-sm" style={{ maxHeight: 620, overflowY: 'auto' }}>
+              <div className="row-between">
+                <div className="panel-title">Play-by-Play</div>
+                <span className="tag tag-gold"><Zap size={11} /> Adaptive AI On</span>
+              </div>
+              {session.pbp.slice(0, 60).map(ev => (
+                <div key={ev.id} style={{ padding: '7px 0', borderBottom: '1px solid var(--border-subtle)', fontSize: 12.5 }}>
+                  <div className="row-between" style={{ marginBottom: 2 }}>
+                    <span className="font-mono text-muted" style={{ fontSize: 11 }}>{ev.q} · {ev.clock}</span>
+                    <span className="font-mono" style={{ fontSize: 11, color: ev.type === 'coach' || ev.type === 'timeout' ? 'var(--accent-gold)' : 'var(--text-secondary)' }}>
+                      {ev.awayScore}-{ev.homeScore}
+                    </span>
+                  </div>
+                  <div style={{ color: ev.type === 'make3' ? 'var(--accent-gold-hover)' : ev.type === 'steal' || ev.type === 'block' ? 'var(--accent-win)' : ev.type === 'coach' ? 'var(--accent-info)' : 'var(--text-primary)' }}>
+                    {ev.text}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Pause & Live Sub Drawer */}
+      {showPauseDrawer && !hud.ended && (
+        <div className="modal-backdrop" onClick={() => engineRef.current?.togglePause()}>
+          <div className="modal-card narrow" onClick={e => e.stopPropagation()}>
+            <div className="panel-header">
+              <div className="panel-title"><SlidersHorizontal size={16} /> Timeout &amp; Substitutions</div>
+              <button className="btn btn-sm btn-primary" onClick={() => engineRef.current?.togglePause()}>Resume</button>
+            </div>
+            <div className="panel-pad stack-md">
+              <div>
+                <div className="eyebrow" style={{ marginBottom: 8 }}>On Court — Tap to Swap</div>
+                <div className="stack-sm">
+                  {session.onCourt[mySide].map(pid => {
+                    const p = session.pMap[pid];
+                    const l = session.box[mySide][pid];
+                    const bench = myRoster.filter(b => !myOnIds.has(b.id));
+                    return (
+                      <div key={pid} className="row-between" style={{ padding: '7px 10px', borderRadius: 8, background: 'var(--bg-elevated)' }}>
+                        <div>
+                          <div style={{ fontWeight: 600, fontSize: 13 }}>#{p.jersey} {p.name} ({p.pos})</div>
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                            {l?.pts ?? 0} PTS · {l?.reb ?? 0} REB · {l?.ast ?? 0} AST · Stamina {Math.round(l?.stamina ?? 100)}%
+                          </div>
+                        </div>
+                        <select className="select" style={{ padding: '4px 8px', fontSize: 12 }} value={pid} onChange={e => handleSub(mySide, pid, e.target.value)}>
+                          <option value={pid}>Keep In</option>
+                          {bench.map(b => <option key={b.id} value={b.id}>Sub: {b.lastName} ({b.pos}, {b.ovr})</option>)}
+                        </select>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="row-between row-wrap" style={{ gap: 8 }}>
+                <button className="btn" onClick={() => setShowControllerSetup(true)}><Gamepad2 size={14} /> Controller Setup</button>
+                <button className="btn" onClick={() => { setShowPauseDrawer(false); setMode('simcast'); setSimRunning(true); }}>Switch to Simcast</button>
+                <button className="btn btn-danger" onClick={handleSimRest}>Sim Rest of Game</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showControllerSetup && (
+        <div className="modal-backdrop" onClick={() => setShowControllerSetup(false)}>
+          <div className="modal-card" style={{ maxWidth: 920, width: '94vw', maxHeight: '88vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
+            <div className="panel-header">
+              <div className="panel-title"><Gamepad2 size={16} className="text-gold" /> Controller Settings</div>
+              <button className="btn btn-sm btn-primary" onClick={() => setShowControllerSetup(false)}>Done</button>
+            </div>
+            <div className="panel-pad">
+              <ControllerSettingsPanel onConfigChange={() => engineRef.current?.reloadGamepadConfig()} />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Postgame Final Recap */}
+      {hud.ended && (
+        <div className="page-body stack-md" style={{ maxWidth: 1200 }}>
+          <div className="panel panel-pad stack-md">
+            <div className="row-between row-wrap">
+              <div>
+                <div className="eyebrow">Postgame Report</div>
+                <h2 className="font-display" style={{ fontSize: 38, fontWeight: 800 }}>
+                  {away.name} {session.awayScore} — {home.name} {session.homeScore}
+                </h2>
+                {mvp && mvpLine && (
+                  <div className="row" style={{ gap: 8, marginTop: 6 }}>
+                    <span className="tag tag-gold">PLAYER OF THE GAME</span>
+                    <span style={{ fontWeight: 700 }}>{mvp.name}</span>
+                    <span className="text-secondary font-mono" style={{ fontSize: 12 }}>
+                      {mvpLine.pts} PTS · {mvpLine.reb} REB · {mvpLine.ast} AST · {mvpLine.fgm}/{mvpLine.fga} FG · GmSc {calcGameScore(mvpLine).toFixed(1)}
+                    </span>
+                  </div>
+                )}
+              </div>
+              <button className="btn btn-primary btn-lg" onClick={() => { if (!session.done) finalizeSession(session); onFinish(session); }}>
+                Save &amp; Continue
+              </button>
+            </div>
+
+            <div className="grid-2">
+              <ShotChart shots={session.shots.filter(s => s.side === 'away')} title={`${away.name} Shot Chart`} />
+              <ShotChart shots={session.shots.filter(s => s.side === 'home')} title={`${home.name} Shot Chart`} />
+            </div>
+
+            <div className="grid-2">
+              {['away', 'home'].map(sk => {
+                const tm = sk === 'home' ? home : away;
+                const rows = Object.values(session.box[sk]).filter(l => l.min > 0.1 || l.fga > 0).sort((a, b) => b.pts - a.pts);
+                return (
+                  <div key={sk} className="panel table-wrap">
+                    <div className="panel-header"><div className="panel-title">{tm.abbr} Box Score</div></div>
+                    <table className="data-table">
+                      <thead><tr><th>Player</th><th className="num">PTS</th><th className="num">REB</th><th className="num">AST</th><th className="num">FG</th><th className="num">3PT</th><th className="num">+/-</th></tr></thead>
+                      <tbody>
+                        {rows.map(l => (
+                          <tr key={l.playerId}>
+                            <td>{l.name}</td>
+                            <td className="num" style={{ fontWeight: 700 }}>{l.pts}</td>
+                            <td className="num">{l.reb}</td>
+                            <td className="num">{l.ast}</td>
+                            <td className="num">{l.fgm}-{l.fga}</td>
+                            <td className="num">{l.tpm}-{l.tpa}</td>
+                            <td className={`num ${l.plusMinus > 0 ? 'text-win' : l.plusMinus < 0 ? 'text-loss' : ''}`}>{l.plusMinus > 0 ? '+' : ''}{l.plusMinus}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Hardwood Dynasty</string>
+    <string name="title_activity_main">Hardwood Dynasty</string>
+    <string name="package_name">com.hardwooddynasty.app</string>
+    <string name="custom_url_scheme">com.hardwooddynasty.app</string>
+</resources>
