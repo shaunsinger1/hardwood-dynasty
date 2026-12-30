@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Play, Pause, FastForward, Volume2, VolumeX, ArrowLeft, Zap, SlidersHorizontal, Gamepad2,
+  BookOpen, CheckCircle2, Circle, GraduationCap,
 } from 'lucide-react';
 import { CourtEngine, PLAY_NAMES } from '../game/courtEngine.js';
 import { simPossession, simQuarter, simToEnd, finalizeSession } from '../game/simEngine.js';
@@ -8,6 +9,7 @@ import { sfx } from '../game/soundEngine.js';
 import { calcGameScore } from '../game/analytics.js';
 import { TeamSwatch, ShotChart } from './Shared.jsx';
 import { ControllerSettingsPanel } from './ControllerSettingsPanel.jsx';
+import { ControlsGuideModal } from './ControlsGuideModal.jsx';
 import {
   TouchControlsOverlay,
   getTouchControlsMode,
@@ -22,12 +24,28 @@ function fmtClock(sec) {
   return `${m}:${r.toString().padStart(2, '0')}`;
 }
 
+const TUTORIAL_DRILLS = [
+  { id: 'move', label: 'Move Player', hint: 'WASD / Left Stick' },
+  { id: 'sprint', label: 'Sprint / Turbo', hint: 'Shift / RT' },
+  { id: 'pass', label: 'Smart Pass', hint: 'E / A Button' },
+  { id: 'iconPass', label: '2K Icon Pass', hint: 'I / RB Button' },
+  { id: 'crossover', label: 'Dribble Move', hint: 'F / B Button' },
+  { id: 'shoulder', label: 'Lower Shoulder', hint: 'B / R3 / BUMP' },
+  { id: 'postUp', label: 'Post-Up', hint: 'Hold Z / LT' },
+  { id: 'shotFake', label: 'Shot Fake / Pivot', hint: 'Tap Space / X' },
+  { id: 'shoot', label: 'Jump Shot', hint: 'Hold Space / X' },
+  { id: 'dunk', label: 'Turbo Rim Attack', hint: 'Shift + Drive + Shot' },
+  { id: 'screen', label: 'Call Screen', hint: 'Q / LB' },
+  { id: 'defStance', label: 'Defensive Stance', hint: 'Hold Z / LT on D' },
+];
+
 export function LiveGameView({
   session,
   mode: initialMode = 'play', // 'play' | 'simcast'
   userSide = 'home',
   quarterMinutes = 12,
   difficulty = 'Pro',
+  isTutorial = false,
   soundOn = true,
   onToggleSound,
   onFinish,
@@ -53,6 +71,9 @@ export function LiveGameView({
   const [simSpeed, setSimSpeed] = useState(1); // possessions/sec = simSpeed * 1.6
   const [showPauseDrawer, setShowPauseDrawer] = useState(false);
   const [showControllerSetup, setShowControllerSetup] = useState(false);
+  const [showControlsGuide, setShowControlsGuide] = useState(false);
+  const [tutDone, setTutDone] = useState({});
+  const [showTutorialPanel, setShowTutorialPanel] = useState(isTutorial);
   const [touchMode, setTouchMode] = useState(() => getTouchControlsMode());
   const [, forceTick] = useState(0);
 
@@ -83,13 +104,18 @@ export function LiveGameView({
         setHud(h => ({ ...h, ended: true, homeScore: session.homeScore, awayScore: session.awayScore }));
       },
     });
+    if (isTutorial) {
+      eng.onTutorialEvent = (evt) => {
+        setTutDone(prev => (prev[evt] ? prev : { ...prev, [evt]: true }));
+      };
+    }
     engineRef.current = eng;
     eng.start();
     return () => {
       eng.destroy();
       engineRef.current = null;
     };
-  }, [mode, session, userSide, quarterMinutes, difficulty]);
+  }, [mode, session, userSide, quarterMinutes, difficulty, isTutorial]);
 
   // Simcast auto-possession loop when mode === 'simcast'
   useEffect(() => {
@@ -241,6 +267,47 @@ export function LiveGameView({
         <>
           <div className="court-stage" style={{ position: 'relative' }}>
             <canvas ref={canvasRef} width={1128} height={600} className="court-canvas" />
+            {isTutorial && showTutorialPanel && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 10,
+                  left: 10,
+                  width: 245,
+                  background: 'rgba(13,16,22,0.88)',
+                  backdropFilter: 'blur(8px)',
+                  border: '1px solid rgba(229,163,67,0.45)',
+                  borderRadius: 10,
+                  padding: '10px 12px',
+                  zIndex: 14,
+                  fontSize: 11.5,
+                }}
+              >
+                <div className="row-between" style={{ marginBottom: 6 }}>
+                  <div className="row" style={{ gap: 6, fontWeight: 700, color: 'var(--accent-gold)' }}>
+                    <GraduationCap size={14} /> Practice Drills ({Object.keys(tutDone).length}/{TUTORIAL_DRILLS.length})
+                  </div>
+                  <button className="btn btn-sm btn-ghost" style={{ padding: '2px 6px', fontSize: 10 }} onClick={() => setShowTutorialPanel(false)}>Hide</button>
+                </div>
+                <div className="stack-sm" style={{ gap: 4, maxHeight: 230, overflowY: 'auto' }}>
+                  {TUTORIAL_DRILLS.map(dr => {
+                    const done = !!tutDone[dr.id];
+                    return (
+                      <div key={dr.id} className="row-between" style={{ opacity: done ? 0.55 : 1 }}>
+                        <div className="row" style={{ gap: 5 }}>
+                          {done ? <CheckCircle2 size={12} className="text-win" /> : <Circle size={12} className="text-muted" />}
+                          <span style={{ textDecoration: done ? 'line-through' : 'none', fontWeight: done ? 400 : 600 }}>{dr.label}</span>
+                        </div>
+                        <span className="font-mono text-muted" style={{ fontSize: 10 }}>{dr.hint}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+                <button className="btn btn-sm" style={{ width: '100%', marginTop: 8 }} onClick={() => setShowControlsGuide(true)}>
+                  <BookOpen size={12} /> Full Combos &amp; Codes
+                </button>
+              </div>
+            )}
             {shouldShowTouchControls(touchMode) && !hud.paused && userSide !== 'spectate' && (
               <TouchControlsOverlay engineRef={engineRef} hud={hud} userSide={userSide} />
             )}
@@ -410,12 +477,17 @@ export function LiveGameView({
               </div>
               <div className="row-between row-wrap" style={{ gap: 8 }}>
                 <button className="btn" onClick={() => setShowControllerSetup(true)}><Gamepad2 size={14} /> Controller Setup</button>
+                <button className="btn" onClick={() => setShowControlsGuide(true)}><BookOpen size={14} /> Controls &amp; Combos</button>
                 <button className="btn" onClick={() => { setShowPauseDrawer(false); setMode('simcast'); setSimRunning(true); }}>Switch to Simcast</button>
                 <button className="btn btn-danger" onClick={handleSimRest}>Sim Rest of Game</button>
               </div>
             </div>
           </div>
         </div>
+      )}
+
+      {showControlsGuide && (
+        <ControlsGuideModal onClose={() => setShowControlsGuide(false)} />
       )}
 
       {showControllerSetup && (

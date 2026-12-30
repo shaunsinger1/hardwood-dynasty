@@ -516,6 +516,11 @@ export function simPossession(session) {
     }
   }
 
+  // Off-ball Gravity & Spacing: 3PT threats pull defenders out of the paint and open driving lanes!
+  const offBallMates = offPlayers.filter(p => p.id !== shooter.id);
+  const avgOffGravity = offBallMates.reduce((s, p) => s + clamp((p.attrs.three - 45) / 45 + (hasBadge(p, 'Deep Range') ? 0.2 : 0), 0, 1.2), 0) / Math.max(1, offBallMates.length);
+  const gravityLaneMod = (avgOffGravity - 0.55) * 0.07; // +3-5% open lanes with 4-out/5-out spacing; -3% clogged paint!
+
   // Track Drives, POA Matchups, and Blow-By % using firstStep, handle, speed vs poaD, lateral, hipFluidity, defDiscipline, gambleSteal
   const driveFreq = (shooter.tendencies?.drive ?? 32) / 100;
   if (isRim || Math.random() < clamp(0.18 + driveFreq * 0.35, 0.15, 0.52)) {
@@ -528,7 +533,7 @@ export function simPossession(session) {
       + (defender.attrs.hipFluidity ?? defender.attrs.speed) * 0.20
       + (defender.attrs.defDiscipline ?? defender.attrs.defIQ) * 0.20
       - gamblePenalty;
-    const blowByProb = clamp(0.28 + (offBurst - defContain) * 0.009, 0.06, 0.68);
+    const blowByProb = clamp(0.28 + (offBurst - defContain) * 0.009 + gravityLaneMod, 0.06, 0.72);
     if (Math.random() < blowByProb) {
       hLine.blowBys = (hLine.blowBys || 0) + 1;
       dLine.blowByAllowed = (dLine.blowByAllowed || 0) + 1;
@@ -574,19 +579,19 @@ export function simPossession(session) {
     makeProb = base + badge + dMod + creationBonus + (offCoach - defCoach) * 0.001;
   } else if (zone === 'paint') {
     const base = 0.32 + ((shooter.attrs.close * 0.55 + shooter.attrs.post * 0.45) / 100) * 0.27;
-    const dMod = -((rimDef - 68) * 0.0024) - (defAdj.helpMod * 0.006);
+    const dMod = -((rimDef - 68) * 0.0024) - (defAdj.helpMod * 0.006) + gravityLaneMod * 0.45;
     makeProb = base + dMod + (offCoach - defCoach) * 0.001;
   } else {
     // Restricted area
     const stepBonus = ((shooter.attrs.firstStep ?? shooter.attrs.speed) - 65) * 0.0008;
     const base = 0.48 + ((shooter.attrs.layup * 0.6 + shooter.attrs.close * 0.4) / 100) * 0.28 + stepBonus;
     const badge = hasBadge(shooter, 'Posterizer') || hasBadge(shooter, 'Lob Threat') ? 0.028 : 0;
-    const dMod = -((rimDef - 68) * 0.0028) - (defAdj.helpMod * 0.007) - (defPlayers.some(d => hasBadge(d, 'Rim Protector')) ? 0.022 : 0);
+    const dMod = -((rimDef - 68) * 0.0028) - (defAdj.helpMod * 0.007) - (defPlayers.some(d => hasBadge(d, 'Rim Protector')) ? 0.022 : 0) + gravityLaneMod * 0.6;
     makeProb = base + badge + dMod + (offCoach - defCoach) * 0.0012;
   }
   makeProb = clamp(makeProb + fatigueMod + streakMod + clutchMod + assistMod, isThree ? 0.12 : 0.24, isThree ? 0.52 : 0.82);
 
-  // Shooting / Blocking / Flagrant foul check
+  // Shooting / Blocking / Hard vs Touch / Flagrant foul check
   const foulBase = isThree ? 0.024 : zone === 'mid' ? 0.068 : zone === 'paint' ? 0.145 : 0.205;
   const drawMod = ((shooter.attrs.drawFoul ?? 60) - 60) * 0.0012 + ((shooter.tendencies?.foulDraw ?? 45) - 45) * 0.0008;
   const defFoulMod = -((disc - 60) * 0.0010) + ((defender.tendencies?.gambleSteal ?? 45) - 45) * 0.0006;
@@ -595,9 +600,10 @@ export function simPossession(session) {
   if (Math.random() < foulProb) {
     dLine.pf += 1;
     session.teamFouls[defSide] += 1;
-    const isFlagrant = isRim && Math.random() < 0.014;
+    const isHardFoul = isRim && Math.random() < clamp(0.24 + (teamDefPress - 0.55) * 0.4 + ((defender.attrs.strength - 65) * 0.004), 0.12, 0.52);
+    const isFlagrant = isHardFoul && Math.random() < 0.065;
     const isFlagrant2 = isFlagrant && Math.random() < 0.14;
-    const madeAndOne = !isFlagrant && Math.random() < (makeProb * 0.62);
+    const madeAndOne = !isFlagrant && Math.random() < (makeProb * (isHardFoul ? 0.12 : 0.66));
     const ftPct = clamp(0.42 + (shooter.attrs.ft - 35) * 0.0088, 0.38, 0.95);
     if (dLine.pf >= 6) logPbp(session, defSide, `${defender.name} fouls out (6 PF)!`, 'foul');
 
@@ -631,7 +637,7 @@ export function simPossession(session) {
       const ftMade = Math.random() < ftPct;
       if (ftMade) { sLine.ftm += 1; addPoints(session, offSide, 1, sLine); }
       sLine.hotStreak = Math.max(1, sLine.hotStreak + 1);
-      logPbp(session, offSide, `AND-ONE! ${shooter.name} finishes through contact${ftMade ? ' and converts the free throw!' : '.'}`, 'make3');
+      logPbp(session, offSide, `AND-ONE! ${shooter.name} finishes through ${isHardFoul ? 'a hard foul' : 'contact'}${ftMade ? ' and converts the free throw!' : '.'}`, 'make3');
     } else {
       const fts = isThree ? 3 : 2;
       let made = 0;
@@ -640,7 +646,7 @@ export function simPossession(session) {
         if (Math.random() < ftPct) { sLine.ftm += 1; made++; }
       }
       if (made > 0) addPoints(session, offSide, made, sLine);
-      const foulTag = isRim && Math.random() < 0.35 ? 'Blocking foul' : 'Shooting foul';
+      const foulTag = isHardFoul ? 'Hard foul' : (isRim && Math.random() < 0.35 ? 'Blocking foul' : 'Touch shooting foul');
       logPbp(session, offSide, `${foulTag} on ${defender.lastName} — ${shooter.name} (${made}/${fts} FT).`, 'ft');
     }
     advanceClock(session, possSec, true);

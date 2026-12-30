@@ -1,12 +1,14 @@
 import React, { useState, useRef } from 'react';
-import { Play, Trophy, Upload, Trash2, ArrowRight, Gamepad2 } from 'lucide-react';
+import { Play, Trophy, Upload, Trash2, ArrowRight, Gamepad2, BookOpen, GraduationCap, ArrowLeft } from 'lucide-react';
 import arenaHero from '../assets/arena_hero.jpg';
 import { TEAM_TEMPLATES } from '../game/constants.js';
 import { TeamSwatch } from './Shared.jsx';
+import { ControlsGuideModal } from './ControlsGuideModal.jsx';
 import { importJSONFile } from '../game/storage.js';
 
-export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, onQuickPlay, onImportLeague }) {
+export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, onQuickPlay, onStartTutorial, onImportLeague }) {
   const [mode, setMode] = useState('home'); // 'home' | 'new' | 'quick'
+  const [showControls, setShowControls] = useState(false);
   const [selectedTeam, setSelectedTeam] = useState('BOS');
   const [oppTeam, setOppTeam] = useState('LAL');
   const [difficulty, setDifficulty] = useState('Pro');
@@ -32,24 +34,19 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
     <div className="landing-screen">
       <img src={arenaHero} alt="" className="landing-bg" />
       <div className="landing-vignette" />
+      <input ref={fileRef} type="file" accept=".json" style={{ display: 'none' }} onChange={handleImport} />
 
-      {/* Top minimal bar */}
-      <header className="landing-content row-between" style={{ paddingBottom: 0 }}>
+      {/* Top branding strip — purely visual, zero clickable buttons at the top of the screen */}
+      <header className="landing-content row-between" style={{ paddingBottom: 0, pointerEvents: 'none' }}>
         <div className="row" style={{ gap: 10 }}>
           <div className="brand-mark">HD</div>
           <div>
             <div className="brand-title">Hardwood Dynasty</div>
-            <div className="brand-sub">Pro Basketball · 30 Franchises · Live 5v5</div>
+            <div className="brand-sub">Pro Basketball · Spacing, Gravity &amp; 5v5 Simulation</div>
           </div>
         </div>
-        <div className="row">
-          <input ref={fileRef} type="file" accept=".json" style={{ display: 'none' }} onChange={handleImport} />
-          <button className="btn btn-sm" onClick={() => fileRef.current?.click()}>
-            <Upload size={13} /> Import Roster / Save
-          </button>
-          {mode !== 'home' && (
-            <button className="btn btn-sm btn-ghost" onClick={() => setMode('home')}>Back</button>
-          )}
+        <div className="text-muted font-mono" style={{ fontSize: 11, letterSpacing: 1 }}>
+          SEASON 2026–27
         </div>
       </header>
 
@@ -60,22 +57,26 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
             <div className="stack-lg">
               <div>
                 <h1 className="hero-title">
-                  Own The<br />
-                  <span style={{ color: 'var(--accent-gold)' }}>Hardwood.</span>
+                  Create Space.<br />
+                  <span style={{ color: 'var(--accent-gold)' }}>Own The Paint.</span>
                 </h1>
-                <p style={{ maxWidth: 540, marginTop: 18, fontSize: 16, lineHeight: 1.55, color: 'rgba(243,241,237,0.82)' }}>
-                  Take the floor in responsive real-time 5v5 action—or run a 30-team pro franchise with adaptable AI coaching,
-                  Four Factors analytics, shot charts, draft lottery, scouting, trades, and salary cap free agency.
+                <p style={{ maxWidth: 560, marginTop: 18, fontSize: 16, lineHeight: 1.55, color: 'rgba(243,241,237,0.82)' }}>
+                  Play real-time 5v5 basketball built around true floor spacing, shooter gravity, and physicality—or run a 30-team franchise with deep advanced tracking, NBA fouls, and adaptive AI.
                 </p>
               </div>
 
-              <div className="row-wrap" style={{ gap: 12 }}>
+              <div className="row-wrap" style={{ gap: 10 }}>
                 <button className="btn btn-primary btn-lg" onClick={() => setMode('new')}>
                   <Trophy size={16} /> Start Franchise
                 </button>
                 <button className="btn btn-lg" onClick={() => setMode('quick')}>
                   <Gamepad2 size={16} /> Quick Play 5v5
                 </button>
+                {onStartTutorial && (
+                  <button className="btn btn-lg" onClick={onStartTutorial}>
+                    <GraduationCap size={16} /> Practice Tutorial
+                  </button>
+                )}
                 {saves.length > 0 && (
                   <button className="btn btn-lg btn-win" onClick={() => onLoadSave(saves[0].id)}>
                     <Play size={16} /> Continue ({saves[0].userTeamId} · {saves[0].seasonYear})
@@ -83,11 +84,19 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
                 )}
               </div>
 
-              <div className="row-wrap" style={{ gap: 22, paddingTop: 10, color: 'rgba(243,241,237,0.6)', fontSize: 12.5 }}>
-                <span>30 Fictional Franchises</span>
-                <span>82-Game Season &amp; Playoffs</span>
-                <span>Adaptive AI &amp; Shot Charts</span>
-                <span>IndexedDB Auto-Save</span>
+              <div className="row-wrap" style={{ gap: 10 }}>
+                <button className="btn btn-sm" onClick={() => setShowControls(true)}>
+                  <BookOpen size={13} /> Controls, Combos &amp; Codes
+                </button>
+                <button className="btn btn-sm" onClick={() => fileRef.current?.click()}>
+                  <Upload size={13} /> Import Roster / Save
+                </button>
+              </div>
+
+              <div className="row-wrap" style={{ gap: 22, paddingTop: 4, color: 'rgba(243,241,237,0.6)', fontSize: 12.5 }}>
+                <span>Spacing &amp; Shooter Gravity</span>
+                <span>Full NBA Fouls &amp; Bonus</span>
+                <span>Controller, Keyboard &amp; Touch</span>
               </div>
             </div>
 
@@ -126,10 +135,13 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
                 <h2 className="font-display" style={{ fontSize: 32, fontWeight: 800, textTransform: 'uppercase' }}>Select Your Franchise</h2>
                 <p className="text-secondary" style={{ fontSize: 13 }}>Every team has its own market size, arena, coach ratings, cap situation, and championship window.</p>
               </div>
-              <div className="seg-tabs">
-                {['All', 'East', 'West'].map(c => (
-                  <button key={c} className={`seg-tab ${confFilter === c ? 'active' : ''}`} onClick={() => setConfFilter(c)}>{c}</button>
-                ))}
+              <div className="row" style={{ gap: 10 }}>
+                <div className="seg-tabs">
+                  {['All', 'East', 'West'].map(c => (
+                    <button key={c} className={`seg-tab ${confFilter === c ? 'active' : ''}`} onClick={() => setConfFilter(c)}>{c}</button>
+                  ))}
+                </div>
+                <button className="btn btn-sm btn-ghost" onClick={() => setMode('home')}><ArrowLeft size={13} /> Back</button>
               </div>
             </div>
 
@@ -187,9 +199,12 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
 
         {mode === 'quick' && (
           <div className="panel panel-pad stack-md" style={{ maxWidth: 720, margin: '0 auto', width: '100%', background: 'rgba(18,22,28,0.92)', backdropFilter: 'blur(16px)' }}>
-            <div>
-              <h2 className="font-display" style={{ fontSize: 32, fontWeight: 800, textTransform: 'uppercase' }}>Exhibition Tip-Off</h2>
-              <p className="text-secondary" style={{ fontSize: 13 }}>Jump straight into a playable 5v5 game on the hardwood.</p>
+            <div className="row-between">
+              <div>
+                <h2 className="font-display" style={{ fontSize: 32, fontWeight: 800, textTransform: 'uppercase' }}>Exhibition Tip-Off</h2>
+                <p className="text-secondary" style={{ fontSize: 13 }}>Jump straight into a playable 5v5 game on the hardwood.</p>
+              </div>
+              <button className="btn btn-sm btn-ghost" onClick={() => setMode('home')}><ArrowLeft size={13} /> Back</button>
             </div>
             <div className="grid-2">
               <div className="stack-sm">
@@ -240,6 +255,12 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
         <span>Hardwood Dynasty — Local browser simulation &amp; canvas engine</span>
         <span>All teams &amp; players are procedurally generated fictional franchises</span>
       </footer>
+      {showControls && (
+        <ControlsGuideModal
+          onClose={() => setShowControls(false)}
+          onStartTutorial={onStartTutorial}
+        />
+      )}
     </div>
   );
 }

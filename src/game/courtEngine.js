@@ -478,6 +478,7 @@ export class CourtEngine {
     const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
     if (this.ball.state === 'held' && holder && holder.side === this.userSide) {
       this.iconPassMode = !this.iconPassMode;
+      if (this.iconPassMode) this.onTutorialEvent?.('iconPass');
     } else {
       this.iconPassMode = false;
     }
@@ -943,9 +944,12 @@ export class CourtEngine {
 
     // Quick tap (<155ms) = Shot Fake or Pivot Drag on a drive!
     if (heldMs < 155 && !m.committedJump) {
+      this.onTutorialEvent?.('shotFake');
       this.triggerShotFakeOrPivotDrag(shooter, m.wasDriving);
       return;
     }
+
+    this.onTutorialEvent?.(m.shotType === 'dunk' || m.shotType === 'layup' || m.shotType === 'reverse_layup' ? 'dunk' : 'shoot');
 
     const val = m.value;
     let timingMod = 0;
@@ -996,14 +1000,15 @@ export class CourtEngine {
     else if (zone === 'paint') baseProb = 0.35 + (attr / 100) * 0.28;
     else baseProb = 0.52 + (attr / 100) * 0.28;
 
-    // Shot-type bonuses & contest resistance
+    // Shot-type bonuses, spacing & contest resistance
     const typeBonus = shotType === 'dunk' ? 0.14 : shotType === 'post_hook' ? 0.07 : shotType === 'floater' ? 0.04 : shotType === 'reverse_layup' ? 0.03 : 0;
     const creationResist = ((shooter.player.attrs.shotCreation ?? shooter.player.attrs.handle) - 65) * 0.002;
     const contestResist = ((shotType === 'fadeaway' || shotType === 'post_hook' || shotType === 'floater') ? 0.68 : 1.0) - clamp(creationResist, -0.08, 0.12);
+    const spaceBonus = contest < 0.25 ? 0.055 : contest < 0.45 ? 0.015 : -0.025;
 
     const fatigueMod = line ? (line.stamina - 85) * 0.0014 : 0;
-    const contestPen = contest * 0.19 * contestResist;
-    const finalProb = clamp(baseProb + typeBonus + timingMod + userBoost + fatigueMod - contestPen + (guaranteedBoost ? 0.18 : 0), 0.06, guaranteedBoost && contest < 0.7 ? 0.96 : 0.91);
+    const contestPen = contest * 0.21 * contestResist;
+    const finalProb = clamp(baseProb + typeBonus + spaceBonus + timingMod + userBoost + fatigueMod - contestPen + (guaranteedBoost ? 0.18 : 0), 0.05, guaranteedBoost && contest < 0.7 ? 0.96 : 0.92);
 
     // Check close-range block (hooks & floaters are harder to block)
     const defList = this.getTeamEntities(shooter.side === 'home' ? 'away' : 'home');
@@ -1046,7 +1051,13 @@ export class CourtEngine {
       ? clamp(foulBase * (0.65 + contest * 0.6) + (drawAttr - 60) * 0.0012 - (discAttr - 60) * 0.001, 0.015, 0.34)
       : 0;
     if (closestDef && Math.random() < shotFoulProb) {
-      const madeAndOne = Math.random() < finalProb * 0.58;
+      const defPressuring = closestDef.isDefStance || Math.hypot(closestDef.vx, closestDef.vy) > 6.5 || (closestDef.id === this.controlledId && (this.touchSprint || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')));
+      const hardFoulChance = isRimShot ? (defPressuring ? 0.42 : 0.22) : 0.06;
+      const isHardFoul = Math.random() < hardFoulChance;
+      // Touch fouls allow frequent And-1s; Hard fouls eliminate easy And-1s at the risk of Flagrants!
+      const andOneMult = isHardFoul ? 0.12 : 0.68;
+      const madeAndOne = Math.random() < finalProb * andOneMult;
+      if (isHardFoul) shooter.turbo = Math.max(0, shooter.turbo - 14);
       if (madeAndOne) {
         const pts = isThree ? 3 : 2;
         if (line) {
@@ -1058,13 +1069,13 @@ export class CourtEngine {
         }
         this.awardLivePoints(shooter.side, pts);
         this.recordShotCoord(shooter, zone, true, pts);
-        this.callFoul(closestDef, shooter, 'and1', { fts: 1 });
+        this.callFoul(closestDef, shooter, 'and1', { fts: 1, hardFoul: isHardFoul });
         return;
       }
-      const isFlagrant = isRimShot && Math.random() < 0.02;
+      const isFlagrant = isHardFoul && Math.random() < 0.16;
       const isFlagrant2 = isFlagrant && Math.random() < 0.15;
-      const foulType = isFlagrant2 ? 'flagrant2' : isFlagrant ? 'flagrant1' : (isRimShot && Math.random() < 0.38 ? 'blocking' : 'shooting');
-      this.callFoul(closestDef, shooter, foulType, { fts: isThree ? 3 : 2 });
+      const foulType = isFlagrant2 ? 'flagrant2' : isFlagrant ? 'flagrant1' : (isHardFoul ? 'hard' : (isRimShot && Math.random() < 0.38 ? 'blocking' : 'shooting'));
+      this.callFoul(closestDef, shooter, foulType, { fts: isThree ? 3 : 2, hardFoul: isHardFoul });
       return;
     }
 
@@ -1230,6 +1241,7 @@ export class CourtEngine {
       const score = (hasDir ? dot * 3.0 : dot * 1.1) - openness * 0.9 - d * 0.015;
       if (score > bestScore) { bestScore = score; best = tm; }
     }
+    this.onTutorialEvent?.('pass');
     this.passBall(holder, best);
   }
 
@@ -1259,6 +1271,7 @@ export class CourtEngine {
       timer: 4.5,
       rolled: false,
     };
+    this.onTutorialEvent?.('screen');
     this.addFloat(screener.x, screener.y - 2, 'SCREEN!', '#e5a343', 0.95);
   }
 
@@ -1266,6 +1279,7 @@ export class CourtEngine {
     const e = this.getEntity(this.controlledId);
     if (!e || e.turbo < 12 || (e.anim && e.anim.timer > 0.05)) return;
     e.turbo = Math.max(0, e.turbo - 13);
+    this.onTutorialEvent?.('crossover');
     const atkRight = this.attackRight(e.side);
 
     // Post-up footwork & moves when holding Post-Up
@@ -1497,10 +1511,13 @@ export class CourtEngine {
 
     if (foulType === 'and1') {
       fts = 1;
-      label = 'AND-ONE!';
+      label = opts.hardFoul ? 'HARD FOUL · AND-ONE!' : 'TOUCH FOUL · AND-ONE!';
+    } else if (foulType === 'hard') {
+      fts = opts.fts || 2;
+      label = 'HARD FOUL (NO AND-1)';
     } else if (foulType === 'shooting') {
       fts = opts.fts || 2;
-      label = 'SHOOTING FOUL';
+      label = 'TOUCH SHOOTING FOUL';
     } else if (foulType === 'blocking') {
       fts = opts.fts || (inBonus ? 2 : 0);
       label = inBonus ? 'BLOCKING FOUL (BONUS)' : 'BLOCKING FOUL';
@@ -1567,6 +1584,7 @@ export class CourtEngine {
     const onTheRun = spd > 4.2 && !e.isPosting;
 
     e.turbo = Math.max(0, e.turbo - 11);
+    this.onTutorialEvent?.('shoulder');
     const dirSign = Math.cos(toHoopAng) >= 0 ? 1 : -1;
     const dur = onTheRun ? 0.32 : 0.36;
     e.anim = { type: onTheRun ? 'shoulder_drive' : 'shoulder_post', timer: dur, duration: dur, dir: dirSign };
@@ -1633,6 +1651,7 @@ export class CourtEngine {
   triggerJumpOrContest() {
     const e = this.getEntity(this.controlledId);
     if (!e || e.z > 0.1) return;
+    this.onTutorialEvent?.('block');
     e.vz = 11.5;
   }
 
@@ -1985,6 +2004,10 @@ export class CourtEngine {
     e.isDefStance = defStanceHeld;
 
     const sprinting = !postHeld && !defStanceHeld && (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint) && len > 0.1 && e.turbo > 4 && !this.shotMeter.active;
+    if (len > 0.2) this.onTutorialEvent?.('move');
+    if (sprinting) this.onTutorialEvent?.('sprint');
+    if (postHeld) this.onTutorialEvent?.('postUp');
+    if (defStanceHeld) this.onTutorialEvent?.('defStance');
     if (sprinting) e.turbo = Math.max(0, e.turbo - dt * 28);
     else if (defStanceHeld && len > 0.1) e.turbo = Math.max(0, e.turbo - dt * 12);
     else e.turbo = Math.min(100, e.turbo + dt * 19);
@@ -2114,16 +2137,30 @@ export class CourtEngine {
         }
       }
     } else {
-      // Smart team defense: match up + help sag toward hoop
+      // Gravity & Spacing Team Defense:
+      // High-gravity 3PT shooters pull defenders tight to the arc; low-gravity non-shooters get sagged off to clog the paint!
       const oppAtkRight = this.attackRight(this.possession);
       const defHoopX = oppAtkRight ? COURT_DIMS.HOOP_X_RIGHT : COURT_DIMS.HOOP_X_LEFT;
       const oppTeam = this.getTeamEntities(this.possession);
       const mark = oppTeam.find(o => o.slot === e.slot) || oppTeam[e.slot % oppTeam.length];
       if (mark) {
         const isBallMark = this.ball.holderId === mark.id;
-        const helpSag = isBallMark ? 0.14 : (0.24 + ((gp.helpDefense ?? 58) / 100) * 0.18);
+        const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
+        const ballDistHoop = holder ? dist(holder.x, holder.y, defHoopX, 25) : 35;
+        const shooterGravity = clamp(
+          ((mark.player.attrs.three - 45) * 0.85 + (mark.player.attrs.offIQ - 60) * 0.25 + (mark.player.badges?.includes('Deep Range') ? 14 : 0)) / 65,
+          0.1, 1.3
+        );
+        // Tight hug on elite shooters (0.06..0.14), deep paint sag on non-shooters (0.36..0.54)
+        let helpSag = isBallMark
+          ? 0.12
+          : clamp(0.46 - shooterGravity * 0.30 + ((gp.helpDefense ?? 58) - 55) * 0.002, 0.06, 0.56);
+        // If ball handler penetrates into the paint, low-gravity defenders collapse; high-gravity defenders hesitate!
+        if (!isBallMark && ballDistHoop < 14 && shooterGravity < 0.75) {
+          helpSag = Math.min(0.64, helpSag + 0.14);
+        }
         tx = mark.x + (defHoopX - mark.x) * helpSag;
-        ty = mark.y + (25 - mark.y) * (isBallMark ? 0.08 : helpSag * 0.7);
+        ty = mark.y + (25 - mark.y) * (isBallMark ? 0.06 : helpSag * 0.72);
       }
     }
 

@@ -159,7 +159,16 @@ export default function App() {
     const homeTeam = tempLg.teams.find(t => t.id === homeId);
     const awayTeam = tempLg.teams.find(t => t.id === awayId);
     const session = createGameSession({ game: { id: 'ex', type: 'exhibition' }, homeTeam, awayTeam, allPlayers: tempLg.players });
-    setLiveSession({ session, game: null, mode: 'play', userSide: 'home', isExhibition: true, difficulty, quarterMinutes, soundOn: true });
+    setLiveSession({ session, game: null, mode: 'play', userSide: 'home', isExhibition: true, isTutorial: false, difficulty, quarterMinutes, soundOn: true });
+  };
+
+  // Interactive Practice Tutorial Mode
+  const handleStartTutorial = () => {
+    const tempLg = createNewLeague({ userTeamId: 'BOS', difficulty: 'Rookie', quarterMinutes: 12 });
+    const homeTeam = tempLg.teams.find(t => t.id === 'BOS');
+    const awayTeam = tempLg.teams.find(t => t.id === 'LAL');
+    const session = createGameSession({ game: { id: 'tut', type: 'exhibition' }, homeTeam, awayTeam, allPlayers: tempLg.players });
+    setLiveSession({ session, game: null, mode: 'play', userSide: 'home', isExhibition: true, isTutorial: true, difficulty: 'Rookie', quarterMinutes: 12, soundOn: true });
   };
 
   // Launch a Franchise Live or Simcast game
@@ -242,6 +251,7 @@ export default function App() {
         userSide={liveSession.userSide}
         quarterMinutes={liveSession.quarterMinutes}
         difficulty={liveSession.difficulty}
+        isTutorial={liveSession.isTutorial}
         soundOn={liveSession.soundOn}
         onToggleSound={() => {
           setLiveSession(ls => ({ ...ls, soundOn: !ls.soundOn }));
@@ -262,6 +272,7 @@ export default function App() {
         onLoadSave={handleLoadSave}
         onDeleteSave={handleDeleteSave}
         onQuickPlay={handleQuickPlay}
+        onStartTutorial={handleStartTutorial}
         onImportLeague={handleImport}
       />
     );
