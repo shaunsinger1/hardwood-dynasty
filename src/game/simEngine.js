@@ -1,7 +1,7 @@
 // Intelligent, adaptable possession-by-possession basketball simulation engine
 // Powers Quick Sim, Watch/Simcast, Jump-In/Jump-Out sync, and full season stats + shot charts
 
-import { emptyStatsLine, clamp, rand, pick, nextId } from './playerGen.js';
+import { emptyStatsLine, clamp, rand, randInt, pick, nextId, calcOverall } from './playerGen.js';
 import { calcGameScore } from './analytics.js';
 
 function emptyGameLine(player) {
@@ -319,49 +319,57 @@ export function simPossession(session) {
   const offBox = session.box[offSide];
   const defBox = session.box[defSide];
 
-  // Pace -> possession duration (typical NBA ~14.0s -> ~99-101 poss/48min)
+  // Helper: weighted probabilistic pick (avoids winner-take-all steal/block/assist concentration)
+  const pickWeighted = (list, weightFn) => {
+    const weights = list.map(weightFn);
+    const total = weights.reduce((a, b) => a + b, 0);
+    if (total <= 0) return list[0];
+    let pickR = Math.random() * total;
+    for (let i = 0; i < list.length; i++) {
+      pickR -= weights[i];
+      if (pickR <= 0) return list[i];
+    }
+    return list[list.length - 1];
+  };
+
+  // Pace -> possession duration (typical NBA ~14.1s -> ~99.0 poss/48min)
   const paceFactor = ((offGP.pace ?? 58) + (defGP.pace ?? 58)) / 2;
-  const baseDur = 16.0 - (paceFactor / 100) * 4.4; // 11.6 .. 16.0
-  let possSec = clamp(baseDur + rand(-3.6, 3.6), 5.2, 22.0);
+  const baseDur = 16.05 - (paceFactor / 100) * 4.2; // 11.85 .. 16.05
+  let possSec = clamp(baseDur + rand(-3.4, 3.4), 5.2, 22.0);
   if (possSec > session.clock) possSec = Math.max(2.0, session.clock);
 
-  const homeCourtBonus = offSide === 'home' ? 2.4 : 0;
+  const homeCourtBonus = offSide === 'home' ? 2.2 : 0;
   const offCoach = (offTeam.coach?.offRating ?? 78) - 75;
   const defCoach = (defTeam.coach?.defRating ?? 78) - 75;
 
-  // Choose primary ball handler / initiator (handle + pass + firstStep + passFreq tendency)
-  const initWeights = offPlayers.map(p => {
-    const passT = (p.tendencies?.passFreq ?? 50) * 0.35;
-    const step = (p.attrs.firstStep ?? p.attrs.speed) * 0.22;
-    return Math.pow(Math.max(8, p.attrs.handle * 0.55 + p.attrs.pass * 0.48 + p.attrs.offIQ * 0.32 + step + passT), 1.85);
+  // Choose primary ball handler / initiator (pass + handle + offIQ + passFreq so elite playmaking bigs like Jokic initiate too)
+  const handler = pickWeighted(offPlayers, p => {
+    const passT = (p.tendencies?.passFreq ?? 50) * 0.44;
+    const step = (p.attrs.firstStep ?? p.attrs.speed) * 0.14;
+    return Math.pow(Math.max(8, p.attrs.pass * 0.65 + p.attrs.handle * 0.42 + p.attrs.offIQ * 0.34 + step + passT), 2.25);
   });
-  const initSum = initWeights.reduce((a, b) => a + b, 0);
-  let r = Math.random() * initSum;
-  let handler = offPlayers[0];
-  for (let i = 0; i < offPlayers.length; i++) {
-    r -= initWeights[i];
-    if (r <= 0) { handler = offPlayers[i]; break; }
-  }
 
-  // Choose shooter weighted by scoring talent, shot creation, tendencies, usage, and hot hand
-  const shotWeights = offPlayers.map(p => {
+  // Choose shooter weighted by best scoring weapons (guard OR big!), shot creation, breakout year, and hot/cold streaks
+  const shooterPick = pickWeighted(offPlayers, p => {
     const line = offBox[p.id];
     const t = p.tendencies || {};
-    const aggTend = ((t.three ?? 30) + (t.drive ?? 32) + (t.mid ?? 20) + (t.post ?? 12)) * 0.22;
-    const passDefer = 1.08 - ((t.passFreq ?? 50) / 100) * 0.22;
-    const base = p.attrs.three * 0.32 + p.attrs.mid * 0.20 + p.attrs.layup * 0.34 + p.attrs.close * 0.22 + (p.attrs.shotCreation ?? p.attrs.handle) * 0.24 + p.attrs.offIQ * 0.25 + aggTend;
-    const starBump = Math.pow(Math.max(45, p.ovr) - 42, 1.56);
-    const hotBump = line.hotStreak >= 2 ? 1.24 : 1.0;
-    const doublePenalty = defAdj.doubleTarget === p.id ? 0.68 : 1.0;
-    return Math.max(4, (base + starBump) * passDefer * hotBump * doublePenalty);
+    const weapons = [p.attrs.three, p.attrs.mid, p.attrs.layup, p.attrs.close, p.attrs.post].sort((a, b) => b - a);
+    const topScoring = weapons[0] * 0.56 + weapons[1] * 0.44 + (p.attrs.shotCreation ?? p.attrs.handle) * 0.42 + p.attrs.offIQ * 0.20;
+    const topTend = Math.max(t.three ?? 25, t.drive ?? 28, t.post ?? 15, t.mid ?? 18) * 0.32;
+    // Heliocentric superstars (Luka, SGA, Jokic, Trae, Ant) don't defer shots just because they also pass well
+    const isHelioStar = p.ovr >= 88 && (p.attrs.shotCreation ?? 60) >= 86;
+    const isGuardStar = (p.pos === 'PG' || p.pos === 'SG') && p.ovr >= 90;
+    const passDefer = isGuardStar ? 1.18 : isHelioStar ? 1.10 : (1.04 - ((t.passFreq ?? 50) / 100) * 0.16);
+    const lowCreatePen = (p.attrs.shotCreation ?? 50) < 42 && p.attrs.three < 55 && p.attrs.post < 78 ? 0.58 : 1.0;
+    const starBump = Math.pow(Math.max(46, p.ovr) - 44, 1.72);
+    const inGameHot = line.hotStreak >= 2 ? 1.24 : line.hotStreak <= -3 ? 0.84 : 1.0;
+    const formUsage = 1 + clamp((p.form || 0) * 0.16, -0.14, 0.18)
+      + (p.breakout ? (p.breakout.usageBoost || 0.20) : 0)
+      - (p.slumpYear ? (p.slumpYear.usageDip || 0.10) : 0);
+    const doublePenalty = defAdj.doubleTarget === p.id ? 0.72 : 1.0;
+    return Math.max(5, (topScoring + topTend + starBump) * passDefer * lowCreatePen * inGameHot * formUsage * doublePenalty);
   });
-  const sSum = shotWeights.reduce((a, b) => a + b, 0);
-  r = Math.random() * sSum;
-  let shooter = offPlayers[0];
-  for (let i = 0; i < offPlayers.length; i++) {
-    r -= shotWeights[i];
-    if (r <= 0) { shooter = offPlayers[i]; break; }
-  }
+  let shooter = shooterPick;
 
   let sLine = offBox[shooter.id];
   const hLine = offBox[handler.id];
@@ -370,13 +378,16 @@ export function simPossession(session) {
   const defender = defPlayers.find(d => d.pos === shooter.pos) || pick(defPlayers);
   const dLine = defBox[defender.id];
 
+  // Helper: realistic NBA FT% curve (~78.3% league avg, 91-92% elite, ~60% poor)
+  const calcFtPct = (ftAttr, stam = 90) => clamp(0.49 + (ftAttr - 35) * 0.0074 + (stam - 88) * 0.0006, 0.46, 0.93);
+
   // Late-game intentional foul if trailing team wants to stop clock
   const trailing = (offSide === 'home' ? session.awayScore - session.homeScore : session.homeScore - session.awayScore);
   if (session.quarter >= 4 && session.clock <= 34 && trailing < -2 && trailing >= -9 && Math.random() < 0.72) {
     possSec = Math.min(possSec, rand(2.2, 4.8));
     dLine.pf += 1;
     session.teamFouls[defSide] += 1;
-    const ftPct = clamp(0.45 + (sLine.stamina / 100) * 0.04 + (shooter.attrs.ft - 40) * 0.0085, 0.42, 0.94);
+    const ftPct = calcFtPct(shooter.attrs.ft, sLine.stamina);
     let made = 0;
     for (let f = 0; f < 2; f++) {
       sLine.fta += 1;
@@ -388,15 +399,15 @@ export function simPossession(session) {
     return session;
   }
 
-  // Transition Take Foul & Clear Path Foul (~2.2% of early/fast possessions)
-  if (possSec < 11.5 && Math.random() < 0.032) {
-    const isClearPath = Math.random() < 0.22;
+  // Transition Take Foul & Clear Path Foul (~1.6% of early/fast possessions)
+  if (possSec < 11.2 && Math.random() < 0.022) {
+    const isClearPath = Math.random() < 0.20;
     dLine.pf += 1;
     session.teamFouls[defSide] += 1;
     if (dLine.pf >= 6) logPbp(session, defSide, `${defender.name} fouls out (6 PF)!`, 'foul');
     const shooterFT = isClearPath ? handler : offPlayers.reduce((b, o) => (o.attrs.ft > b.attrs.ft ? o : b), handler);
     const ftLine = offBox[shooterFT.id];
-    const ftPct = clamp(0.42 + (shooterFT.attrs.ft - 35) * 0.0088, 0.38, 0.95);
+    const ftPct = calcFtPct(shooterFT.attrs.ft, ftLine.stamina);
     const fts = isClearPath ? 2 : 1;
     let made = 0;
     for (let i = 0; i < fts; i++) {
@@ -409,25 +420,22 @@ export function simPossession(session) {
     return session;
   }
 
-  // Turnover check (~13.2% NBA league avg, widened by handle/steal/gambleSteal)
+  // Turnover check (~12.6% NBA league avg; steals ~7.8/team/game with elite thieves ~2.2-2.7 SPG)
   const teamDefPress = (defGP.defPressure ?? 55) / 100;
   const offMove = (offGP.ballMovement ?? 58) / 100;
-  const handlerSkill = (handler.attrs.handle * 0.58 + handler.attrs.pass * 0.42) / 100;
+  const handlerSkill = (handler.attrs.handle * 0.56 + handler.attrs.pass * 0.44) / 100;
   const avgSteal = defPlayers.reduce((s, d) => s + d.attrs.steal * 0.7 + (d.tendencies?.gambleSteal ?? 45) * 0.3, 0) / defPlayers.length / 100;
   const tovProb = clamp(
-    0.132 + (teamDefPress - 0.55) * 0.055 + (offMove - 0.55) * 0.015 + (avgSteal - 0.60) * 0.07 - (handlerSkill - 0.70) * 0.14 + (hasBadge(handler, 'Floor General') ? -0.018 : 0),
-    0.065, 0.25
+    0.116 + (teamDefPress - 0.55) * 0.045 + (offMove - 0.55) * 0.012 + (avgSteal - 0.58) * 0.055 - (handlerSkill - 0.70) * 0.095 + (hasBadge(handler, 'Floor General') ? -0.012 : 0),
+    0.065, 0.21
   );
 
   if (Math.random() < tovProb) {
-    const culprit = Math.random() < 0.65 ? handler : shooter;
+    const culprit = Math.random() < 0.58 ? handler : shooter;
     offBox[culprit.id].tov += 1;
-    const isSteal = Math.random() < (0.54 + avgSteal * 0.24);
+    const isSteal = Math.random() < clamp(0.58 + (avgSteal - 0.55) * 0.18, 0.46, 0.70);
     if (isSteal) {
-      const thf = defPlayers.reduce((best, d) => {
-        const sc = (d.attrs.steal * 0.55 + (d.attrs.hustle ?? 60) * 0.25 + (d.tendencies?.gambleSteal ?? 45) * 0.20) * rand(0.7, 1.3);
-        return sc > best.s ? { p: d, s: sc } : best;
-      }, { p: defPlayers[0], s: 0 }).p;
+      const thf = pickWeighted(defPlayers, d => Math.pow(Math.max(12, d.attrs.steal * 0.74 + (d.attrs.hustle ?? 55) * 0.14 + (d.tendencies?.gambleSteal ?? 45) * 0.12), 2.75));
       defBox[thf.id].stl += 1;
       defBox[thf.id].deflections = (defBox[thf.id].deflections || 0) + 1;
       defBox[thf.id].looseBallsRecovered = (defBox[thf.id].looseBallsRecovered || 0) + 1;
@@ -439,11 +447,11 @@ export function simPossession(session) {
     return session;
   }
 
-  // Non-shooting Reaching / Holding / Blocking Foul (~7.5% of possessions, scaled by aggression vs discipline)
+  // Non-shooting Reaching / Holding / Blocking Foul (~6.2% of possessions, scaled by aggression vs discipline)
   const reachDisc = defender.attrs.defDiscipline ?? defender.attrs.defIQ;
   const nonShootFoulProb = clamp(
-    0.072 + (teamDefPress - 0.55) * 0.045 + ((defender.tendencies?.gambleSteal ?? 45) - 45) * 0.0007 - (reachDisc - 60) * 0.0008,
-    0.035, 0.14
+    0.062 + (teamDefPress - 0.55) * 0.04 + ((defender.tendencies?.gambleSteal ?? 45) - 45) * 0.0006 - (reachDisc - 60) * 0.0007,
+    0.032, 0.12
   );
   if (Math.random() < nonShootFoulProb) {
     dLine.pf += 1;
@@ -453,7 +461,7 @@ export function simPossession(session) {
     const inBonus = session.teamFouls[defSide] >= 5;
     if (dLine.pf >= 6) logPbp(session, defSide, `${defender.name} fouls out (6 PF)!`, 'foul');
     if (inBonus) {
-      const ftPct = clamp(0.42 + (handler.attrs.ft - 35) * 0.0088, 0.38, 0.95);
+      const ftPct = calcFtPct(handler.attrs.ft, hLine.stamina);
       let made = 0;
       for (let i = 0; i < 2; i++) {
         hLine.fta += 1;
@@ -471,41 +479,36 @@ export function simPossession(session) {
 
   // Non-turnover deflection & loose ball scramble driven by hustle + gambleSteal
   const avgHustle = defPlayers.reduce((s, d) => s + (d.attrs.hustle ?? 60) * 0.6 + (d.tendencies?.gambleSteal ?? 45) * 0.4, 0) / defPlayers.length;
-  if (Math.random() < clamp(0.10 + (avgHustle - 55) * 0.0028, 0.08, 0.28)) {
-    const defl = defPlayers.reduce((best, d) => {
-      const sc = ((d.attrs.hustle ?? 60) * 0.5 + d.attrs.steal * 0.3 + (d.tendencies?.gambleSteal ?? 45) * 0.2) * rand(0.7, 1.3);
-      return sc > best.s ? { p: d, s: sc } : best;
-    }, { p: defPlayers[0], s: 0 }).p;
+  if (Math.random() < clamp(0.085 + (avgHustle - 55) * 0.0022, 0.06, 0.22)) {
+    const defl = pickWeighted(defPlayers, d => Math.pow(Math.max(12, (d.attrs.hustle ?? 60) * 0.5 + d.attrs.steal * 0.3 + (d.tendencies?.gambleSteal ?? 45) * 0.2), 1.4));
     defBox[defl.id].deflections = (defBox[defl.id].deflections || 0) + 1;
-    if (Math.random() < 0.55) {
-      const rec = offPlayers.reduce((best, o) => {
-        const sc = ((o.attrs.hustle ?? 60) * 0.65 + (o.tendencies?.crashGlass ?? 45) * 0.35) * rand(0.7, 1.3);
-        return sc > best.s ? { p: o, s: sc } : best;
-      }, { p: handler, s: 0 }).p;
+    if (Math.random() < 0.52) {
+      const rec = pickWeighted(offPlayers, o => Math.pow(Math.max(12, (o.attrs.hustle ?? 60) * 0.65 + (o.tendencies?.crashGlass ?? 45) * 0.35), 1.3));
       offBox[rec.id].looseBallsRecovered = (offBox[rec.id].looseBallsRecovered || 0) + 1;
     }
   }
 
-  // Decide shot zone using shooter tendencies + team gameplan + adaptive defense
-  const t3 = (shooter.tendencies?.three ?? 30) * (0.95 + ((offGP.threeRate ?? 56) / 100) * 0.95) * (defAdj.perimMod > 2 ? 0.86 : 1.0);
-  const tMid = (shooter.tendencies?.mid ?? 20) * (0.68 + (1 - (offGP.threeRate ?? 56) / 100) * 0.48);
-  const tRim = (shooter.tendencies?.drive ?? 32) * (0.7 + ((offGP.rimAttack ?? 55) / 100) * 0.72) * (defAdj.helpMod > 2 ? 0.86 : 1.0);
-  const tPost = (shooter.tendencies?.post ?? 12) * (0.45 + ((offGP.postFocus ?? 35) / 100) * 1.1);
-  const zSum = t3 + tMid + tRim + tPost;
+  // Decide shot zone using shooter tendencies + team gameplan + adaptive defense (targets ~39-41% NBA 3PAR)
+  const rawT3 = shooter.attrs.three < 52 ? 0 : shooter.attrs.three < 60 ? Math.min(shooter.tendencies?.three ?? 3, 2) : (shooter.tendencies?.three ?? 30);
+  const t3 = rawT3 * (1.18 + ((offGP.threeRate ?? 56) / 100) * 0.96) * (defAdj.perimMod > 2 ? 0.88 : 1.0);
+  const tMid = (shooter.tendencies?.mid ?? 20) * (0.52 + (1 - (offGP.threeRate ?? 56) / 100) * 0.36);
+  const tRim = (shooter.tendencies?.drive ?? 32) * (0.78 + ((offGP.rimAttack ?? 55) / 100) * 0.64) * (defAdj.helpMod > 2 ? 0.88 : 1.0);
+  const tPost = (shooter.tendencies?.post ?? 12) * (0.60 + ((offGP.postFocus ?? 35) / 100) * 1.02);
+  const zSum = Math.max(1, t3 + tMid + tRim + tPost);
   const zr = Math.random() * zSum;
   let zone;
-  if (zr < t3) zone = Math.random() < 0.26 ? 'c3' : 'ab3';
+  if (zr < t3) zone = Math.random() < 0.25 ? 'c3' : 'ab3';
   else if (zr < t3 + tMid) zone = 'mid';
-  else if (zr < t3 + tMid + tPost) zone = 'paint';
-  else zone = Math.random() < 0.68 ? 'ra' : 'paint';
+  else if (zr < t3 + tMid + tPost) zone = Math.random() < 0.42 ? 'ra' : 'paint';
+  else zone = Math.random() < 0.70 ? 'ra' : 'paint';
 
   let isThree = zone === 'c3' || zone === 'ab3';
   let isRim = zone === 'ra' || zone === 'paint';
   let coords = sampleShotCoords(zone);
 
-  // Offensive Foul / Charge check on drives & post-ups (~2.4% of interior actions)
+  // Offensive Foul / Charge check on drives & post-ups (~1.9% of interior actions)
   if (isRim) {
-    const chargeProb = clamp(0.022 + ((defender.attrs.defIQ ?? 65) - (shooter.attrs.offIQ ?? 65)) * 0.0005, 0.01, 0.055);
+    const chargeProb = clamp(0.018 + ((defender.attrs.defIQ ?? 65) - (shooter.attrs.offIQ ?? 65)) * 0.0004, 0.008, 0.045);
     if (Math.random() < chargeProb) {
       sLine.pf += 1;
       sLine.tov += 1;
@@ -516,7 +519,7 @@ export function simPossession(session) {
     }
   }
 
-  // Ball-Screen / Pick-and-Roll Battle: Screen Setting (strength, tightness, rescreen, roll/pop) vs Navigation (skinny, over/under, dying on screens)
+  // Ball-Screen / Pick-and-Roll Battle: Screen Setting vs Navigation
   let screenLaneMod = 0;
   let screenThreeMod = 0;
   const runScreen = offPlayers.length >= 2 && Math.random() < clamp(0.32 + ((offGP.ballMovement ?? 55) - 55) * 0.002, 0.22, 0.44);
@@ -531,8 +534,8 @@ export function simPossession(session) {
     const scrLine = offBox[screener.id];
     const scrSet = screener.attrs.screenSetting ?? screener.attrs.strength;
 
-    // Illegal Moving Screen risk (inversely proportional to screenSetting & offIQ)
-    const illegalProb = clamp(0.024 - (scrSet - 58) * 0.00045 - (screener.attrs.offIQ - 60) * 0.0002, 0.004, 0.042);
+    // Illegal Moving Screen risk
+    const illegalProb = clamp(0.018 - (scrSet - 58) * 0.00035 - (screener.attrs.offIQ - 60) * 0.00018, 0.004, 0.032);
     if (Math.random() < illegalProb) {
       scrLine.pf += 1;
       scrLine.tov += 1;
@@ -545,64 +548,65 @@ export function simPossession(session) {
     const screenPower = scrSet * 0.60 + screener.attrs.strength * 0.25 + screener.attrs.offIQ * 0.15;
     const navPower = (hDef.attrs.screenNav ?? hDef.attrs.perimD) * 0.55 + (hDef.attrs.hipFluidity ?? hDef.attrs.speed) * 0.20 + (hDef.attrs.lateral ?? hDef.attrs.speed) * 0.15 + hDef.attrs.defIQ * 0.10;
 
-    // Intelligent Over vs Under read
-    const smartRead = Math.random() < clamp(0.45 + (hDef.attrs.defIQ - 55) * 0.01, 0.35, 0.94);
+    const smartRead = Math.random() < clamp(0.50 + (hDef.attrs.defIQ - 55) * 0.01, 0.38, 0.94);
     const wentOver = handler.attrs.three >= 73 ? smartRead : !smartRead;
-    if (wentOver && handler.attrs.three < 65) screenLaneMod += 0.065; // went over on non-shooter -> driving lane!
-    if (!wentOver && handler.attrs.three >= 73) screenThreeMod += 0.065; // went under on sniper -> open pull-up 3!
+    if (wentOver && handler.attrs.three < 65) screenLaneMod += 0.035;
+    if (!wentOver && handler.attrs.three >= 73) screenThreeMod += 0.028;
 
-    // Dying on screen vs Getting Skinny vs Rescreen
     let beatScreen = navPower >= screenPower + 4;
-    if (beatScreen && Math.random() < ((screener.tendencies?.rescreenFreq ?? 45) / 115)) {
-      // Rescreen! Forces defender to navigate a second angle
+    if (beatScreen && Math.random() < ((screener.tendencies?.rescreenFreq ?? 45) / 120)) {
       beatScreen = (navPower - 6) >= screenPower;
     }
     if (!beatScreen) {
-      // Defender died on the screen!
-      screenLaneMod += 0.075;
-      screenThreeMod += 0.04;
-      if (shooter.id !== handler.id && Math.random() < 0.32) {
-        // Quick roll or pop by screener
+      screenLaneMod += 0.038;
+      screenThreeMod += 0.018;
+      if (shooter.id !== handler.id && Math.random() < 0.28) {
         shooter = screener;
+        sLine = offBox[shooter.id];
+        const pop3 = shooter.attrs.three >= 72 && Math.random() < ((shooter.tendencies?.pickAndPop ?? 30) / 100);
+        zone = pop3 ? 'ab3' : 'ra';
+        isThree = pop3;
+        isRim = !pop3;
+        coords = sampleShotCoords(zone);
       }
     }
   }
 
-  // Off-ball Gravity & Spacing: 3PT threats pull defenders out of the paint and open driving lanes!
+  // Off-ball Gravity & Spacing: 3PT threats pull defenders out of the paint
   const offBallMates = offPlayers.filter(p => p.id !== shooter.id);
-  const avgOffGravity = offBallMates.reduce((s, p) => s + clamp((p.attrs.three - 45) / 45 + (hasBadge(p, 'Deep Range') ? 0.2 : 0), 0, 1.2), 0) / Math.max(1, offBallMates.length);
-  const gravityLaneMod = (avgOffGravity - 0.55) * 0.07 + screenLaneMod;
+  const avgOffGravity = offBallMates.reduce((s, p) => s + clamp((p.attrs.three - 45) / 45 + (hasBadge(p, 'Deep Range') ? 0.15 : 0), 0, 1.15), 0) / Math.max(1, offBallMates.length);
+  const gravityLaneMod = (avgOffGravity - 0.55) * 0.045 + screenLaneMod;
 
-  // Track Drives, POA Matchups, Blow-By %, and Revamped Drive-and-Kick!
+  // Track Drives, POA Matchups, Blow-By %, and Drive-and-Kick (ONLY when handler is the driver so bigs don't lose post/rim shots!)
   let driveKickBonus = 0;
   let forceAssisted = false;
   const driveFreq = (shooter.tendencies?.drive ?? 32) / 100;
-  if (isRim || Math.random() < clamp(0.18 + driveFreq * 0.35, 0.15, 0.52)) {
+  if ((isRim && shooter.id === handler.id) || Math.random() < clamp(0.14 + driveFreq * 0.28, 0.12, 0.42)) {
     hLine.drives = (hLine.drives || 0) + 1;
     dLine.poaMatchups = (dLine.poaMatchups || 0) + 1;
     const offBurst = handler.attrs.handle * 0.32 + handler.attrs.speed * 0.28 + (handler.attrs.firstStep ?? handler.attrs.speed) * 0.40;
-    const gamblePenalty = Math.max(0, ((defender.tendencies?.gambleSteal ?? 45) - 55) * 0.18);
+    const gamblePenalty = Math.max(0, ((defender.tendencies?.gambleSteal ?? 45) - 55) * 0.16);
     const defContain = (defender.attrs.poaD ?? defender.attrs.perimD) * 0.35
       + (defender.attrs.lateral ?? defender.attrs.speed) * 0.25
       + (defender.attrs.hipFluidity ?? defender.attrs.speed) * 0.20
       + (defender.attrs.defDiscipline ?? defender.attrs.defIQ) * 0.20
       - gamblePenalty;
-    const blowByProb = clamp(0.28 + (offBurst - defContain) * 0.009 + gravityLaneMod, 0.06, 0.72);
+    const blowByProb = clamp(0.28 + (offBurst - defContain) * 0.0085 + gravityLaneMod, 0.06, 0.68);
     const gotBlowBy = Math.random() < blowByProb;
     if (gotBlowBy) {
       hLine.blowBys = (hLine.blowBys || 0) + 1;
       dLine.blowByAllowed = (dLine.blowByAllowed || 0) + 1;
     }
 
-    // Drive-and-Kick: penetrating driver draws paint help and kicks to an open corner/wing 3PT shooter!
-    const kickProb = clamp(0.18 + ((handler.tendencies?.passFreq ?? 50) / 100) * 0.22 + (gotBlowBy ? 0.10 : 0), 0.12, 0.46);
-    if (isRim && offBallMates.length > 0 && Math.random() < kickProb) {
-      const spotShooter = [...offBallMates].sort((a, b) => b.attrs.three - a.attrs.three)[0];
-      if (spotShooter && spotShooter.attrs.three >= 64) {
-        const isCorner = Math.random() < 0.56;
-        // Corner spot-up shooter foot-on-the-end-line check!
+    // Drive-and-Kick: penetrating ball-handler kicks out to an open shooter (only when handler drove!)
+    const kickProb = clamp(0.11 + ((handler.tendencies?.passFreq ?? 50) / 100) * 0.14 + (gotBlowBy ? 0.06 : 0), 0.08, 0.28);
+    if (isRim && shooter.id === handler.id && offBallMates.length > 0 && Math.random() < kickProb) {
+      const eligibleShooters = offBallMates.filter(m => m.attrs.three >= 68);
+      if (eligibleShooters.length > 0) {
+        const spotShooter = pickWeighted(eligibleShooters, m => Math.pow(Math.max(10, m.attrs.three - 50), 1.6));
+        const isCorner = Math.random() < 0.52;
         if (isCorner) {
-          const footRisk = clamp(0.065 - (spotShooter.attrs.offIQ - 65) * 0.0008, 0.02, 0.11);
+          const footRisk = clamp(0.032 - (spotShooter.attrs.offIQ - 65) * 0.0005, 0.01, 0.055);
           if (Math.random() < footRisk) {
             offBox[spotShooter.id].tov += 1;
             logPbp(session, defSide, `OUT OF BOUNDS! ${spotShooter.name} steps on the end line catching ${handler.lastName}'s drive-and-kick!`, 'tov');
@@ -616,28 +620,41 @@ export function simPossession(session) {
         isThree = true;
         isRim = false;
         coords = sampleShotCoords(zone);
-        driveKickBonus = 0.045;
+        driveKickBonus = 0.016;
         forceAssisted = true;
       }
     }
   }
 
-  // Assisted & Potential Assist chance (pullUp3 tendency lowers catch-and-shoot assist rate; passFreq raises it)
-  const pullUpFactor = isThree ? ((shooter.tendencies?.pullUp3 ?? 45) - 45) * 0.003 : 0;
-  const passFreqMod = ((handler.tendencies?.passFreq ?? 50) - 50) * 0.0025;
-  const assisted = forceAssisted || (shooter.id !== handler.id && Math.random() < clamp(
-    0.52 + offMove * 0.24 + (isThree ? 0.15 : 0) + (handler.attrs.pass - 70) * 0.004 + passFreqMod - pullUpFactor + (defAdj.doubleTarget === handler.id ? 0.18 : 0),
-    0.15, 0.92
+  // Assisted & Potential Assist chance (NBA ~63% assisted FG; allow secondary passer if handler shoots off-ball/handoff)
+  let passer = handler;
+  let passerLine = hLine;
+  if (shooter.id === handler.id && offPlayers.length > 1) {
+    const offBallShot = (isThree && (shooter.tendencies?.pullUp3 ?? 50) < 75) || zone === 'ra';
+    if (offBallShot && Math.random() < 0.34) {
+      const mates = offPlayers.filter(p => p.id !== shooter.id);
+      passer = pickWeighted(mates, p => Math.pow(Math.max(10, p.attrs.pass * 0.65 + p.attrs.offIQ * 0.35), 1.7));
+      passerLine = offBox[passer.id];
+    }
+  }
+  const pullUpFactor = isThree ? ((shooter.tendencies?.pullUp3 ?? 45) - 45) * 0.0024 : 0;
+  const passFreqMod = ((passer.tendencies?.passFreq ?? 50) - 50) * 0.0025;
+  const assisted = forceAssisted || (shooter.id !== passer.id && Math.random() < clamp(
+    0.58 + offMove * 0.22 + (isThree ? 0.14 : zone === 'ra' ? 0.06 : 0) + (passer.attrs.pass - 68) * 0.0042 + passFreqMod - pullUpFactor + (defAdj.doubleTarget === passer.id ? 0.14 : 0),
+    0.20, 0.90
   ));
-  if (assisted) hLine.potentialAst = (hLine.potentialAst || 0) + 1;
+  if (assisted) passerLine.potentialAst = (passerLine.potentialAst || 0) + 1;
 
-  // Calculate base make probability (wide 5-99 ratings create real separation)
-  const fatigueMod = (sLine.stamina - 88) * 0.0014;
-  const streakMod = clamp(sLine.hotStreak * 0.011, -0.025, 0.033);
+  // Calculate base make probability calibrated to real NBA shooting splits + multi-game form & breakout modifiers
+  const fatigueMod = (sLine.stamina - 88) * 0.0011;
+  const streakMod = clamp(sLine.hotStreak * 0.011, -0.032, 0.036);
+  const formEffMod = clamp((shooter.form || 0) * 0.042, -0.042, 0.045)
+    + (shooter.breakout ? (shooter.breakout.effBoost || 0.025) : 0)
+    - (shooter.slumpYear ? (shooter.slumpYear.effDip || 0.022) : 0);
   const crunch = session.quarter >= 4 && session.clock < 240 && Math.abs(session.homeScore - session.awayScore) <= 6;
-  const clutchMod = crunch && hasBadge(shooter, 'Clutch Gene') ? 0.042 : 0;
-  const assistMod = assisted ? 0.028 + (hasBadge(handler, 'Floor General') ? 0.018 : 0) : 0;
-  const creationBonus = !assisted ? ((shooter.attrs.shotCreation ?? shooter.attrs.handle) - 65) * 0.0012 : 0;
+  const clutchMod = crunch && hasBadge(shooter, 'Clutch Gene') ? 0.025 : 0;
+  const assistMod = assisted ? 0.014 + (hasBadge(passer, 'Floor General') ? 0.008 : 0) : 0;
+  const creationBonus = !assisted ? ((shooter.attrs.shotCreation ?? shooter.attrs.handle) - 68) * 0.0008 : 0;
   const rimDef = defPlayers.reduce((m, d) => {
     const score = (d.attrs.rimContest ?? d.attrs.intD) * 0.45 + d.attrs.intD * 0.30 + d.attrs.block * 0.15 + (d.attrs.helpDef ?? d.attrs.defIQ) * 0.10;
     return Math.max(m, score);
@@ -646,56 +663,53 @@ export function simPossession(session) {
   const lat = defender.attrs.lateral ?? defender.attrs.speed;
   const disc = defender.attrs.defDiscipline ?? defender.attrs.defIQ;
   const perimDef = defender.attrs.perimD * 0.35 + poa * 0.22 + lat * 0.10 + defender.attrs.defIQ * 0.15 + disc * 0.18;
-  const contestEdge = ((defender.tendencies?.contestFreq ?? 55) - 55) * 0.0005;
+  const contestEdge = ((defender.tendencies?.contestFreq ?? 55) - 55) * 0.0004;
 
   let makeProb;
   if (isThree) {
-    const base = 0.135 + (shooter.attrs.three / 100) * 0.265 + (zone === 'c3' ? 0.028 : 0);
-    const badge = hasBadge(shooter, 'Deep Range') ? 0.022 : 0;
-    const dMod = -((perimDef - 66) * 0.0022) - contestEdge - (defAdj.perimMod * 0.0065) - (hasBadge(defender, 'Clamps') ? 0.018 : 0);
-    makeProb = base + badge + dMod + creationBonus + screenThreeMod + driveKickBonus + (homeCourtBonus * 0.004) + (offCoach - defCoach) * 0.0012;
+    const base = 0.117 + Math.max(0, shooter.attrs.three - 25) * 0.00402 + (zone === 'c3' ? 0.020 : 0);
+    const badge = hasBadge(shooter, 'Deep Range') ? 0.012 : 0;
+    const dMod = -((perimDef - 68) * 0.0016) - contestEdge - (defAdj.perimMod * 0.0045) - (hasBadge(defender, 'Clamps') ? 0.012 : 0);
+    makeProb = base + badge + dMod + creationBonus + screenThreeMod + driveKickBonus + (homeCourtBonus * 0.003) + (offCoach - defCoach) * 0.0009;
   } else if (zone === 'mid') {
-    const base = 0.255 + (shooter.attrs.mid / 100) * 0.265;
-    const badge = hasBadge(shooter, 'Mid-Range Maestro') ? 0.03 : 0;
-    const dMod = -((perimDef - 66) * 0.0018) - contestEdge;
-    makeProb = base + badge + dMod + creationBonus + (offCoach - defCoach) * 0.001;
+    const base = 0.280 + (shooter.attrs.mid / 100) * 0.202;
+    const badge = hasBadge(shooter, 'Mid-Range Maestro') ? 0.020 : 0;
+    const dMod = -((perimDef - 68) * 0.0015) - contestEdge;
+    makeProb = base + badge + dMod + creationBonus + (offCoach - defCoach) * 0.0008;
   } else if (zone === 'paint') {
-    const base = 0.32 + ((shooter.attrs.close * 0.55 + shooter.attrs.post * 0.45) / 100) * 0.27;
-    const dMod = -((rimDef - 68) * 0.0024) - (defAdj.helpMod * 0.006) + gravityLaneMod * 0.45;
-    makeProb = base + dMod + (offCoach - defCoach) * 0.001;
+    const base = 0.344 + ((shooter.attrs.close * 0.60 + shooter.attrs.post * 0.40) / 100) * 0.240;
+    const dMod = -((rimDef - 72) * 0.0018) - (defAdj.helpMod * 0.0045) + gravityLaneMod * 0.35;
+    makeProb = base + dMod + (offCoach - defCoach) * 0.0008;
   } else {
-    // Restricted area
-    const stepBonus = ((shooter.attrs.firstStep ?? shooter.attrs.speed) - 65) * 0.0008;
-    const base = 0.48 + ((shooter.attrs.layup * 0.6 + shooter.attrs.close * 0.4) / 100) * 0.28 + stepBonus;
-    const badge = hasBadge(shooter, 'Posterizer') || hasBadge(shooter, 'Lob Threat') ? 0.028 : 0;
-    const dMod = -((rimDef - 68) * 0.0028) - (defAdj.helpMod * 0.007) - (defPlayers.some(d => hasBadge(d, 'Rim Protector')) ? 0.022 : 0) + gravityLaneMod * 0.6;
-    makeProb = base + badge + dMod + (offCoach - defCoach) * 0.0012;
+    const stepBonus = ((shooter.attrs.firstStep ?? shooter.attrs.speed) - 65) * 0.0005;
+    const base = 0.506 + ((shooter.attrs.layup * 0.48 + shooter.attrs.close * 0.52) / 100) * 0.230 + stepBonus;
+    const badge = hasBadge(shooter, 'Posterizer') || hasBadge(shooter, 'Lob Threat') ? 0.020 : 0;
+    const dMod = -((rimDef - 72) * 0.0020) - (defAdj.helpMod * 0.0055) - (defPlayers.some(d => hasBadge(d, 'Rim Protector')) ? 0.016 : 0) + gravityLaneMod * 0.45;
+    makeProb = base + badge + dMod + (offCoach - defCoach) * 0.0009;
   }
-  makeProb = clamp(makeProb + fatigueMod + streakMod + clutchMod + assistMod, isThree ? 0.12 : 0.24, isThree ? 0.52 : 0.82);
+  makeProb = clamp(makeProb + fatigueMod + streakMod + formEffMod + clutchMod + assistMod, isThree ? 0.12 : 0.26, isThree ? 0.475 : 0.79);
 
   // Shooting / Blocking / Hard vs Touch / Flagrant foul check
-  const foulBase = isThree ? 0.024 : zone === 'mid' ? 0.068 : zone === 'paint' ? 0.145 : 0.205;
-  const drawMod = ((shooter.attrs.drawFoul ?? 60) - 60) * 0.0012 + ((shooter.tendencies?.foulDraw ?? 45) - 45) * 0.0008;
-  const defFoulMod = -((disc - 60) * 0.0010) + ((defender.tendencies?.gambleSteal ?? 45) - 45) * 0.0006;
-  const foulProb = clamp(foulBase + drawMod + defFoulMod + (teamDefPress - 0.55) * 0.055 + (hasBadge(shooter, 'Posterizer') && !isThree ? 0.032 : 0), 0.015, 0.38);
+  const foulBase = isThree ? 0.018 : zone === 'mid' ? 0.062 : zone === 'paint' ? 0.140 : 0.195;
+  const drawMod = ((shooter.attrs.drawFoul ?? 60) - 60) * 0.0011 + ((shooter.tendencies?.foulDraw ?? 45) - 45) * 0.0007;
+  const defFoulMod = -((disc - 60) * 0.0009) + ((defender.tendencies?.gambleSteal ?? 45) - 45) * 0.0005;
+  const foulProb = clamp(foulBase + drawMod + defFoulMod + (teamDefPress - 0.55) * 0.045 + (hasBadge(shooter, 'Posterizer') && !isThree ? 0.025 : 0), 0.012, 0.34);
 
   if (Math.random() < foulProb) {
     dLine.pf += 1;
     session.teamFouls[defSide] += 1;
-    const isHardFoul = isRim && Math.random() < clamp(0.24 + (teamDefPress - 0.55) * 0.4 + ((defender.attrs.strength - 65) * 0.004), 0.12, 0.52);
-    const isFlagrant = isHardFoul && Math.random() < 0.065;
-    const isFlagrant2 = isFlagrant && Math.random() < 0.14;
-    const madeAndOne = !isFlagrant && Math.random() < (makeProb * (isHardFoul ? 0.12 : 0.66));
-    const ftPct = clamp(0.42 + (shooter.attrs.ft - 35) * 0.0088, 0.38, 0.95);
+    const isHardFoul = isRim && Math.random() < clamp(0.24 + (teamDefPress - 0.55) * 0.4 + ((defender.attrs.strength - 65) * 0.004), 0.12, 0.50);
+    const isFlagrant = isHardFoul && Math.random() < 0.055;
+    const isFlagrant2 = isFlagrant && Math.random() < 0.12;
+    const madeAndOne = !isFlagrant && Math.random() < (makeProb * (isHardFoul ? 0.12 : 0.58));
+    const ftPct = calcFtPct(shooter.attrs.ft, sLine.stamina);
     if (dLine.pf >= 6) logPbp(session, defSide, `${defender.name} fouls out (6 PF)!`, 'foul');
 
     if (isHardFoul) {
-      // Hard foul: stops easy And-1s & cools shooter, but drains defender stamina & risks Flagrant 1/2 + retained ball
       sLine.stamina = Math.max(35, sLine.stamina - 3.5);
       dLine.stamina = Math.max(35, dLine.stamina - 4.0);
       sLine.hotStreak = Math.min(0, (sLine.hotStreak || 0) - 1);
     } else {
-      // Touch foul: preserves defender stamina, zero flagrant/retained-ball risk, and slightly less shooter rhythm disruption
       dLine.stamina = Math.min(100, dLine.stamina + 0.5);
     }
 
@@ -723,7 +737,7 @@ export function simPossession(session) {
       if (isThree) { sLine.tpa += 1; sLine.tpm += 1; }
       const pts = isThree ? 3 : 2;
       addPoints(session, offSide, pts, sLine);
-      if (assisted) hLine.ast += 1;
+      if (assisted) passerLine.ast += 1;
       session.shots.push({ side: offSide, playerId: shooter.id, x: coords.x, y: coords.y, made: true, zone, q: session.quarter, pts });
       sLine.fta += 1;
       const ftMade = Math.random() < ftPct;
@@ -749,11 +763,10 @@ export function simPossession(session) {
   sLine.fga += 1;
   sLine.zones[zone][1] += 1;
   if (isThree) sLine.tpa += 1;
-  const rimProtector = defPlayers.reduce((best, d) => {
-    const rimScore = ((d.attrs.rimContest ?? d.attrs.intD) * 0.45 + d.attrs.intD * 0.25 + d.attrs.block * 0.15 + (d.attrs.helpDef ?? d.attrs.defIQ) * 0.15)
-      * (0.65 + (d.tendencies?.rimDeterrence ?? 45) / 110);
-    return rimScore > best.s ? { p: d, s: rimScore } : best;
-  }, { p: defPlayers[0], s: 0 }).p;
+  const rimProtector = pickWeighted(defPlayers, d => Math.pow(Math.max(10,
+    ((d.attrs.rimContest ?? d.attrs.intD) * 0.45 + d.attrs.intD * 0.25 + d.attrs.block * 0.15 + (d.attrs.helpDef ?? d.attrs.defIQ) * 0.15)
+    * (0.65 + (d.tendencies?.rimDeterrence ?? 45) / 110)
+  ), 1.8));
   const shotDefender = isRim ? rimProtector : defender;
   const shotDefenderLine = defBox[shotDefender.id];
   shotDefenderLine.defFga = (shotDefenderLine.defFga || 0) + 1;
@@ -762,13 +775,12 @@ export function simPossession(session) {
   const contestProb = clamp(0.45 + ((shotDefender.tendencies?.contestFreq ?? 55) / 100) * 0.42 + ((shotDefender.attrs.helpDef ?? 60) - 60) * 0.003, 0.35, 0.92);
   if (Math.random() < contestProb) shotDefenderLine.contestedShots = (shotDefenderLine.contestedShots || 0) + 1;
 
-  // Block check on 2PT shots
+  // Block check on 2PT shots (probabilistic & steep power curve so Wemby ~3.5 BPG, elite rim protectors ~2.3, wings ~0.6)
   if (!isThree) {
-    const blocker = defPlayers.reduce((best, d) => {
-      const sc = (d.attrs.block * 0.75 + (d.attrs.rimContest ?? d.attrs.intD) * 0.25) * rand(0.7, 1.3);
-      return sc > best.s ? { p: d, s: sc } : best;
-    }, { p: defPlayers[0], s: 0 }).p;
-    const blkProb = clamp((blocker.attrs.block / 100) * (zone === 'ra' ? 0.095 : 0.04) + (hasBadge(blocker, 'Rim Protector') ? 0.025 : 0), 0.008, 0.16);
+    const blocker = pickWeighted(defPlayers, d => Math.pow(Math.max(6, d.attrs.block * 0.76 + (d.attrs.rimContest ?? d.attrs.intD) * 0.24 + Math.max(0, d.heightIn - 76) * 2.0), 2.85));
+    const blkPower = Math.pow(clamp(blocker.attrs.block, 15, 99) / 100, 2.75);
+    const heightBoost = Math.max(0, (blocker.heightIn || 78) - 82) * 0.004;
+    const blkProb = clamp(blkPower * (zone === 'ra' ? 0.192 : 0.078) + heightBoost + (hasBadge(blocker, 'Rim Protector') ? 0.025 : 0), 0.008, 0.26);
     if (Math.random() < blkProb) {
       defBox[blocker.id].blk += 1;
       sLine.hotStreak = Math.min(-1, sLine.hotStreak - 1);
@@ -797,7 +809,7 @@ export function simPossession(session) {
     const pts = isThree ? 3 : 2;
     if (isThree) sLine.tpm += 1;
     addPoints(session, offSide, pts, sLine);
-    if (assisted) hLine.ast += 1;
+    if (assisted) passerLine.ast += 1;
     sLine.hotStreak = Math.max(1, sLine.hotStreak + 1);
     session.shots.push({ side: offSide, playerId: shooter.id, x: coords.x, y: coords.y, made: true, zone, q: session.quarter, pts });
 
@@ -809,7 +821,7 @@ export function simPossession(session) {
       : zone === 'mid' ? 'hits the silky mid-range jumper'
       : zone === 'paint' ? 'floats one home in the paint'
       : (isDunk ? 'throws down a thunderous dunk' : 'finishes at the rim');
-    const astText = assisted ? ` (ast ${handler.lastName})` : '';
+    const astText = assisted ? ` (ast ${passer.lastName})` : '';
     logPbp(session, offSide, `${shooter.name} ${verb}${astText}.`, isThree ? 'make3' : 'make2');
     advanceClock(session, possSec, true);
   } else {
@@ -1076,6 +1088,65 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
       // Subtle morale feedback from playing time & winning
       const won = (sideName === 'home' && homeWon) || (sideName === 'away' && !homeWon);
       p.morale = clamp((p.morale ?? 80) + (won ? 0.6 : -0.5), 40, 100);
+
+      // Multi-game Hot & Cold Streak engine
+      if (gl.min >= 10) {
+        const gmSc = calcGameScore(gl);
+        const fgPct = gl.fga > 0 ? gl.fgm / gl.fga : 0.45;
+        if ((gmSc >= 26 || (gl.pts >= 32 && fgPct >= 0.54)) && Math.random() < 0.36) {
+          p.form = Math.round(rand(0.55, 0.92) * 100) / 100;
+          p.formGamesLeft = randInt(4, 7);
+        } else if (gl.fga >= 9 && fgPct <= 0.28 && Math.random() < 0.40) {
+          p.form = -Math.round(rand(0.50, 0.85) * 100) / 100;
+          p.formGamesLeft = randInt(3, 5);
+        } else if ((p.formGamesLeft || 0) > 0) {
+          p.formGamesLeft -= 1;
+          if (p.formGamesLeft <= 0) {
+            const decayed = Math.round((p.form || 0) * 25) / 100;
+            p.form = Math.abs(decayed) < 0.12 ? 0 : decayed;
+          }
+        } else {
+          const r = Math.random();
+          if (r < 0.028) {
+            p.form = Math.round(rand(0.48, 0.80) * 100) / 100;
+            p.formGamesLeft = randInt(3, 6);
+          } else if (r > 0.970) {
+            p.form = -Math.round(rand(0.46, 0.78) * 100) / 100;
+            p.formGamesLeft = randInt(3, 5);
+          } else {
+            const faded = Math.round((p.form || 0) * 65) / 100;
+            p.form = Math.abs(faded) < 0.08 ? 0 : faded;
+          }
+        }
+      }
+
+      // Breakout player in-season skill & OVR progression
+      if (isRegular && p.breakout?.season === league.seasonYear && target.gp > 0 && target.gp % 18 === 0 && (p.breakout.growthTicks || 0) < 4) {
+        const growthKeys = ['three', 'mid', 'layup', 'close', 'shotCreation', 'offIQ', 'drawFoul', 'ballHandle', 'pass'];
+        const chosen = [];
+        while (chosen.length < 3) {
+          const k = pick(growthKeys);
+          if (!chosen.includes(k)) chosen.push(k);
+        }
+        chosen.forEach((k, idx) => {
+          if (typeof p.attrs[k] === 'number') {
+            p.attrs[k] = clamp(p.attrs[k] + (idx === 0 ? 2 : 1), 25, 99);
+          }
+        });
+        const calcOvr = calcOverall(p.attrs, p.pos);
+        const capOvr = Math.max(p.potential || 92, p.ovr + 1);
+        p.ovr = clamp(Math.max(p.ovr + 1, calcOvr), p.ovr, Math.min(97, capOvr));
+        p.breakout.growthTicks = (p.breakout.growthTicks || 0) + 1;
+        if (p.breakout.growthTicks === 2 || p.teamId === league.userTeamId) {
+          league.news.unshift({
+            id: nextId('nw'),
+            day: league.currentDay,
+            cat: 'Breakout',
+            text: `${p.name} (${p.teamId}) is having a breakout year — up to ${p.ovr} OVR (${(target.pts / target.gp).toFixed(1)} PPG)!`,
+          });
+          if (league.news.length > 40) league.news.pop();
+        }
+      }
 
       if (archiveId) {
         p.gameLogs = p.gameLogs || [];

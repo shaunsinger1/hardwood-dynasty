@@ -4,7 +4,7 @@ import { CAP, LOTTERY_ODDS, TRAINING_FOCUS } from './constants.js';
 import {
   nextId, clamp, rand, randInt, pick, gauss,
   emptyStatsLine, calcOverall, detectArchetype, deriveBadges, estimateFairSalary,
-  autoAssignRotation, generateDraftClass, generateBalancedSchedule, generatePlayer,
+  autoAssignRotation, generateDraftClass, generateBalancedSchedule, generatePlayer, seedSeasonBreakouts,
 } from './playerGen.js';
 import {
   calcAwardLadders, calcTeamDerived, calcPlayerTradeValue, calcPickTradeValue, getTeamPayroll,
@@ -962,6 +962,7 @@ export function runProgressionAndStartNextSeason(league) {
   league.draftOrder = null;
   league.draftPickIndex = 0;
   league.awardsThisYear = null;
+  seedSeasonBreakouts(league.players, newYear);
   league.lastProgression = progressionLog
     .filter(x => x.teamId === league.userTeamId)
     .sort((a, b) => b.diff - a.diff);

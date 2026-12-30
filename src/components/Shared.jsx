@@ -227,6 +227,15 @@ export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, 
                 </h2>
                 <OvrPill ovr={player.ovr} />
                 <span className="tag tag-info">POT {player.potential}</span>
+                {player.breakout?.season === league.seasonYear && (
+                  <span className="tag tag-win">📈 BREAKOUT YEAR</span>
+                )}
+                {(player.form || 0) >= 0.45 && (
+                  <span className="tag tag-gold">🔥 HOT STREAK</span>
+                )}
+                {(player.form || 0) <= -0.45 && (
+                  <span className="tag tag-info">❄️ COLD SPELL</span>
+                )}
                 {player.injury && (
                   <span className="tag tag-loss"><ShieldAlert size={12} /> {player.injury.type} ({player.injury.gamesLeft}g)</span>
                 )}
