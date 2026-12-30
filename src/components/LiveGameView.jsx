@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Play, Pause, FastForward, Volume2, VolumeX, ArrowLeft, Zap, SlidersHorizontal, Gamepad2,
-  BookOpen, CheckCircle2, Circle, GraduationCap,
+  BookOpen, CheckCircle2, Circle, GraduationCap, Camera,
 } from 'lucide-react';
-import { CourtEngine, PLAY_NAMES } from '../game/courtEngine.js';
+import { CourtEngine, PLAY_NAMES, CAMERA_ANGLES, loadCameraConfig } from '../game/courtEngine.js';
 import { simPossession, simQuarter, simToEnd, finalizeSession } from '../game/simEngine.js';
 import { sfx } from '../game/soundEngine.js';
 import { calcGameScore } from '../game/analytics.js';
@@ -75,10 +75,19 @@ export function LiveGameView({
   const [tutDone, setTutDone] = useState({});
   const [showTutorialPanel, setShowTutorialPanel] = useState(isTutorial);
   const [touchMode, setTouchMode] = useState(() => getTouchControlsMode());
+  const [cameraCfg, setCameraCfg] = useState(() => loadCameraConfig());
   const [, forceTick] = useState(0);
 
   const canvasRef = useRef(null);
   const engineRef = useRef(null);
+
+  const updateCameraCfg = (patch) => {
+    setCameraCfg(prev => {
+      const next = { ...prev, ...patch };
+      engineRef.current?.setCameraConfig(next);
+      return next;
+    });
+  };
 
   // Sync audio flag
   useEffect(() => {
@@ -311,39 +320,72 @@ export function LiveGameView({
             {shouldShowTouchControls(touchMode) && !hud.paused && userSide !== 'spectate' && (
               <TouchControlsOverlay engineRef={engineRef} hud={hud} userSide={userSide} />
             )}
-          </div>
-
-          {/* Bottom sleek control strip */}
-          <div style={{ background: '#0f1217', borderTop: '1px solid var(--border-subtle)', padding: '8px 18px' }} className="row-between row-wrap">
-            <div className="row-wrap" style={{ gap: 12, fontSize: 11.5, color: 'var(--text-secondary)' }}>
-              <span><span className="keycap">WASD</span> Move</span>
-              <span><span className="keycap">Shift</span> Sprint</span>
-              <span><span className="keycap">Space</span> {hud.hasBall ? 'Hold & Release Shot' : 'Block / Rebound'}</span>
-              <span><span className="keycap">E</span> Pass</span>
-              <span><span className="keycap">Q</span> Screen</span>
-              <span><span className="keycap">F</span> {hud.possession === mySide ? 'Crossover' : 'Steal'}</span>
-              {hud.possession === mySide && <span><span className="keycap">B</span> Lower Shoulder</span>}
-              <span><span className="keycap">Tab</span> {hud.possession === mySide ? 'Play' : 'Switch'}</span>
-            </div>
-
-            <div className="row-wrap" style={{ gap: 8 }}>
-              <div className="seg-tabs">
-                {PLAY_NAMES.map(pn => (
-                  <button
-                    key={pn}
-                    className={`seg-tab ${hud.activePlay === pn ? 'active' : ''}`}
-                    style={{ padding: '4px 9px', fontSize: 11 }}
-                    onClick={() => engineRef.current?.setPlay(pn)}
-                  >
-                    {pn}
-                  </button>
-                ))}
-              </div>
-              <button className="btn btn-sm" onClick={() => { setMode('simcast'); setSimRunning(true); }}>
-                Simcast
+            {(!shouldShowTouchControls(touchMode) || userSide === 'spectate') && !hud.paused && (
+              <button
+                type="button"
+                onClick={() => engineRef.current?.togglePause()}
+                title="Open In-Game Settings & Camera (Esc / P / Enter)"
+                style={{
+                  position: 'absolute',
+                  top: 10,
+                  right: 12,
+                  zIndex: 13,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '5px 13px',
+                  borderRadius: 999,
+                  background: 'rgba(12, 16, 22, 0.72)',
+                  border: '1.5px solid rgba(229, 163, 67, 0.62)',
+                  color: '#f3f1ed',
+                  fontFamily: '"Barlow Condensed", sans-serif',
+                  fontSize: 12,
+                  fontWeight: 800,
+                  letterSpacing: 1.0,
+                  backdropFilter: 'blur(6px)',
+                  cursor: 'pointer',
+                  boxShadow: '0 3px 12px rgba(0,0,0,0.4)',
+                }}
+              >
+                <span style={{ color: '#e5a343' }}>▶</span>
+                <span>START</span>
               </button>
-            </div>
+            )}
           </div>
+
+          {/* Bottom control legend auto-hides while ball is in play for maximum court screen space */}
+          {hud.paused && (
+            <div style={{ background: '#0f1217', borderTop: '1px solid var(--border-subtle)', padding: '8px 18px' }} className="row-between row-wrap">
+              <div className="row-wrap" style={{ gap: 12, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                <span><span className="keycap">WASD</span> Move</span>
+                <span><span className="keycap">Shift</span> Sprint</span>
+                <span><span className="keycap">Space</span> {hud.hasBall ? 'Hold & Release Shot' : 'Block / Rebound'}</span>
+                <span><span className="keycap">E</span> Pass</span>
+                <span><span className="keycap">Q</span> Screen</span>
+                <span><span className="keycap">F</span> {hud.possession === mySide ? 'Crossover' : 'Steal'}</span>
+                {hud.possession === mySide && <span><span className="keycap">B</span> Lower Shoulder</span>}
+                <span><span className="keycap">Tab</span> {hud.possession === mySide ? 'Play' : 'Switch'}</span>
+              </div>
+
+              <div className="row-wrap" style={{ gap: 8 }}>
+                <div className="seg-tabs">
+                  {PLAY_NAMES.map(pn => (
+                    <button
+                      key={pn}
+                      className={`seg-tab ${hud.activePlay === pn ? 'active' : ''}`}
+                      style={{ padding: '4px 9px', fontSize: 11 }}
+                      onClick={() => engineRef.current?.setPlay(pn)}
+                    >
+                      {pn}
+                    </button>
+                  ))}
+                </div>
+                <button className="btn btn-sm" onClick={() => { setMode('simcast'); setSimRunning(true); }}>
+                  Simcast
+                </button>
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -429,15 +471,89 @@ export function LiveGameView({
         </div>
       )}
 
-      {/* Pause & Live Sub Drawer */}
+      {/* Pause & In-Game Settings Drawer */}
       {showPauseDrawer && !hud.ended && (
         <div className="modal-backdrop" onClick={() => engineRef.current?.togglePause()}>
-          <div className="modal-card narrow" onClick={e => e.stopPropagation()}>
+          <div className="modal-card narrow" style={{ maxHeight: '88dvh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
             <div className="panel-header">
-              <div className="panel-title"><SlidersHorizontal size={16} /> Timeout &amp; Substitutions</div>
+              <div className="panel-title"><SlidersHorizontal size={16} /> In-Game Settings &amp; Timeout</div>
               <button className="btn btn-sm btn-primary" onClick={() => engineRef.current?.togglePause()}>Resume</button>
             </div>
             <div className="panel-pad stack-md">
+              {/* Camera Angle & Zoom Controls (live preview behind drawer!) */}
+              <div style={{ padding: '10px 12px', borderRadius: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border-subtle)' }} className="stack-sm">
+                <div className="row-between">
+                  <div className="row" style={{ gap: 6, fontWeight: 700, fontSize: 13 }}>
+                    <Camera size={14} className="text-gold" /> Camera Angle &amp; Zoom
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ fontSize: 11, padding: '2px 7px' }}
+                    onClick={() => updateCameraCfg({ angle: 'broadcast', zoom: 1.0 })}
+                  >
+                    Reset
+                  </button>
+                </div>
+                <div className="seg-tabs" style={{ width: '100%' }}>
+                  {CAMERA_ANGLES.map(cam => (
+                    <button
+                      key={cam.id}
+                      type="button"
+                      className={`seg-tab ${cameraCfg.angle === cam.id ? 'active' : ''}`}
+                      style={{ flex: 1, fontSize: 12, padding: '6px 8px' }}
+                      onClick={() => updateCameraCfg({ angle: cam.id })}
+                    >
+                      {cam.label}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                  {cameraCfg.angle === '2k'
+                    ? '2K Cam: Behind-the-offense vertical view with auto-flip & camera-relative sticks.'
+                    : cameraCfg.angle === 'full'
+                      ? 'Full Court: Entire 94×50 court visible from baseline to baseline.'
+                      : 'Broadcast: Sideline TV view tracking the ball across the court.'}
+                </div>
+                <div style={{ marginTop: 2 }}>
+                  <div className="row-between" style={{ fontSize: 12, marginBottom: 4 }}>
+                    <span className="text-secondary">Zoom Level</span>
+                    <span className="font-mono text-gold" style={{ fontWeight: 700 }}>{Math.round(cameraCfg.zoom * 100)}%</span>
+                  </div>
+                  <div className="row" style={{ gap: 8 }}>
+                    <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>Wide</span>
+                    <input
+                      type="range"
+                      min="0.75"
+                      max="1.40"
+                      step="0.05"
+                      value={cameraCfg.zoom}
+                      onChange={(e) => updateCameraCfg({ zoom: parseFloat(e.target.value) })}
+                      style={{ flex: 1, accentColor: 'var(--accent-gold)', cursor: 'pointer' }}
+                    />
+                    <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>Close</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Offensive Playbook */}
+              <div>
+                <div className="eyebrow" style={{ marginBottom: 6 }}>Offensive Playbook</div>
+                <div className="seg-tabs" style={{ width: '100%', flexWrap: 'wrap' }}>
+                  {PLAY_NAMES.map(pn => (
+                    <button
+                      key={pn}
+                      type="button"
+                      className={`seg-tab ${hud.activePlay === pn ? 'active' : ''}`}
+                      style={{ flex: 1, padding: '5px 7px', fontSize: 11 }}
+                      onClick={() => engineRef.current?.setPlay(pn)}
+                    >
+                      {pn}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div>
                 <div className="eyebrow" style={{ marginBottom: 8 }}>On Court — Tap to Swap</div>
                 <div className="stack-sm">

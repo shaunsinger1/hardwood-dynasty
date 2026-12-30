@@ -207,6 +207,44 @@ export function TouchControlsOverlay({ engineRef, hud, userSide }) {
         zIndex: 12,
       }}
     >
+      {/* Top-Center On-Screen START Button for In-Game Settings & Camera */}
+      <button
+        type="button"
+        onPointerDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          engineRef.current?.togglePause();
+        }}
+        style={{
+          position: 'absolute',
+          top: 10,
+          left: '50%',
+          transform: 'translateX(-50%)',
+          pointerEvents: 'auto',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          padding: '5px 14px',
+          borderRadius: 999,
+          background: 'rgba(12, 16, 22, 0.72)',
+          border: '1.5px solid rgba(229, 163, 67, 0.65)',
+          color: '#f3f1ed',
+          fontFamily: '"Barlow Condensed", sans-serif',
+          fontSize: 12,
+          fontWeight: 800,
+          letterSpacing: 1.1,
+          backdropFilter: 'blur(6px)',
+          boxShadow: '0 3px 12px rgba(0,0,0,0.45)',
+          touchAction: 'none',
+          userSelect: 'none',
+          WebkitUserSelect: 'none',
+          cursor: 'pointer',
+        }}
+      >
+        <span style={{ color: '#e5a343' }}>▶</span>
+        <span>START</span>
+      </button>
+
       {/* Left Side: Hold triggers + Left Move Stick */}
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, pointerEvents: 'auto' }}>
         <div style={{ display: 'flex', gap: 8 }}>

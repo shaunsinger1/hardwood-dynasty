@@ -53,6 +53,38 @@ const PLAYS = {
 
 export const PLAY_NAMES = Object.keys(PLAYS);
 
+export const CAMERA_ANGLES = [
+  { id: 'broadcast', label: 'Broadcast' },
+  { id: '2k', label: '2K Cam' },
+  { id: 'full', label: 'Full Court' },
+];
+
+const CAMERA_STORAGE_KEY = 'hd_camera_cfg_v1';
+
+export function loadCameraConfig() {
+  try {
+    const raw = localStorage.getItem(CAMERA_STORAGE_KEY);
+    if (!raw) return { angle: 'broadcast', zoom: 1.0 };
+    const parsed = JSON.parse(raw);
+    const angle = CAMERA_ANGLES.some(a => a.id === parsed?.angle) ? parsed.angle : 'broadcast';
+    const zoom = clamp(Number(parsed?.zoom) || 1.0, 0.75, 1.4);
+    return { angle, zoom };
+  } catch {
+    return { angle: 'broadcast', zoom: 1.0 };
+  }
+}
+
+export function saveCameraConfig(cfg) {
+  try {
+    localStorage.setItem(CAMERA_STORAGE_KEY, JSON.stringify({
+      angle: CAMERA_ANGLES.some(a => a.id === cfg?.angle) ? cfg.angle : 'broadcast',
+      zoom: clamp(Number(cfg?.zoom) || 1.0, 0.75, 1.4),
+    }));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function dist(ax, ay, bx, by) {
   return Math.hypot(bx - ax, by - ay);
 }
@@ -126,14 +158,18 @@ export class CourtEngine {
     this.phase = 'play'; // 'play' | 'inbound' | 'deadball' | 'ended'
     this.deadTimer = 0;
     this.inboundTeam = session.possession;
+    this.pendingInboundSpot = null;
+    this.pendingInboundOpts = null;
     this.lastPasserId = null;
     this.assistTimer = 0;
     this.screenActive = null; // { screenerId, x, y, timer }
     this.possession = session.possession;
 
-    // Visual effects & Broadcast Camera (smoothly tracks ball, ~half-court visible)
+    // Visual effects & Adjustable Camera (Broadcast | 2K Cam | Full Court)
+    this.cameraConfig = loadCameraConfig();
     this.camX = L / 2;
     this.camY = W / 2;
+    this.camRot = this.getTargetCamRot();
     this.floatTexts = [];
     this.particles = [];
     this.netWave = { left: 0, right: 0 };
@@ -293,10 +329,113 @@ export class CourtEngine {
     this.controlledId = best.id;
   }
 
-  setupPossession(side, tipoff = false) {
+  getTargetCamRot() {
+    if (this.cameraConfig?.angle !== '2k') return 0;
+    const focusSide = this.possession || (this.userSide !== 'spectate' ? this.userSide : 'home');
+    return this.attackRight(focusSide) ? -Math.PI / 2 : Math.PI / 2;
+  }
+
+  setCameraConfig(partial = {}) {
+    const next = {
+      angle: CAMERA_ANGLES.some(a => a.id === partial.angle) ? partial.angle : (this.cameraConfig?.angle || 'broadcast'),
+      zoom: clamp(partial.zoom !== undefined ? Number(partial.zoom) : (this.cameraConfig?.zoom || 1.0), 0.75, 1.4),
+    };
+    this.cameraConfig = next;
+    saveCameraConfig(next);
+    // Snap rotation immediately when changing angles in pause menu so live preview updates right away
+    this.camRot = this.getTargetCamRot();
+    this.updateCamera(0.25);
+    this.render();
+    this.emitHUD();
+  }
+
+  getCameraConfig() {
+    return { ...(this.cameraConfig || { angle: 'broadcast', zoom: 1.0 }) };
+  }
+
+  screenDirToWorld(ix, iy) {
+    if (Math.abs(this.camRot) < 0.001) return { x: ix, y: iy };
+    const c = Math.cos(-this.camRot);
+    const s = Math.sin(-this.camRot);
+    return { x: ix * c - iy * s, y: ix * s + iy * c };
+  }
+
+  // Official NBA Rule 8 / Rule 10 / Rule 12 Throw-In Spot Calculator
+  computeNBAInboundSpot(reason, spotX, spotY, inboundSide) {
+    const atkRight = this.attackRight(inboundSide);
+    const sx = clamp(Number.isFinite(spotX) ? spotX : L / 2, 0, L);
+    const sy = clamp(Number.isFinite(spotY) ? spotY : W / 2, 0, W);
+
+    if (reason === 'made_basket') {
+      return {
+        x: atkRight ? 0.6 : L - 0.6,
+        y: 21,
+        edge: atkRight ? 'left' : 'right',
+        reason: 'made_basket',
+        label: 'BASELINE INBOUND',
+      };
+    }
+
+    if (reason === 'midcourt') {
+      const topSide = sy < W / 2;
+      return {
+        x: L / 2,
+        y: topSide ? 0.6 : W - 0.6,
+        edge: topSide ? 'top' : 'bottom',
+        reason: 'midcourt',
+        label: 'MIDCOURT INBOUND',
+      };
+    }
+
+    if (reason === 'oob') {
+      // Exact spot where ball/player crossed out of bounds (sideline or endline)
+      const dLeft = sx;
+      const dRight = L - sx;
+      const dTop = sy;
+      const dBottom = W - sy;
+      const minD = Math.min(dLeft, dRight, dTop, dBottom);
+
+      if (minD === dLeft || minD === dRight) {
+        const isLeft = minD === dLeft;
+        // NBA Rule 8 Sec. III.a: cannot inbound directly behind backboard (y in [20, 30])
+        let iy = clamp(sy, 3.0, W - 3.0);
+        if (iy >= 20 && iy <= 30) {
+          iy = iy < 25 ? 16.5 : 33.5;
+        }
+        return {
+          x: isLeft ? 0.6 : L - 0.6,
+          y: iy,
+          edge: isLeft ? 'left' : 'right',
+          reason: 'oob',
+          label: 'BASELINE INBOUND',
+        };
+      }
+      const isTop = minD === dTop;
+      return {
+        x: clamp(sx, 3.5, L - 3.5),
+        y: isTop ? 0.6 : W - 0.6,
+        edge: isTop ? 'top' : 'bottom',
+        reason: 'oob',
+        label: 'SIDELINE INBOUND',
+      };
+    }
+
+    // Violations (Shot Clock, 3-Sec, 5-Sec) & Non-Shooting / Offensive Fouls:
+    // NBA Rule 8 / 10 / 12: Nearest sideline, no nearer to baseline than Free Throw Line Extended (x in [19, 75])
+    const topSide = sy < W / 2;
+    return {
+      x: clamp(sx, 19, L - 19),
+      y: topSide ? 0.6 : W - 0.6,
+      edge: topSide ? 'top' : 'bottom',
+      reason: reason || 'violation',
+      label: 'SIDELINE INBOUND',
+    };
+  }
+
+  setupPossession(side, tipoff = false, inboundSpot = null, opts = null) {
     this.possession = side;
     this.session.possession = side;
-    this.shotClock = 24;
+    this.shotClock = opts?.minShotClock ? Math.max(opts.minShotClock, 14) : 24;
     this.backcourtTimer = 8.0;
     this.crossedHalfcourt = false;
     this.postBackTimer = 0;
@@ -325,32 +464,93 @@ export class CourtEngine {
         e.vx = 0; e.vy = 0; e.z = 0;
       });
     } else {
-      // Out-of-bounds baseline inbound after made basket
-      const inbounder = offList[4] || offList[0];
-      const pg = offList[0];
-      const baseX = atkRight ? 0.5 : L - 0.5;
-      pg.x = atkRight ? 10.5 : L - 10.5;
-      pg.y = 25;
-      pg.vx = 0; pg.vy = 0; pg.z = 0;
-      offList.forEach((e, i) => {
-        if (i === 0 || e.id === inbounder.id) return;
-        e.x = mapX(22 + i * 7);
-        e.y = [25, 10, 40, 18, 32][i] ?? 25;
-        e.vx = 0; e.vy = 0; e.z = 0;
-      });
-      defList.forEach((e, i) => {
-        e.x = mapX(46 + (i >= 3 ? 14 : 0));
-        e.y = [25, 11, 39, 18, 32][i] ?? 25;
-        e.vx = 0; e.vy = 0; e.z = 0;
-      });
-      inbounder.x = baseX;
-      inbounder.y = 21;
+      const spot = inboundSpot || this.computeNBAInboundSpot('made_basket', atkRight ? 0.6 : L - 0.6, 21, side);
+      const isMadeBasket = spot.reason === 'made_basket';
+      const isSideline = spot.edge === 'top' || spot.edge === 'bottom';
+      const inFrontcourt = atkRight ? spot.x > L / 2 + 0.5 : spot.x < L / 2 - 0.5;
+      this.crossedHalfcourt = inFrontcourt;
+
+      // Big man takes baseline made-basket inbound; wing/guard takes sideline or frontcourt BLOB
+      const inbounder = isMadeBasket ? (offList[4] || offList[0]) : (offList[1] || offList[2] || offList[0]);
+      const pg = offList[0] && offList[0].id !== inbounder.id ? offList[0] : (offList.find(e => e.id !== inbounder.id) || offList[0]);
+      const atkHoopX = atkRight ? COURT_DIMS.HOOP_X_RIGHT : COURT_DIMS.HOOP_X_LEFT;
+      const dir = atkRight ? 1 : -1;
+
+      // Place inbounder at exact NBA throw-in spot
+      inbounder.x = spot.x;
+      inbounder.y = spot.y;
       inbounder.vx = 0; inbounder.vy = 0; inbounder.z = 0;
-      inbounder.facing = atkRight ? 0 : Math.PI;
+      if (spot.edge === 'top') inbounder.facing = Math.PI / 2;
+      else if (spot.edge === 'bottom') inbounder.facing = -Math.PI / 2;
+      else if (spot.edge === 'left') inbounder.facing = 0;
+      else inbounder.facing = Math.PI;
+
+      // Place primary receiver cleanly inbounds near the throw-in spot
+      if (isSideline) {
+        pg.x = clamp(spot.x + dir * (inFrontcourt ? -4.5 : 4.5), 7, L - 7);
+        pg.y = spot.edge === 'top' ? 10.5 : W - 10.5;
+      } else {
+        const isLeftEnd = spot.edge === 'left';
+        pg.x = isLeftEnd ? 10.5 : L - 10.5;
+        pg.y = isMadeBasket ? 25 : clamp(spot.y + (spot.y < 25 ? 4.5 : -4.5), 8, W - 8);
+      }
+      pg.vx = 0; pg.vy = 0; pg.z = 0;
+
+      if (inFrontcourt) {
+        // Frontcourt BLOB / SLOB half-court set
+        const setSpots = PLAYS[this.activePlay] || PLAYS['5-Out'];
+        offList.forEach((e, i) => {
+          if (e.id === inbounder.id || e.id === pg.id) return;
+          const sp = setSpots[i] || [68, 25];
+          e.x = clamp(mapX(sp[0]), 6, L - 6);
+          e.y = clamp(sp[1], 5, W - 5);
+          if (dist(e.x, e.y, pg.x, pg.y) < 5) e.y = clamp(e.y + (e.y < 25 ? 6 : -6), 5, W - 5);
+          e.vx = 0; e.vy = 0; e.z = 0;
+        });
+        defList.forEach((d, i) => {
+          const mark = offList[i] || pg;
+          const towardHoopX = mark.x + (atkHoopX - mark.x) * 0.24;
+          const towardHoopY = mark.y + (25 - mark.y) * 0.22;
+          d.x = clamp(towardHoopX, 5, L - 5);
+          d.y = clamp(towardHoopY, 4.5, W - 4.5);
+          d.vx = 0; d.vy = 0; d.z = 0;
+        });
+      } else if (isSideline) {
+        // Backcourt or Midcourt Sideline Inbound
+        const others = offList.filter(e => e.id !== inbounder.id && e.id !== pg.id);
+        others.forEach((e, idx) => {
+          e.x = clamp(spot.x + dir * (11 + idx * 8.5), 8, L - 8);
+          e.y = [12, 38, 25][idx] ?? 25;
+          e.vx = 0; e.vy = 0; e.z = 0;
+        });
+        defList.forEach((d, i) => {
+          const mark = offList[i] || pg;
+          d.x = clamp(mark.x + dir * 7.5, 6, L - 6);
+          d.y = clamp(mark.y + (25 - mark.y) * 0.18, 5, W - 5);
+          d.vx = 0; d.vy = 0; d.z = 0;
+        });
+      } else {
+        // Backcourt Baseline Inbound (made basket or backcourt baseline OOB)
+        offList.forEach((e, i) => {
+          if (e.id === pg.id || e.id === inbounder.id) return;
+          e.x = mapX(22 + i * 7);
+          e.y = [25, 10, 40, 18, 32][i] ?? 25;
+          e.vx = 0; e.vy = 0; e.z = 0;
+        });
+        defList.forEach((e, i) => {
+          e.x = mapX(46 + (i >= 3 ? 14 : 0));
+          e.y = [25, 11, 39, 18, 32][i] ?? 25;
+          e.vx = 0; e.vy = 0; e.z = 0;
+        });
+      }
+
+      if (!isMadeBasket) {
+        this.addFloat(clamp(spot.x, 8, L - 8), clamp(spot.y, 6, W - 6), spot.label, '#e5a343', 1.25);
+      }
 
       this.inbounderId = inbounder.id;
       this.inboundTargetId = pg.id;
-      this.inboundTimer = 0.65;
+      this.inboundTimer = isMadeBasket ? 0.50 : 0.65;
       this.ball.state = 'held';
       this.ball.holderId = inbounder.id;
       this.ball.x = inbounder.x;
@@ -391,7 +591,8 @@ export class CourtEngine {
       if (e.repeat) return;
       this.keys.add(code);
 
-      if (code === 'KeyP' || code === 'Escape') {
+      const tag = e.target?.tagName;
+      if (code === 'KeyP' || code === 'Escape' || (code === 'Enter' && tag !== 'INPUT' && tag !== 'SELECT' && tag !== 'BUTTON')) {
         this.togglePause();
         return;
       }
@@ -650,12 +851,13 @@ export class CourtEngine {
             const ctrl = this.getEntity(this.controlledId);
             const atkR = this.attackRight(this.userSide);
             const awayDir = atkR ? -1 : 1;
+            const wr = this.screenDirToWorld(rx, ry);
             let move = 'crossover';
             if (ctrl?.isPosting) {
-              if (Math.abs(rx) > Math.abs(ry)) move = (rx * awayDir > 0.35) ? 'shimmy' : 'drop_step';
+              if (Math.abs(wr.x) > Math.abs(wr.y)) move = (wr.x * awayDir > 0.35) ? 'shimmy' : 'drop_step';
               else move = 'post_spin';
-            } else if (Math.abs(rx) > Math.abs(ry)) {
-              move = (rx * awayDir > 0.35) ? 'behind_back' : 'spin';
+            } else if (Math.abs(wr.x) > Math.abs(wr.y)) {
+              move = (wr.x * awayDir > 0.35) ? 'behind_back' : 'spin';
             }
             this.triggerCrossover(move);
           } else {
@@ -709,12 +911,13 @@ export class CourtEngine {
       const ctrl = this.getEntity(this.controlledId);
       const atkR = this.attackRight(this.userSide);
       const awayDir = atkR ? -1 : 1;
+      const wr = this.screenDirToWorld(rx, ry);
       let move = 'crossover';
       if (ctrl?.isPosting) {
-        if (Math.abs(rx) > Math.abs(ry)) move = (rx * awayDir > 0.35) ? 'shimmy' : 'drop_step';
+        if (Math.abs(wr.x) > Math.abs(wr.y)) move = (wr.x * awayDir > 0.35) ? 'shimmy' : 'drop_step';
         else move = 'post_spin';
-      } else if (Math.abs(rx) > Math.abs(ry)) {
-        move = (rx * awayDir > 0.35) ? 'behind_back' : 'spin';
+      } else if (Math.abs(wr.x) > Math.abs(wr.y)) {
+        move = (wr.x * awayDir > 0.35) ? 'behind_back' : 'spin';
       }
       this.triggerCrossover(move);
     } else {
@@ -1210,7 +1413,7 @@ export class CourtEngine {
 
       // Immediate baseline inbound with no cutscene pause
       this.ball.shotInfo = null;
-      this.setupPossession(oppSide, false);
+      this.setupPossession(oppSide, false, this.computeNBAInboundSpot('made_basket', hx, hy, oppSide));
       this.inboundTimer = 0.42;
     } else {
       if (line) line.hotStreak = Math.min(-1, line.hotStreak - 1);
@@ -1240,12 +1443,14 @@ export class CourtEngine {
     const mine = this.getTeamEntities(this.userSide).filter(e => e.id !== holder.id);
     if (!mine.length) return;
 
-    // Determine aim direction from movement keys or left touch stick
-    let ax = this.touchMove?.x || 0, ay = this.touchMove?.y || 0;
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) ay -= 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) ay += 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) ax -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) ax += 1;
+    // Determine aim direction from movement keys or left touch stick (camera-relative)
+    let rawX = this.touchMove?.x || 0, rawY = this.touchMove?.y || 0;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) rawY -= 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) rawY += 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) rawX -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) rawX += 1;
+    const worldAim = this.screenDirToWorld(rawX, rawY);
+    const ax = worldAim.x, ay = worldAim.y;
     const hasDir = Math.hypot(ax, ay) > 0.1;
     const len = hasDir ? Math.hypot(ax, ay) : 1;
     const dx = hasDir ? ax / len : Math.cos(holder.facing);
@@ -1264,7 +1469,7 @@ export class CourtEngine {
     this.passBall(holder, best);
   }
 
-  passBall(from, to) {
+  passBall(from, to, isInbound = false) {
     if (!from || !to || from.id === to.id) return;
     const atkR = this.attackRight(from.side);
     const hx = atkR ? COURT_DIMS.HOOP_X_RIGHT : COURT_DIMS.HOOP_X_LEFT;
@@ -1275,7 +1480,8 @@ export class CourtEngine {
     this.ball.passFromId = from.id;
     this.ball.passTargetId = to.id;
     this.ball.passDist = dist(from.x, from.y, to.x, to.y);
-    this.ball.isDriveAndKick = fromPaint && toPerim;
+    this.ball.isDriveAndKick = !isInbound && fromPaint && toPerim;
+    this.ball.isInboundPass = !!isInbound;
     this.lastPasserId = from.id;
     this.assistTimer = 3.2;
     this.shotMeter.active = false;
@@ -1550,7 +1756,8 @@ export class CourtEngine {
       if (fLine) fLine.tov += 1;
       this.addFloat(fouler.x, fouler.y - 2.4, 'CHARGE! OFFENSIVE FOUL', '#e35d56', 1.35);
       this.logPlay(victim.side, `CHARGE! ${victim.player.name} draws the offensive foul on ${fouler.player.lastName}!`, 'tov');
-      this.setupPossession(victim.side, false);
+      const spot = this.computeNBAInboundSpot('foul', fouler.x, fouler.y, victim.side);
+      this.setupPossession(victim.side, false, spot);
       this.inboundTimer = 0.45;
       this.emitHUD();
       return;
@@ -1607,18 +1814,20 @@ export class CourtEngine {
       this.addFloat(victim.x, victim.y - 2.6, `${label} · ${made}/${fts} FT`, foulType.startsWith('flagrant') ? '#e35d56' : '#e5a343', 1.35);
       this.logPlay(victim.side, `${label} on ${fouler.player.lastName} — ${victim.player.name} hits ${made}/${fts} FT.`, 'ft');
       if (retainBall) {
-        this.setupPossession(victim.side, false);
-        this.shotClock = Math.max(14, this.shotClock);
+        const spot = this.computeNBAInboundSpot('midcourt', victim.x, victim.y, victim.side);
+        this.setupPossession(victim.side, false, spot, { minShotClock: Math.max(14, this.shotClock) });
         this.inboundTimer = 0.45;
       } else {
-        this.setupPossession(fouler.side, false);
+        const spot = this.computeNBAInboundSpot('made_basket', victim.x, victim.y, fouler.side);
+        this.setupPossession(fouler.side, false, spot);
         this.inboundTimer = 0.45;
       }
     } else {
       this.addFloat(fouler.x, fouler.y - 2.3, `${label} · SIDE OUT`, '#e5a343', 1.2);
       this.logPlay(fouler.side, `${label} on ${fouler.player.lastName} — side out.`, 'foul');
-      this.shotClock = Math.max(14, this.shotClock);
-      this.inboundTimer = 0.35;
+      const spot = this.computeNBAInboundSpot('foul', fouler.x, fouler.y, victim.side);
+      this.setupPossession(victim.side, false, spot, { minShotClock: Math.max(14, this.shotClock) });
+      this.inboundTimer = 0.45;
     }
     this.emitHUD();
   }
@@ -1749,10 +1958,13 @@ export class CourtEngine {
     if (this.banner.timer > 0) this.banner.timer -= dt;
     if (this.shotMeter.releaseFlash > 0) this.shotMeter.releaseFlash -= dt * 1.6;
 
-    // Float texts & particles
+    // Float texts & particles (float upward in screen-space regardless of camera rotation)
+    const upX = -Math.sin(this.camRot) * 3.5;
+    const upY = -Math.cos(this.camRot) * 3.5;
     this.floatTexts = this.floatTexts.filter(f => {
       f.life -= dt;
-      f.y -= dt * 3.5;
+      f.x += upX * dt;
+      f.y += upY * dt;
       return f.life > 0;
     });
     this.particles = this.particles.filter(p => {
@@ -1766,13 +1978,17 @@ export class CourtEngine {
     if (this.phase === 'deadball') {
       this.deadTimer -= dt;
       if (this.deadTimer <= 0) {
-        this.setupPossession(this.inboundTeam, false);
+        const spot = this.pendingInboundSpot;
+        const opts = this.pendingInboundOpts;
+        this.pendingInboundSpot = null;
+        this.pendingInboundOpts = null;
+        this.setupPossession(this.inboundTeam, false, spot, opts);
       }
       return;
     }
     if (this.phase === 'ended') return;
 
-    // Baseline inbound pass execution
+    // Inbound pass execution (baseline, sideline, or midcourt)
     if (this.phase === 'inbound') {
       this.inboundTimer -= dt;
       if (this.inboundTimer <= 0) {
@@ -1781,12 +1997,15 @@ export class CourtEngine {
         this.phase = 'play';
         this.inbounderId = null;
         if (inb && tgt) {
-          this.passBall(inb, tgt);
+          this.passBall(inb, tgt, true);
+          // Step inbounder cleanly onto the court after releasing throw-in
+          inb.x = clamp(inb.x, 2.2, L - 2.2);
+          inb.y = clamp(inb.y, 2.2, W - 2.2);
         }
       }
     }
 
-    // Clocks (shot clock paused during baseline inbound throw)
+    // Clocks (shot clock paused during inbound throw)
     this.liveQuarterClock -= dt;
     this.session.clock = (this.liveQuarterClock / this.quarterSec) * 720;
     if (this.phase === 'play' && (this.ball.state === 'held' || this.ball.state === 'pass')) {
@@ -1819,11 +2038,11 @@ export class CourtEngine {
       }
     }
 
-    // Shot clock violation
+    // Shot clock violation (NBA Rule 10: sideline, no nearer baseline than FT line extended)
     if (this.shotClock <= 0) {
       sfx.buzzer();
       const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
-      this.callViolation('SHOT CLOCK', this.possession, holder, '24-second shot clock violation!');
+      this.callViolation('SHOT CLOCK', this.possession, holder, '24-second shot clock violation!', 'violation', { x: holder?.x ?? this.ball.x, y: holder?.y ?? this.ball.y });
       return;
     }
 
@@ -1833,7 +2052,7 @@ export class CourtEngine {
       const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
       const ballX = holder ? holder.x : this.ball.x;
 
-      // 8-Second Backcourt & Over-and-Back
+      // 8-Second Backcourt & Over-and-Back (NBA Rule 8: midcourt sideline throw-in)
       if (!this.crossedHalfcourt) {
         const inFront = atkRight ? ballX > L / 2 + 1.2 : ballX < L / 2 - 1.2;
         if (inFront) {
@@ -1841,14 +2060,14 @@ export class CourtEngine {
         } else if (this.ball.state === 'held' || this.ball.state === 'pass') {
           this.backcourtTimer -= dt;
           if (this.backcourtTimer <= 0) {
-            this.callViolation('8-SEC VIOLATION', this.possession, holder, '8-second backcourt violation!');
+            this.callViolation('8-SEC VIOLATION', this.possession, holder, '8-second backcourt violation!', 'midcourt', { x: L / 2, y: holder?.y ?? this.ball.y });
             return;
           }
         }
       } else if (holder && holder.side === this.possession) {
         const backInBackcourt = atkRight ? holder.x < L / 2 - 1.4 : holder.x > L / 2 + 1.4;
         if (backInBackcourt) {
-          this.callViolation('BACKCOURT', this.possession, holder, `${holder.player.lastName} commits an over-and-back violation!`);
+          this.callViolation('BACKCOURT', this.possession, holder, `${holder.player.lastName} commits an over-and-back violation!`, 'midcourt', { x: L / 2, y: holder.y });
           return;
         }
       }
@@ -1857,7 +2076,7 @@ export class CourtEngine {
       if (holder && holder.isPosting && (atkRight ? holder.x > 66 : holder.x < 28)) {
         this.postBackTimer = (this.postBackTimer || 0) + dt;
         if (this.postBackTimer >= 5.0) {
-          this.callViolation('5-SEC POST', this.possession, holder, `${holder.player.lastName} called for 5-second back-to-the-basket!`);
+          this.callViolation('5-SEC POST', this.possession, holder, `${holder.player.lastName} called for 5-second back-to-the-basket!`, 'violation', { x: holder.x, y: holder.y });
           return;
         }
       } else {
@@ -1878,7 +2097,7 @@ export class CourtEngine {
             if (inAtkKey(ent)) {
               ent.offKeyTimer = (ent.offKeyTimer || 0) + dt;
               if (ent.offKeyTimer >= 3.0) {
-                this.callViolation('3-SEC OFFENSE', this.possession, ent, `${ent.player.lastName} called for offensive 3 seconds!`);
+                this.callViolation('3-SEC OFFENSE', this.possession, ent, `${ent.player.lastName} called for offensive 3 seconds!`, 'violation', { x: ent.x, y: ent.y });
                 return;
               }
             } else {
@@ -1986,11 +2205,11 @@ export class CourtEngine {
       }
     }
 
-    // Ball handler stepped out of bounds check
+    // Ball handler stepped out of bounds check (NBA Rule 8: exact crossing spot)
     if (this.phase === 'play' && this.ball.state === 'held' && this.ball.holderId) {
       const h = this.getEntity(this.ball.holderId);
       if (h && (h.x < 1.05 || h.x > L - 1.05 || h.y < 1.05 || h.y > W - 1.05)) {
-        this.callViolation('OUT OF BOUNDS', h.side, h, `${h.player.lastName} stepped out of bounds!`);
+        this.callViolation('OUT OF BOUNDS', h.side, h, `${h.player.lastName} stepped out of bounds!`, 'oob', { x: h.x, y: h.y });
         return;
       }
     }
@@ -2100,11 +2319,13 @@ export class CourtEngine {
   }
 
   updateUserEntity(e, dt) {
-    let ix = this.touchMove?.x || 0, iy = this.touchMove?.y || 0;
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) iy -= 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) iy += 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) ix -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) ix += 1;
+    let rawX = this.touchMove?.x || 0, rawY = this.touchMove?.y || 0;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) rawY -= 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) rawY += 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) rawX -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) rawX += 1;
+    const worldDir = this.screenDirToWorld(rawX, rawY);
+    const ix = worldDir.x, iy = worldDir.y;
     const rawLen = Math.hypot(ix, iy);
     const len = Math.min(1, rawLen);
     const hasBall = this.ball.holderId === e.id;
@@ -2402,7 +2623,7 @@ export class CourtEngine {
 
       // Passing lane deflection & steal check! (higher deflection rate -> scrambles)
       const fromEnt = b.passFromId ? this.getEntity(b.passFromId) : null;
-      const isInboundPass = fromEnt && (fromEnt.x < 1.5 || fromEnt.x > L - 1.5);
+      const isInboundPass = !!b.isInboundPass || (fromEnt && (fromEnt.x < 1.5 || fromEnt.x > L - 1.5 || fromEnt.y < 1.5 || fromEnt.y > W - 1.5));
       if (!isInboundPass) {
         const opps = this.getTeamEntities(to.side === 'home' ? 'away' : 'home');
         const isSkipPass = (b.passDist || 12) > 24;
@@ -2457,6 +2678,7 @@ export class CourtEngine {
       if (d < 2.2) {
         const wasDriveKick = !!b.isDriveAndKick;
         b.isDriveAndKick = false;
+        b.isInboundPass = false;
         b.state = 'held';
         b.holderId = to.id;
         b.trail = [];
@@ -2472,7 +2694,7 @@ export class CourtEngine {
               0.05, 0.26
             );
             if (Math.random() < footRisk) {
-              this.callViolation('FOOT ON THE LINE!', to.side, to, `${to.player.lastName} stepped on the end line on the drive-and-kick catch!`);
+              this.callViolation('FOOT ON THE LINE!', to.side, to, `${to.player.lastName} stepped on the end line on the drive-and-kick catch!`, 'oob', { x: to.x, y: to.y });
               return;
             }
           }
@@ -2514,10 +2736,10 @@ export class CourtEngine {
         b.vz = Math.abs(b.vz) * 0.58;
         b.vx *= 0.84; b.vy *= 0.84;
       }
-      // Loose ball goes out of bounds -> stop play immediately!
+      // Loose ball goes out of bounds -> stop play immediately & inbound at crossing spot!
       if (b.x < 0.9 || b.x > L - 0.9 || b.y < 0.9 || b.y > W - 0.9) {
         const outSide = b.lastTouchedSide || this.possession;
-        this.callViolation('OUT OF BOUNDS', outSide, null, 'Loose ball went out of bounds!');
+        this.callViolation('OUT OF BOUNDS', outSide, null, 'Loose ball went out of bounds!', 'oob', { x: b.x, y: b.y });
         return;
       }
 
@@ -2574,7 +2796,7 @@ export class CourtEngine {
     }
   }
 
-  callViolation(title, offendingSide, culprit = null, logText = '') {
+  callViolation(title, offendingSide, culprit = null, logText = '', reason = 'violation', spotPos = null) {
     sfx.whistle();
     this.shotMeter.active = false;
     this.shootHeld = false;
@@ -2586,6 +2808,10 @@ export class CourtEngine {
     this.showBanner(title, 'TURNOVER', 1.15, '#e35d56');
     if (logText) this.logPlay(offendingSide, logText, 'tov');
     const next = offendingSide === 'home' ? 'away' : 'home';
+    const sx = spotPos?.x ?? culprit?.x ?? this.ball.x;
+    const sy = spotPos?.y ?? culprit?.y ?? this.ball.y;
+    this.pendingInboundSpot = this.computeNBAInboundSpot(reason, sx, sy, next);
+    this.pendingInboundOpts = null;
     this.phase = 'deadball';
     this.deadTimer = 0.65;
     this.inboundTeam = next;
@@ -2619,9 +2845,12 @@ export class CourtEngine {
       }
     }
     this.entities.forEach(ent => { ent.defKeyTimer = 0; ent.offKeyTimer = 0; });
-    this.shotClock = Math.max(14, this.shotClock);
+    const nextClock = Math.max(14, this.shotClock);
+    this.shotClock = nextClock;
     this.showBanner('DEF 3 SECONDS', madeFt ? 'TECH FT MADE (+1)' : 'TECH FT MISSED', 1.25, '#e5a343');
     this.logPlay(offSide, `${defender.player.lastName} called for defensive 3 seconds. ${shooter?.player.lastName || 'Shooter'} ${madeFt ? 'hits' : 'misses'} the technical FT.`, 'tech');
+    this.pendingInboundSpot = this.computeNBAInboundSpot('foul', this.ball.x, this.ball.y, offSide);
+    this.pendingInboundOpts = { minShotClock: nextClock };
     this.phase = 'deadball';
     this.deadTimer = 0.65;
     this.inboundTeam = offSide;
@@ -2833,41 +3062,83 @@ export class CourtEngine {
   }
 
   getCameraMetrics(cw, ch) {
+    const angle = this.cameraConfig?.angle || 'broadcast';
+    const zoom = clamp(this.cameraConfig?.zoom || 1.0, 0.75, 1.4);
     const isLandscape = cw >= ch;
-    if (isLandscape) {
-      // Exact ~1/2 court horizontally (48ft of 94ft) AND full top-to-bottom horizontal sidelines (50ft)
-      const sx = cw / 48;
-      const sy = ch / (W + 0.5);
-      return { sx, sy, viewW: cw / sx, viewH: ch / sy };
+
+    if (angle === 'full') {
+      const sx = (cw / (L + 2)) * zoom;
+      const sy = (ch / (W + 2)) * zoom;
+      return { sx, sy, viewX: cw / sx, viewY: ch / sy, angle, zoom };
     }
-    // Portrait mobile: ~38ft horizontally so players stay large and clear, full 50ft width visible
-    const sx = cw / 38;
-    const sy = Math.min(sx, ch / (W + 1));
-    return { sx, sy, viewW: cw / sx, viewH: ch / sy };
+
+    if (angle === '2k') {
+      // Behind-the-offense vertical camera: court length (X) maps to screen height (ch), width (Y) maps to screen width (cw)
+      if (isLandscape) {
+        const sx = (ch / 45) * zoom;
+        const sy = Math.min(cw / (W + 2), sx * 1.38) * zoom;
+        return { sx, sy, viewX: ch / sx, viewY: cw / sy, angle, zoom };
+      }
+      // Portrait mobile 2K Cam: full 50ft sideline-to-sideline fits horizontally, ~60ft vertically
+      const sy = (cw / (W + 1)) * zoom;
+      const sx = Math.max(sy * 1.05, (ch / 60) * zoom);
+      return { sx, sy, viewX: ch / sx, viewY: cw / sy, angle, zoom };
+    }
+
+    // Broadcast (default): slightly zoomed out to ~55ft horizontally (at 1.0x) with full 50ft sidelines visible
+    if (isLandscape) {
+      const sx = (cw / 55) * zoom;
+      const syZoom = zoom > 1.0 ? (1 + (zoom - 1) * 0.7) : (0.85 + 0.15 * zoom);
+      const sy = (ch / (W + 0.8)) * syZoom;
+      return { sx, sy, viewX: cw / sx, viewY: ch / sy, angle, zoom };
+    }
+    const sx = (cw / 42) * zoom;
+    const sy = Math.min(sx, (ch / (W + 1)) * Math.max(0.9, zoom));
+    return { sx, sy, viewX: cw / sx, viewY: ch / sy, angle, zoom };
   }
 
   updateCamera(dt) {
     const cw = this.canvas.width || 1128;
     const ch = this.canvas.height || 600;
-    const { viewW } = this.getCameraMetrics(cw, ch);
+    const { viewX, viewY, angle } = this.getCameraMetrics(cw, ch);
+
+    // Smoothly rotate camera toward target angle (handles 2K Cam smooth 180° possession flip)
+    const targetRot = this.getTargetCamRot();
+    const rotAlpha = 1 - Math.exp(-6.8 * Math.min(dt, 0.1));
+    let rotDiff = targetRot - this.camRot;
+    while (rotDiff > Math.PI) rotDiff -= Math.PI * 2;
+    while (rotDiff < -Math.PI) rotDiff += Math.PI * 2;
+    this.camRot += rotDiff * rotAlpha;
+    if (Math.abs(targetRot - this.camRot) < 0.002) this.camRot = targetRot;
 
     const atkR = this.attackRight(this.possession);
-    const lookAhead = this.ball.state === 'shot' ? (atkR ? 8.5 : -8.5) : (atkR ? 5.5 : -5.5);
+    const lookAhead = angle === 'full'
+      ? 0
+      : (this.ball.state === 'shot' ? (atkR ? 8.5 : -8.5) : (atkR ? 5.8 : -5.8));
     const ctrl = this.userSide !== 'spectate' ? this.getEntity(this.controlledId) : null;
 
     let tx = this.ball.x + lookAhead;
+    let ty = this.ball.y;
     if (ctrl && this.ball.state === 'held') {
       tx = tx * 0.80 + ctrl.x * 0.20;
+      ty = ty * 0.80 + ctrl.y * 0.20;
     }
 
-    const minCamX = Math.min(L / 2, viewW / 2 - 1.5);
-    const maxCamX = Math.max(L / 2, L - viewW / 2 + 1.5);
+    const minCamX = Math.min(L / 2, viewX / 2 - 1.5);
+    const maxCamX = Math.max(L / 2, L - viewX / 2 + 1.5);
     tx = clamp(tx, minCamX, maxCamX);
+
+    if (viewY >= W - 0.5) {
+      ty = W / 2;
+    } else {
+      const minCamY = Math.min(W / 2, viewY / 2 - 1.0);
+      const maxCamY = Math.max(W / 2, W - viewY / 2 + 1.0);
+      ty = clamp(ty, minCamY, maxCamY);
+    }
 
     const alpha = 1 - Math.exp(-5.6 * Math.min(dt, 0.1));
     this.camX += (tx - this.camX) * alpha;
-    // Always centered vertically so top & bottom horizontal sidelines remain fully visible
-    this.camY = W / 2;
+    this.camY += (ty - this.camY) * alpha;
   }
 
   render() {
@@ -2889,8 +3160,9 @@ export class CourtEngine {
     const cw = canvas.width;
     const ch = canvas.height;
     const { sx, sy } = this.getCameraMetrics(cw, ch);
-    const worldW = Math.round(L * sx);
-    const worldH = Math.round(W * sy);
+    const ps = Math.max(sx, sy) * 0.62 + Math.min(sx, sy) * 0.38;
+    const worldW = Math.max(120, Math.round(L * sx));
+    const worldH = Math.max(80, Math.round(W * sy));
 
     if (!this.courtCache || this.cachedW !== worldW || this.cachedH !== worldH) {
       this.buildCourtCache(worldW, worldH);
@@ -2902,18 +3174,26 @@ export class CourtEngine {
 
     // ===== WORLD-SPACE CAMERA TRANSFORM =====
     ctx.save();
-    ctx.translate(Math.round(cw / 2 - this.camX * sx), Math.round(ch / 2 - this.camY * sy));
+    ctx.translate(cw / 2, ch / 2);
+    if (Math.abs(this.camRot) > 0.001) ctx.rotate(this.camRot);
+    ctx.translate(-this.camX * sx, -this.camY * sy);
     ctx.drawImage(this.courtCache, 0, 0);
 
     // Draw subtle attacking hoop directional arrow for user
     if (this.userSide !== 'spectate' && this.phase === 'play') {
       const atkR = this.attackRight(this.userSide);
       const ax = atkR ? worldW - sx * 12 : sx * 12;
+      const ay = this.cameraConfig?.angle === '2k' ? worldH / 2 : sy * 2.2;
       ctx.save();
+      ctx.translate(ax, ay);
+      if (Math.abs(this.camRot) > 0.001) ctx.rotate(-this.camRot);
       ctx.fillStyle = 'rgba(229,163,67,0.62)';
-      ctx.font = `700 ${Math.round(clamp(sx * 0.95, 13, 24))}px "Barlow Condensed", sans-serif`;
+      ctx.font = `700 ${Math.round(clamp(ps * 0.95, 13, 24))}px "Barlow Condensed", sans-serif`;
       ctx.textAlign = 'center';
-      ctx.fillText(this.possession === this.userSide ? (atkR ? 'ATTACK →' : '← ATTACK') : 'DEFEND', ax, sy * 2.2);
+      const label = this.cameraConfig?.angle === '2k'
+        ? (this.possession === this.userSide ? 'ATTACK ▲' : 'DEFEND')
+        : (this.possession === this.userSide ? (atkR ? 'ATTACK →' : '← ATTACK') : 'DEFEND');
+      ctx.fillText(label, 0, 0);
       ctx.restore();
     }
 
@@ -2924,13 +3204,15 @@ export class CourtEngine {
       ctx.setLineDash([5, 4]);
       ctx.lineWidth = 2.2;
       ctx.beginPath();
-      ctx.arc(this.screenActive.x * sx, this.screenActive.y * sy, 2.2 * sx, 0, Math.PI * 2);
+      ctx.arc(this.screenActive.x * sx, this.screenActive.y * sy, 2.2 * ps, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
 
-    // Sort players by y for clean pseudo-2.5D overlap (draw ball before player during behind-the-back)
-    const sorted = [...this.entities].sort((a, b) => a.y - b.y);
+    // Sort players by screen-down depth for clean pseudo-2.5D overlap in any camera angle
+    const sinR = Math.sin(this.camRot);
+    const cosR = Math.cos(this.camRot);
+    const sorted = [...this.entities].sort((a, b) => (a.x * sx * sinR + a.y * sy * cosR) - (b.x * sx * sinR + b.y * sy * cosR));
     let ballDrawn = false;
     for (const e of sorted) {
       if (this.ball.behindPlayerId === e.id && !ballDrawn) {
@@ -2953,19 +3235,22 @@ export class CourtEngine {
       if (shooter) this.drawShotMeter(ctx, shooter, sx, sy);
     }
 
-    // NBA 2K-style Icon Passing overlay above teammates (world-space)
+    // NBA 2K-style Icon Passing overlay above teammates (upright in screen-space)
     if (this.iconPassMode && this.possession === this.userSide && this.ball.state === 'held') {
       const map = this.getIconPassMap();
       for (const item of map) {
-        const tx = item.entity.x * sx;
-        const ty = (item.entity.y - item.entity.z * 0.65) * sy - item.entity.radius * sx * 1.95;
-        const br = clamp(sx * 0.85, 13, 22);
+        const bx = item.entity.x * sx;
+        const by = item.entity.y * sy;
+        const liftY = -item.entity.z * ps * 0.65 - item.entity.radius * ps * 1.95;
+        const br = clamp(ps * 0.85, 13, 22);
         ctx.save();
+        ctx.translate(bx, by);
+        if (Math.abs(this.camRot) > 0.001) ctx.rotate(-this.camRot);
         ctx.fillStyle = 'rgba(10,12,16,0.92)';
         ctx.strokeStyle = item.color;
         ctx.lineWidth = 2.6;
         ctx.beginPath();
-        ctx.arc(tx, ty, br, 0, Math.PI * 2);
+        ctx.arc(0, liftY, br, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
 
@@ -2973,23 +3258,25 @@ export class CourtEngine {
         ctx.font = `800 ${Math.round(br * 1.1)}px "Barlow Condensed", sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(item.label, tx, ty + 0.5);
+        ctx.fillText(item.label, 0, liftY + 0.5);
         ctx.restore();
       }
     }
 
-    // Floating event popups (world-space)
+    // Floating event popups (upright in screen-space)
     for (const f of this.floatTexts) {
       const alpha = clamp(f.life / f.maxLife, 0, 1);
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.font = `800 ${Math.round(clamp(sx * 1.05, 14, 28))}px "Barlow Condensed", sans-serif`;
+      ctx.translate(f.x * sx, f.y * sy);
+      if (Math.abs(this.camRot) > 0.001) ctx.rotate(-this.camRot);
+      ctx.font = `800 ${Math.round(clamp(ps * 1.05, 14, 28))}px "Barlow Condensed", sans-serif`;
       ctx.textAlign = 'center';
       ctx.strokeStyle = 'rgba(0,0,0,0.85)';
       ctx.lineWidth = 4;
-      ctx.strokeText(f.text, f.x * sx, f.y * sy);
+      ctx.strokeText(f.text, 0, 0);
       ctx.fillStyle = f.color;
-      ctx.fillText(f.text, f.x * sx, f.y * sy);
+      ctx.fillText(f.text, 0, 0);
       ctx.restore();
     }
 
@@ -3052,8 +3339,8 @@ export class CourtEngine {
   drawPlayer(ctx, e, sx, sy) {
     const px = e.x * sx;
     const py = e.y * sy;
-    const ps = sx * 0.72 + sy * 0.28;
-    const lift = e.z * sy * 0.65;
+    const ps = Math.max(sx, sy) * 0.62 + Math.min(sx, sy) * 0.38;
+    const lift = e.z * ps * 0.58;
     const r = e.radius * ps;
     const isCtrl = e.id === this.controlledId;
     const line = this.session.box[e.side]?.[e.id];
@@ -3061,10 +3348,14 @@ export class CourtEngine {
     const hasBall = this.ball.state === 'held' && this.ball.holderId === e.id;
     const isShooting = hasBall && this.shotMeter.active;
 
+    ctx.save();
+    ctx.translate(px, py);
+    if (Math.abs(this.camRot) > 0.001) ctx.rotate(-this.camRot);
+
     // Ground shadow
     ctx.fillStyle = 'rgba(0,0,0,0.34)';
     ctx.beginPath();
-    ctx.ellipse(px, py + r * 0.35, r * 0.92, r * 0.52, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, r * 0.35, r * 0.92, r * 0.52, 0, 0, Math.PI * 2);
     ctx.fill();
 
     // Hot streak ember ring
@@ -3072,7 +3363,7 @@ export class CourtEngine {
       ctx.strokeStyle = 'rgba(242,140,40,0.85)';
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.ellipse(px, py + 1, r * 1.38, r * 0.92, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, 1, r * 1.38, r * 0.92, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
 
@@ -3081,14 +3372,14 @@ export class CourtEngine {
       ctx.strokeStyle = '#e5a343';
       ctx.lineWidth = 2.8;
       ctx.beginPath();
-      ctx.ellipse(px, py + 1, r * 1.35, r * 0.88, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, 1, r * 1.35, r * 0.88, 0, 0, Math.PI * 2);
       ctx.stroke();
 
       const pct = clamp(e.turbo / 100, 0, 1);
       ctx.strokeStyle = pct > 0.35 ? '#35c47a' : '#e35d56';
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(px, py + 1, r * 1.56, Math.PI * 0.15, Math.PI * 0.15 + Math.PI * 0.7 * pct);
+      ctx.arc(0, 1, r * 1.56, Math.PI * 0.15, Math.PI * 0.15 + Math.PI * 0.7 * pct);
       ctx.stroke();
     }
 
@@ -3096,8 +3387,8 @@ export class CourtEngine {
     const stride = spd > 1.2 ? Math.sin(e.runPhase || 0) : 0;
     const bob = spd > 1.2 ? Math.abs(Math.cos(e.runPhase || 0)) * (r * 0.12) : 0;
     const postCrouch = (e.isPosting || e.isDefStance) ? r * 0.16 : 0;
-    const dy = py - lift - bob + postCrouch;
-    const faceRight = Math.cos(e.facing) >= 0;
+    const dy = -lift - bob + postCrouch;
+    const faceRight = Math.cos(e.facing + this.camRot) >= 0;
     const faceDir = faceRight ? 1 : -1;
 
     // Spin visual lean/rotation
@@ -3123,7 +3414,7 @@ export class CourtEngine {
       : 0;
 
     ctx.save();
-    ctx.translate(px + leanX, dy + (isShoulderDrive || isShoulderPost ? animProg * r * 0.16 : 0));
+    ctx.translate(leanX, dy + (isShoulderDrive || isShoulderPost ? animProg * r * 0.16 : 0));
     if (tiltAng) ctx.rotate(tiltAng);
 
     // Kinetic shoulder-bump shockwave arc
@@ -3387,20 +3678,22 @@ export class CourtEngine {
 
     // Compact surname label beneath controlled or ball handler
     if (isCtrl || hasBall) {
-      const fSize = Math.round(clamp(sx * 0.62, 11, 18));
+      const fSize = Math.round(clamp(ps * 0.62, 11, 18));
       ctx.font = `700 ${fSize}px "Inter", sans-serif`;
       ctx.fillStyle = 'rgba(10,12,16,0.78)';
       const w = ctx.measureText(e.player.lastName).width + 10;
       const pillH = fSize + 6;
-      const pillY = py + r * 1.06 * (e.heightScale || 1);
+      const pillY = r * 1.06 * (e.heightScale || 1);
       ctx.beginPath();
-      ctx.roundRect(px - w / 2, pillY, w, pillH, 4);
+      ctx.roundRect(-w / 2, pillY, w, pillH, 4);
       ctx.fill();
       ctx.fillStyle = isCtrl ? '#f6c46a' : '#f3f1ed';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(e.player.lastName, px, pillY + pillH / 2);
+      ctx.fillText(e.player.lastName, 0, pillY + pillH / 2);
     }
+
+    ctx.restore();
   }
 
   drawHoop(ctx, isLeft, sx, sy) {
@@ -3425,7 +3718,7 @@ export class CourtEngine {
     ctx.lineTo(boardX, hy);
     ctx.stroke();
 
-    const ps = sx * 0.65 + sy * 0.35;
+    const ps = Math.max(sx, sy) * 0.62 + Math.min(sx, sy) * 0.38;
     // Net ripple
     ctx.strokeStyle = 'rgba(255,255,255,0.75)';
     ctx.lineWidth = 1.6;
@@ -3443,54 +3736,67 @@ export class CourtEngine {
 
   drawBall(ctx, sx, sy) {
     const b = this.ball;
-    const ps = sx * 0.65 + sy * 0.35;
-    // Trail on passes & shots
+    const ps = Math.max(sx, sy) * 0.62 + Math.min(sx, sy) * 0.38;
+    const hasRot = Math.abs(this.camRot) > 0.001;
+
+    // Trail on passes & shots (lift perpendicular to screen-up)
     if (b.trail.length > 1) {
-      ctx.save();
       for (let i = 1; i < b.trail.length; i++) {
         const t = i / b.trail.length;
         const pt = b.trail[i];
+        ctx.save();
+        ctx.translate(pt.x * sx, pt.y * sy);
+        if (hasRot) ctx.rotate(-this.camRot);
         ctx.fillStyle = `rgba(242,155,66,${t * 0.35})`;
         ctx.beginPath();
-        ctx.arc(pt.x * sx, (pt.y - pt.z * 0.45) * sy, (0.55 + t * 0.4) * ps * 0.55, 0, Math.PI * 2);
+        ctx.arc(0, -pt.z * ps * 0.42, (0.55 + t * 0.4) * ps * 0.55, 0, Math.PI * 2);
         ctx.fill();
+        ctx.restore();
       }
-      ctx.restore();
     }
 
     const px = b.x * sx;
     const py = b.y * sy;
     const br = (0.64 + b.z * 0.025) * ps;
-    const lift = b.z * sy * 0.45;
+    const lift = b.z * ps * 0.42;
+
+    ctx.save();
+    ctx.translate(px, py);
+    if (hasRot) ctx.rotate(-this.camRot);
 
     // Ground shadow
     ctx.fillStyle = 'rgba(0,0,0,0.32)';
     ctx.beginPath();
-    ctx.ellipse(px, py + 2, 0.65 * ps, 0.38 * ps, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 2, 0.65 * ps, 0.38 * ps, 0, 0, Math.PI * 2);
     ctx.fill();
 
     // Basketball body
-    const grad = ctx.createRadialGradient(px - br * 0.25, py - lift - br * 0.25, br * 0.1, px, py - lift, br);
+    const grad = ctx.createRadialGradient(-br * 0.25, -lift - br * 0.25, br * 0.1, 0, -lift, br);
     grad.addColorStop(0, '#f3983e');
     grad.addColorStop(1, '#b84f14');
     ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.arc(px, py - lift, br, 0, Math.PI * 2);
+    ctx.arc(0, -lift, br, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = 'rgba(30,15,5,0.65)';
     ctx.lineWidth = 1.2;
     ctx.stroke();
+    ctx.restore();
   }
 
   drawShotMeter(ctx, shooter, sx, sy) {
     const m = this.shotMeter;
-    const cx = shooter.x * sx + shooter.radius * sx * 1.65;
-    const cy = shooter.y * sy - sx * 0.5;
-    const w = clamp(sx * 0.45, 10, 15);
-    const h = clamp(sx * 2.5, 56, 82);
+    const ps = Math.max(sx, sy) * 0.62 + Math.min(sx, sy) * 0.38;
+    const w = clamp(ps * 0.45, 10, 15);
+    const h = clamp(ps * 2.5, 56, 82);
+    const cx = shooter.radius * ps * 1.65;
+    const cy = -ps * 0.5;
     const top = cy - h / 2;
 
     ctx.save();
+    ctx.translate(shooter.x * sx, shooter.y * sy);
+    if (Math.abs(this.camRot) > 0.001) ctx.rotate(-this.camRot);
+
     // Frame
     ctx.fillStyle = 'rgba(10,12,16,0.88)';
     ctx.strokeStyle = 'rgba(255,250,240,0.45)';
