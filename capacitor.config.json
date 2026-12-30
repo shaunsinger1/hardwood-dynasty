@@ -1,5 +1,9 @@
 {
   "appId": "com.hardwooddynasty.app",
   "appName": "Hardwood Dynasty",
-  "webDir": "dist"
+  "webDir": "dist",
+  "zoomEnabled": true,
+  "android": {
+    "zoomEnabled": true
+  }
 }

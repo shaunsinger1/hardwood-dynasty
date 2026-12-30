@@ -5,7 +5,12 @@ import {
 import {
   calcTeamDerived, getTeamOverall, getTeamPayroll, getCapStatusLabel, buildAdaptiveReport, fmtNum, fmtPct, fmtMoney,
 } from '../game/analytics.js';
-import { getStandings, getNextUserGame, TRADE_DEADLINE_DAY } from '../game/franchiseEngine.js';
+import {
+  getStandings, getNextUserGame, getEarliestUnplayedUserGame, getUserTeamIds, TRADE_DEADLINE_DAY,
+} from '../game/franchiseEngine.js';
+import {
+  formatGameDate, formatTipTime, getGameHoliday, getDayHoliday, compareGamesChrono,
+} from '../game/playerGen.js';
 import { TeamSwatch, OvrPill } from './Shared.jsx';
 
 export function FrontOfficeHub({
@@ -28,6 +33,13 @@ export function FrontOfficeHub({
   const confStandings = getStandings(league, userTeam.conf);
   const myStanding = confStandings.find(r => r.team.id === userTeam.id);
   const nextGame = getNextUserGame(league);
+  const earliestUserGame = getEarliestUnplayedUserGame(league);
+  const hasEarlierOtherUserGame = Boolean(
+    getUserTeamIds(league).length > 1
+    && earliestUserGame
+    && nextGame
+    && earliestUserGame.id !== nextGame.id
+  );
   const oppId = nextGame ? (nextGame.homeId === userTeam.id ? nextGame.awayId : nextGame.homeId) : null;
   const oppTeam = oppId ? league.teams.find(t => t.id === oppId) : null;
   const oppD = oppTeam ? calcTeamDerived(oppTeam) : null;
@@ -38,12 +50,14 @@ export function FrontOfficeHub({
 
   const recentGames = league.schedule
     .filter(g => g.played && (g.homeId === userTeam.id || g.awayId === userTeam.id))
-    .sort((a, b) => b.day - a.day)
+    .sort((a, b) => compareGamesChrono(b, a))
     .slice(0, 6);
 
   const topPlayers = [...myRoster].sort((a, b) => b.ovr - a.ovr).slice(0, 5);
   const injured = myRoster.filter(p => p.injury);
   const isRegular = league.phase === 'regular';
+  const nextHoliday = nextGame ? getGameHoliday(nextGame) : null;
+  const todayHoliday = getDayHoliday(league.seasonYear, league.currentDay);
 
   return (
     <div className="stack-lg">
@@ -103,11 +117,38 @@ export function FrontOfficeHub({
 
       <div className="grid-asymmetric">
         <div className="stack-md">
+          {/* Multi-team chronological notice if another controlled team plays earlier */}
+          {isRegular && hasEarlierOtherUserGame && (
+            <div
+              className="panel panel-pad row-between row-wrap"
+              style={{ gap: 10, padding: '10px 14px', borderColor: 'rgba(229,163,67,0.5)', background: 'rgba(229,163,67,0.09)' }}
+            >
+              <div style={{ fontSize: 12.5 }}>
+                <span className="tag tag-gold" style={{ marginRight: 8, fontSize: 10 }}>NEXT IN ORDER</span>
+                Your other controlled team plays earlier:{' '}
+                <strong>{earliestUserGame.awayId} @ {earliestUserGame.homeId}</strong>{' '}
+                <span className="text-secondary">
+                  ({formatGameDate(league.seasonYear, earliestUserGame.day, true)} · {formatTipTime(earliestUserGame)})
+                </span>
+              </div>
+              <button className="btn btn-sm btn-primary" onClick={() => onPlayGame(earliestUserGame)}>
+                <Gamepad2 size={12} /> Play Earlier Game
+              </button>
+            </div>
+          )}
+
           {/* Next Matchup Hero Card */}
           {isRegular && nextGame && oppTeam && (
             <div className="panel panel-pad stack-md" style={{ background: 'linear-gradient(135deg, #1b2029 0%, #14181f 100%)', borderColor: 'var(--border-default)' }}>
-              <div className="row-between">
-                <div className="eyebrow">Next Matchup · Day {nextGame.day} ({nextGame.homeId === userTeam.id ? 'Home' : 'Away'})</div>
+              <div className="row-between row-wrap" style={{ gap: 8 }}>
+                <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+                  <div className="eyebrow">
+                    Next Matchup · {formatGameDate(league.seasonYear, nextGame.day, true)} · {formatTipTime(nextGame)} ({nextGame.homeId === userTeam.id ? 'Home' : 'Away'})
+                  </div>
+                  {nextHoliday && (
+                    <span className="tag tag-gold" style={{ fontSize: 10 }}>{nextHoliday}</span>
+                  )}
+                </div>
                 <span className="tag tag-info">{oppTeam.gameplan.offScheme}</span>
               </div>
 
@@ -146,8 +187,13 @@ export function FrontOfficeHub({
           {/* Calendar Simulation Controls */}
           {isRegular && (
             <div className="panel panel-pad stack-sm">
-              <div className="row-between">
-                <div className="eyebrow"><Calendar size={12} style={{ verticalAlign: -2, marginRight: 4 }} /> Season Simulation · Day {league.currentDay}</div>
+              <div className="row-between row-wrap" style={{ gap: 6 }}>
+                <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+                  <div className="eyebrow">
+                    <Calendar size={12} style={{ verticalAlign: -2, marginRight: 4 }} /> Season Simulation · {formatGameDate(league.seasonYear, league.currentDay, true)} (Day {league.currentDay})
+                  </div>
+                  {todayHoliday && <span className="tag tag-gold" style={{ fontSize: 9.5 }}>{todayHoliday}</span>}
+                </div>
                 <span className="text-muted" style={{ fontSize: 11.5 }}>
                   {league.currentDay <= TRADE_DEADLINE_DAY ? `Deadline in ${TRADE_DEADLINE_DAY - league.currentDay}d` : 'Past Trade Deadline'}
                 </span>

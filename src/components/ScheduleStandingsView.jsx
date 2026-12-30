@@ -1,8 +1,12 @@
 import React, { useState } from 'react';
-import { Trophy, FastForward, Gamepad2, Award } from 'lucide-react';
+import { Trophy, FastForward, Gamepad2, Award, Clock } from 'lucide-react';
 import {
-  getStandings, getDivisionStandings, getDivisionWinners, CONFERENCE_DIVISIONS, isUserControlledTeam,
+  getStandings, getDivisionStandings, getDivisionWinners, CONFERENCE_DIVISIONS,
+  isUserControlledTeam, getUserTeamIds, getEarliestUnplayedUserGame,
 } from '../game/franchiseEngine.js';
+import {
+  compareGamesChrono, formatGameDate, formatTipTime, getGameHoliday,
+} from '../game/playerGen.js';
 import { fmtNum } from '../game/analytics.js';
 import { TeamSwatch } from './Shared.jsx';
 
@@ -20,6 +24,7 @@ export function ScheduleStandingsView({
 }) {
   const [tab, setTab] = useState(league.phase === 'playin' || league.phase === 'playoffs' ? 'bracket' : 'standings');
   const [conf, setConf] = useState('East'); // 'East' | 'West' | 'Divisions' | 'League'
+  const [schedScope, setSchedScope] = useState('mine'); // 'mine' | 'allUser' | 'today'
 
   const eastStandings = getStandings(league, 'East');
   const westStandings = getStandings(league, 'West');
@@ -31,9 +36,29 @@ export function ScheduleStandingsView({
     ...westStandings.map(r => [r.team.id, r.seed]),
   ]);
 
+  const controlledIds = getUserTeamIds(league);
+  const isMultiTeam = controlledIds.length > 1;
+  const earliestUserGame = getEarliestUnplayedUserGame(league);
+
   const myGames = league.schedule
     .filter(g => g.homeId === league.userTeamId || g.awayId === league.userTeamId)
-    .sort((a, b) => a.day - b.day);
+    .sort(compareGamesChrono);
+
+  const allUserGames = isMultiTeam
+    ? league.schedule
+      .filter(g => controlledIds.includes(g.homeId) || controlledIds.includes(g.awayId))
+      .sort(compareGamesChrono)
+    : myGames;
+
+  const todaysLeagueGames = league.schedule
+    .filter(g => g.type === 'regular' && g.day === league.currentDay)
+    .sort(compareGamesChrono);
+
+  const displayedSchedule = schedScope === 'allUser' && isMultiTeam
+    ? allUserGames
+    : schedScope === 'today'
+      ? todaysLeagueGames
+      : myGames;
 
   const findGame = (gameId) => {
     if (!gameId) return null;
@@ -374,53 +399,136 @@ export function ScheduleStandingsView({
       )}
 
       {tab === 'schedule' && (
-        <div className="panel table-wrap">
-          <table className="data-table">
-            <thead>
-              <tr><th>Day</th><th>Matchup</th><th>Type</th><th>Result</th><th className="text-right">Action</th></tr>
-            </thead>
-            <tbody>
-              {myGames.map(g => {
-                const isHome = g.homeId === league.userTeamId;
-                const oppId = isHome ? g.awayId : g.homeId;
-                const opp = getTeam(oppId);
-                const myPts = isHome ? g.homeScore : g.awayScore;
-                const oppPts = isHome ? g.awayScore : g.homeScore;
-                const won = myPts > oppPts;
-                const myTm = getTeam(league.userTeamId);
-                const isDivGame = myTm?.div && opp?.div && myTm.div === opp.div;
-                return (
-                  <tr key={g.id}>
-                    <td className="font-mono text-muted">D{g.day}</td>
-                    <td>
-                      <div className="row" style={{ gap: 8 }}>
-                        <TeamSwatch team={opp} size="sm" />
-                        <span style={{ fontWeight: 600 }}>{isHome ? 'vs' : '@'} {opp?.city} {opp?.name}</span>
-                        {isDivGame && g.type === 'regular' && <span className="tag tag-gold" style={{ fontSize: 9.5, padding: '1px 5px' }}>DIV</span>}
-                      </div>
-                    </td>
-                    <td><span className="tag" style={{ textTransform: 'capitalize' }}>{g.label || g.type}</span></td>
-                    <td>
-                      {g.played ? (
-                        <span className={`font-mono ${won ? 'text-win' : 'text-loss'}`} style={{ fontWeight: 600 }}>
-                          {won ? 'W' : 'L'} {myPts}-{oppPts}{g.ot ? ` (${g.ot}OT)` : ''}
-                        </span>
-                      ) : <span className="text-muted">Upcoming</span>}
-                    </td>
-                    <td className="text-right">
-                      {g.played ? (
-                        <button className="btn btn-sm" onClick={() => onOpenBoxScore(g)}>Box Score</button>
-                      ) : (
-                        <button className="btn btn-sm btn-primary" onClick={() => onPlayGame(g)}>
-                          <Gamepad2 size={12} /> Play
-                        </button>
-                      )}
+        <div className="stack-sm">
+          <div className="row-between row-wrap" style={{ gap: 8 }}>
+            <div className="seg-tabs">
+              <button className={`seg-tab ${schedScope === 'mine' ? 'active' : ''}`} onClick={() => setSchedScope('mine')}>
+                {getTeam(league.userTeamId)?.abbr || 'My Team'} ({myGames.filter(g => g.played).length}/{myGames.length})
+              </button>
+              {isMultiTeam && (
+                <button className={`seg-tab ${schedScope === 'allUser' ? 'active' : ''}`} onClick={() => setSchedScope('allUser')}>
+                  All Controlled ({allUserGames.filter(g => g.played).length}/{allUserGames.length})
+                </button>
+              )}
+              <button className={`seg-tab ${schedScope === 'today' ? 'active' : ''}`} onClick={() => setSchedScope('today')}>
+                Day {league.currentDay} Slate ({todaysLeagueGames.length})
+              </button>
+            </div>
+            <div className="text-muted" style={{ fontSize: 11.5 }}>
+              Games are played strictly in chronological order (date &amp; PST tip-off)
+            </div>
+          </div>
+
+          <div className="panel table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Tip-Off</th>
+                  <th>Matchup</th>
+                  <th>Type</th>
+                  <th>Result</th>
+                  <th className="text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {displayedSchedule.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="text-muted text-center" style={{ padding: 20 }}>
+                      No games scheduled on this slate.
                     </td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                )}
+                {displayedSchedule.map(g => {
+                  const awayTm = getTeam(g.awayId);
+                  const homeTm = getTeam(g.homeId);
+                  const holiday = getGameHoliday(g);
+                  const isMineView = schedScope === 'mine';
+                  const isHome = g.homeId === league.userTeamId;
+                  const oppId = isHome ? g.awayId : g.homeId;
+                  const opp = getTeam(oppId);
+                  const myPts = isHome ? g.homeScore : g.awayScore;
+                  const oppPts = isHome ? g.awayScore : g.homeScore;
+                  const won = myPts > oppPts;
+                  const myTm = getTeam(league.userTeamId);
+                  const isDivGame = awayTm?.div && homeTm?.div && awayTm.div === homeTm.div;
+                  const involvesUser = isUserControlledTeam(league, g.homeId) || isUserControlledTeam(league, g.awayId);
+                  const isNextInOrder = !g.played && earliestUserGame && g.id === earliestUserGame.id;
+                  const isAfterEarliest = !g.played && earliestUserGame && compareGamesChrono(g, earliestUserGame) > 0;
+                  const isEarlyMatinee = (g.tipMin || 960) < 960;
+
+                  return (
+                    <tr key={g.id} className={isNextInOrder ? 'user-row' : ''}>
+                      <td className="font-mono text-muted" style={{ whiteSpace: 'nowrap' }}>
+                        <div>{formatGameDate(g.seasonYear || league.seasonYear, g.day, true)}</div>
+                        <div style={{ fontSize: 10 }}>Day {g.day}</div>
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        <div className="row" style={{ gap: 5, alignItems: 'center' }}>
+                          <Clock size={11} className={isEarlyMatinee ? 'text-gold' : 'text-muted'} />
+                          <span className={`font-mono ${isEarlyMatinee ? 'text-gold' : 'text-secondary'}`} style={{ fontSize: 11.5, fontWeight: isEarlyMatinee ? 700 : 500 }}>
+                            {formatTipTime(g)}
+                          </span>
+                        </div>
+                        {holiday && (
+                          <span className="tag tag-gold" style={{ fontSize: 9, padding: '1px 5px', marginTop: 3 }}>
+                            {holiday}
+                          </span>
+                        )}
+                      </td>
+                      <td>
+                        {isMineView ? (
+                          <div className="row" style={{ gap: 8 }}>
+                            <TeamSwatch team={opp} size="sm" />
+                            <span style={{ fontWeight: 600 }}>{isHome ? 'vs' : '@'} {opp?.city} {opp?.name}</span>
+                            {isDivGame && g.type === 'regular' && <span className="tag tag-gold" style={{ fontSize: 9.5, padding: '1px 5px' }}>DIV</span>}
+                            {isNextInOrder && <span className="tag tag-win" style={{ fontSize: 9.5, padding: '1px 5px' }}>NEXT</span>}
+                          </div>
+                        ) : (
+                          <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+                            <TeamSwatch team={awayTm} size="sm" />
+                            <span style={{ fontWeight: isUserControlledTeam(league, g.awayId) ? 700 : 500 }}>{awayTm?.abbr}</span>
+                            <span className="text-muted">@</span>
+                            <TeamSwatch team={homeTm} size="sm" />
+                            <span style={{ fontWeight: isUserControlledTeam(league, g.homeId) ? 700 : 500 }}>{homeTm?.abbr}</span>
+                            {isDivGame && g.type === 'regular' && <span className="tag tag-gold" style={{ fontSize: 9.5, padding: '1px 5px' }}>DIV</span>}
+                            {isNextInOrder && <span className="tag tag-win" style={{ fontSize: 9.5, padding: '1px 5px' }}>NEXT</span>}
+                          </div>
+                        )}
+                      </td>
+                      <td><span className="tag" style={{ textTransform: 'capitalize' }}>{g.label || g.type}</span></td>
+                      <td>
+                        {g.played ? (
+                          isMineView ? (
+                            <span className={`font-mono ${won ? 'text-win' : 'text-loss'}`} style={{ fontWeight: 600 }}>
+                              {won ? 'W' : 'L'} {myPts}-{oppPts}{g.ot ? ` (${g.ot}OT)` : ''}
+                            </span>
+                          ) : (
+                            <span className="font-mono" style={{ fontWeight: 600 }}>
+                              {g.awayId} {g.awayScore} — {g.homeId} {g.homeScore}{g.ot ? ` (${g.ot}OT)` : ''}
+                            </span>
+                          )
+                        ) : <span className="text-muted">Upcoming</span>}
+                      </td>
+                      <td className="text-right">
+                        {g.played ? (
+                          <button className="btn btn-sm" onClick={() => onOpenBoxScore(g)}>Box Score</button>
+                        ) : (
+                          <button
+                            className={`btn btn-sm ${isNextInOrder || !isAfterEarliest ? 'btn-primary' : ''}`}
+                            onClick={() => onPlayGame(g)}
+                            title={isAfterEarliest ? 'Sim earlier games in chronological order before playing this game' : 'Play this game live'}
+                          >
+                            <Gamepad2 size={12} /> {isNextInOrder ? 'Play Next' : (isAfterEarliest && involvesUser) ? 'Sim & Play' : 'Play'}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 

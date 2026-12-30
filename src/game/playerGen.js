@@ -582,15 +582,123 @@ export function createInitialPicks(teams, startYear) {
   return picks;
 }
 
+export const TIP_TIME_LABELS = {
+  600: '10:00 AM PST',
+  720: '12:00 PM PST',
+  840: '2:00 PM PST',
+  960: '4:00 PM PST',
+  1020: '5:00 PM PST',
+  1140: '7:00 PM PST',
+};
+
+const REGULAR_TIP_SLOTS = [960, 1020, 1140];
+const HOLIDAY_SLATE_SLOTS = [600, 720, 840, 960, 1020, 1140];
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+export function getSeasonDate(seasonYear, day = 1) {
+  const yr = Number(seasonYear) || 2026;
+  const d = Math.max(1, Number(day) || 1);
+  // Regular season tips off Oct 21 of seasonYear
+  return new Date(Date.UTC(yr, 9, 21 + (d - 1)));
+}
+
+export function formatGameDate(seasonYear, day = 1, includeWeekday = false) {
+  const dt = getSeasonDate(seasonYear, day);
+  const base = `${MONTH_SHORT[dt.getUTCMonth()]} ${dt.getUTCDate()}`;
+  return includeWeekday ? `${WEEKDAY_SHORT[dt.getUTCDay()]}, ${base}` : base;
+}
+
+export function getHolidayForDate(date) {
+  if (!date) return null;
+  const m = date.getUTCMonth(); // 0-indexed
+  const d = date.getUTCDate();
+  const dow = date.getUTCDay(); // 0=Sun..6=Sat
+
+  if (m === 10 && d === 11) return 'Veterans Day';
+  if (m === 10 && dow === 4 && d >= 22 && d <= 28) return 'Thanksgiving';
+  if (m === 10 && dow === 5 && d >= 23 && d <= 29) return 'Thanksgiving Showcase';
+  if (m === 11 && d === 25) return 'Christmas Day';
+  if (m === 11 && d === 31) return "New Year's Eve";
+  if (m === 0 && d === 1) return "New Year's Day";
+  if (m === 0 && dow === 1 && d >= 15 && d <= 21) return 'MLK Day';
+  if (m === 1 && dow === 1 && d >= 15 && d <= 21) return "Presidents' Day";
+  return null;
+}
+
+export function getDayHoliday(seasonYear, day) {
+  return getHolidayForDate(getSeasonDate(seasonYear, day));
+}
+
+export function getGameHoliday(game) {
+  if (!game) return null;
+  if (game.holiday !== undefined) return game.holiday;
+  return getDayHoliday(game.seasonYear || 2026, game.day || 1);
+}
+
+function hashGameId(id) {
+  const s = String(id || '0');
+  let h = 0;
+  for (let i = 0; i < s.length; i++) {
+    h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+  }
+  return Math.abs(h);
+}
+
+export function getGameTipMinutes(game) {
+  if (!game) return 1140;
+  if (typeof game.tipMin === 'number' && Number.isFinite(game.tipMin)) return game.tipMin;
+  const h = hashGameId(game.id);
+  const holiday = getGameHoliday(game);
+  if (holiday && h % 2 === 0) {
+    return HOLIDAY_SLATE_SLOTS[h % HOLIDAY_SLATE_SLOTS.length];
+  }
+  return REGULAR_TIP_SLOTS[h % REGULAR_TIP_SLOTS.length];
+}
+
+export function formatTipTime(game) {
+  if (game?.tipTime) return game.tipTime;
+  const mins = getGameTipMinutes(game);
+  return TIP_TIME_LABELS[mins] || '7:00 PM PST';
+}
+
+export function compareGamesChrono(a, b) {
+  const dayDiff = (a?.day || 0) - (b?.day || 0);
+  if (dayDiff !== 0) return dayDiff;
+  const tipDiff = getGameTipMinutes(a) - getGameTipMinutes(b);
+  if (tipDiff !== 0) return tipDiff;
+  return String(a?.id || '').localeCompare(String(b?.id || ''));
+}
+
+function pickRegularTipMinutes(homeTeam) {
+  const r = Math.random();
+  if (!homeTeam || homeTeam.conf === 'East') {
+    if (r < 0.55) return 960;   // 4:00 PM PST (7:00 PM ET)
+    if (r < 0.90) return 1020;  // 5:00 PM PST (8:00 PM ET)
+    return 1140;                // 7:00 PM PST
+  }
+  if (homeTeam.div === 'Pacific') {
+    if (r < 0.06) return 960;
+    if (r < 0.26) return 1020;
+    return 1140;                // 7:00 PM PST
+  }
+  // Mountain / Central West teams (Northwest / Southwest)
+  if (r < 0.14) return 960;
+  if (r < 0.62) return 1020;    // 5:00 PM PST (7:00 PM CT)
+  return 1140;                  // 7:00 PM PST
+}
+
 export function generateBalancedSchedule(teams, seasonYear) {
   // Authentic 82-game schedule approximation:
   // Each team plays 82 games (41 home, 41 away), balanced across conference & inter-conference.
   const games = [];
   const counts = {};
   const homeCounts = {};
+  const teamById = new Map();
   teams.forEach(t => {
     counts[t.id] = 0;
     homeCounts[t.id] = 0;
+    teamById.set(t.id, t);
   });
 
   const makePairings = [];
@@ -663,6 +771,9 @@ export function generateBalancedSchedule(teams, seasonYear) {
       id: `g_${seasonYear}_${idx + 1}`,
       seasonYear,
       day,
+      tipMin: 1140,
+      tipTime: TIP_TIME_LABELS[1140],
+      holiday: null,
       type: 'regular', // 'regular' | 'playin' | 'playoff'
       homeId: pair.homeId,
       awayId: pair.awayId,
@@ -677,7 +788,49 @@ export function generateBalancedSchedule(teams, seasonYear) {
     });
   });
 
-  games.sort((a, b) => a.day - b.day);
+  // Assign PST tip-off times by day (4pm/5pm/7pm PST on normal days; 10am/12pm/2pm + evening on holiday slates)
+  const gamesByDay = new Map();
+  for (const g of games) {
+    if (!gamesByDay.has(g.day)) gamesByDay.set(g.day, []);
+    gamesByDay.get(g.day).push(g);
+  }
+
+  const majorHolidays = new Set(['Christmas Day', 'MLK Day', "New Year's Day", 'Thanksgiving', "Presidents' Day"]);
+  for (const [day, dayGames] of gamesByDay.entries()) {
+    const holiday = getDayHoliday(seasonYear, day);
+    if (holiday) {
+      // Sort East hosts earlier and West hosts later so holiday matinee times feel natural
+      dayGames.sort((a, b) => {
+        const ha = teamById.get(a.homeId);
+        const hb = teamById.get(b.homeId);
+        const score = (t) => (!t ? 1 : t.conf === 'East' ? 0 : t.div === 'Pacific' ? 2 : 1);
+        return score(ha) - score(hb);
+      });
+      const isMajor = majorHolidays.has(holiday);
+      dayGames.forEach((g, idx) => {
+        let tipMin;
+        if (isMajor) {
+          tipMin = HOLIDAY_SLATE_SLOTS[idx % HOLIDAY_SLATE_SLOTS.length];
+        } else if (idx < 3 && (idx === 0 || Math.random() < 0.72)) {
+          tipMin = [600, 720, 840][idx % 3];
+        } else {
+          tipMin = pickRegularTipMinutes(teamById.get(g.homeId));
+        }
+        g.tipMin = tipMin;
+        g.tipTime = TIP_TIME_LABELS[tipMin];
+        g.holiday = holiday;
+      });
+    } else {
+      for (const g of dayGames) {
+        const tipMin = pickRegularTipMinutes(teamById.get(g.homeId));
+        g.tipMin = tipMin;
+        g.tipTime = TIP_TIME_LABELS[tipMin];
+        g.holiday = null;
+      }
+    }
+  }
+
+  games.sort(compareGamesChrono);
   return games;
 }
 

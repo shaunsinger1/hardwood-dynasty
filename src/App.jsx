@@ -3,12 +3,16 @@ import {
   LayoutDashboard, Users, Sliders, Calendar, BarChart3, ArrowLeftRight, Sparkles, History,
   Menu, X, FastForward, Gamepad2, Save, CheckCircle2, ArrowLeft, Plus, Repeat,
 } from 'lucide-react';
-import { createNewLeague, autoAssignRotation, calcOverall, detectArchetype, deriveBadges, deriveTendencies, emptyStatsLine } from './game/playerGen.js';
+import {
+  createNewLeague, autoAssignRotation, calcOverall, detectArchetype, deriveBadges, deriveTendencies, emptyStatsLine,
+  formatGameDate, formatTipTime, getDayHoliday,
+} from './game/playerGen.js';
 import { createGameSession, simulateGameInstant, commitGameResult } from './game/simEngine.js';
 import {
   simDays, simToEndOfRegular, simPlayInRound, simPlayInGame, createPlayInLiveGame, applyPlayInGameOutcome,
   simPlayoffRound, simEntirePlayoffs, simPlayoffGameInSeries, createPlayoffLiveGame, applyPlayoffGameOutcome,
   TRADE_DEADLINE_DAY, waivePlayer, extendPlayerContract, getNextUserGame,
+  getEarlierUnplayedGames, simUntilGame, finishDayAfterGame,
   getUserTeamIds, switchActiveUserTeam, toggleControlledTeam,
 } from './game/franchiseEngine.js';
 import { saveLeague, listLeagues, loadLeague, deleteLeague } from './game/storage.js';
@@ -82,8 +86,11 @@ export default function App() {
   const [confirmModal, setConfirmModal] = useState(null);
   const [toasts, setToasts] = useState([]);
 
-  const askConfirm = useCallback(({ title, message, confirmLabel = 'Yes, Continue', danger = false, onConfirm }) => {
-    setConfirmModal({ title, message, confirmLabel, danger, onConfirm });
+  const askConfirm = useCallback(({
+    title, message, confirmLabel = 'Yes, Continue', secondaryLabel = null, cancelLabel = 'Cancel',
+    danger = false, onConfirm, onSecondary = null,
+  }) => {
+    setConfirmModal({ title, message, confirmLabel, secondaryLabel, cancelLabel, danger, onConfirm, onSecondary });
   }, []);
 
   const openPlayerProfile = useCallback((p, tab = 'overview') => {
@@ -108,19 +115,31 @@ export default function App() {
     refreshSaves();
   }, [refreshSaves]);
 
-  // Dynamic orientation: free portrait <-> landscape in Franchise/Menus/Simcast, sensor-landscape during live 5v5 gameplay
+  // Dynamic orientation & pinch-to-zoom:
+  // Free portrait <-> landscape + pinch-to-zoom everywhere outside live 5v5 gameplay;
+  // sensor-landscape + locked 1x viewport during live 5v5 gameplay.
   const isInLiveGameplay = Boolean(liveSession && liveSession.mode === 'play');
   useEffect(() => {
     try {
+      const vp = document.querySelector('meta[name="viewport"]');
+      document.documentElement.classList.toggle('live-gameplay-active', isInLiveGameplay);
       if (isInLiveGameplay) {
+        if (vp) {
+          vp.setAttribute('content', 'width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover');
+        }
+        window.HardwoodNative?.setZoomEnabled?.(false);
         window.HardwoodNative?.setOrientation?.('landscape');
         window.screen?.orientation?.lock?.('landscape').catch?.(() => {});
       } else {
+        if (vp) {
+          vp.setAttribute('content', 'width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=4.0, user-scalable=yes, viewport-fit=cover');
+        }
+        window.HardwoodNative?.setZoomEnabled?.(true);
         window.HardwoodNative?.setOrientation?.('any');
         window.screen?.orientation?.unlock?.();
       }
     } catch {
-      // ignore unsupported orientation API
+      // ignore unsupported orientation/zoom API
     }
   }, [isInLiveGameplay]);
 
@@ -299,16 +318,16 @@ export default function App() {
     setLiveSession({ session, game: null, mode: 'play', userSide: 'home', isExhibition: true, isTutorial: true, difficulty: 'Rookie', quarterMinutes: 12, soundOn: true });
   };
 
-  // Launch a Franchise Live or Simcast game
-  const launchFranchiseGame = (game, mode = 'play') => {
-    if (!league || !game) return;
-    const homeTeam = league.teams.find(t => t.id === game.homeId);
-    const awayTeam = league.teams.find(t => t.id === game.awayId);
-    const session = createGameSession({ game, homeTeam, awayTeam, allPlayers: league.players });
-    const controlledIds = getUserTeamIds(league);
+  const launchFranchiseGameNow = (lg, game, mode = 'play') => {
+    if (!lg || !game) return;
+    const homeTeam = lg.teams.find(t => t.id === game.homeId);
+    const awayTeam = lg.teams.find(t => t.id === game.awayId);
+    if (!homeTeam || !awayTeam) return;
+    const session = createGameSession({ game, homeTeam, awayTeam, allPlayers: lg.players });
+    const controlledIds = getUserTeamIds(lg);
     let userSide = 'spectate';
-    if (game.homeId === league.userTeamId) userSide = 'home';
-    else if (game.awayId === league.userTeamId) userSide = 'away';
+    if (game.homeId === lg.userTeamId) userSide = 'home';
+    else if (game.awayId === lg.userTeamId) userSide = 'away';
     else if (controlledIds.includes(game.homeId)) userSide = 'home';
     else if (controlledIds.includes(game.awayId)) userSide = 'away';
     setLiveSession({
@@ -317,72 +336,172 @@ export default function App() {
       mode,
       userSide,
       isExhibition: false,
-      difficulty: league.settings.difficulty,
-      quarterMinutes: league.settings.quarterMinutes,
-      soundOn: league.settings.soundOn,
+      difficulty: lg.settings.difficulty,
+      quarterMinutes: lg.settings.quarterMinutes,
+      soundOn: lg.settings.soundOn,
     });
+  };
+
+  const describeGameBrief = (lg, g) =>
+    `${g.awayId} @ ${g.homeId} (${formatGameDate(lg.seasonYear, g.day, true)} · ${formatTipTime(g)})`;
+
+  // Launch a Franchise Live or Simcast game — enforces strict chronological order
+  const launchFranchiseGame = (game, mode = 'play') => {
+    const curLg = leagueRef.current;
+    if (!curLg || !game) return;
+
+    if (game.type === 'regular' && !game.played) {
+      const { earlierAll, earlierUserGames, earlierActiveTeamGames, earlierOtherUserGames } = getEarlierUnplayedGames(curLg, game);
+      const isMultiTeam = getUserTeamIds(curLg).length > 1;
+      const actionVerb = mode === 'simcast' ? 'simcasting' : 'playing';
+
+      if (earlierUserGames.length > 0) {
+        const firstEarlier = earlierUserGames[0];
+        const previewList = earlierUserGames.slice(0, 3).map(g => describeGameBrief(curLg, g)).join(', ')
+          + (earlierUserGames.length > 3 ? `, +${earlierUserGames.length - 3} more` : '');
+        const otherAiCount = earlierAll.length - earlierUserGames.length;
+        const targetLabel = describeGameBrief(curLg, game);
+
+        const isOtherControlledOnly = isMultiTeam && earlierOtherUserGames.length > 0 && earlierActiveTeamGames.length === 0;
+        const title = isOtherControlledOnly
+          ? 'Simulate Other Controlled Teams?'
+          : 'Simulate Earlier Games In Order?';
+        const message = isOtherControlledOnly
+          ? `Games must be played in chronological order.\n\nBefore ${targetLabel}, ${earlierOtherUserGames.length} earlier game${earlierOtherUserGames.length === 1 ? '' : 's'} for your other controlled team${earlierOtherUserGames.length === 1 ? '' : 's'} remain unplayed (${previewList})${otherAiCount > 0 ? `, plus ${otherAiCount} league game${otherAiCount === 1 ? '' : 's'}` : ''}.\n\nDo you want to simulate all earlier games before ${actionVerb} this game?`
+          : `Games must be played in chronological order.\n\nBefore ${targetLabel}, ${earlierAll.length} earlier league game${earlierAll.length === 1 ? '' : 's'} remain unplayed — including ${earlierUserGames.length} game${earlierUserGames.length === 1 ? '' : 's'} for your controlled franchise${isMultiTeam ? 's' : ''} (${previewList}).\n\nSimulate all earlier games up to this tip-off before ${actionVerb}?`;
+
+        askConfirm({
+          title,
+          message,
+          confirmLabel: `Yes, Sim Earlier & ${mode === 'simcast' ? 'Simcast' : 'Play'}`,
+          secondaryLabel: `Play ${firstEarlier.awayId}@${firstEarlier.homeId} First`,
+          onSecondary: () => {
+            setConfirmModal(null);
+            const controlled = getUserTeamIds(leagueRef.current);
+            const targetCtrlTeam = controlled.includes(firstEarlier.homeId)
+              ? firstEarlier.homeId
+              : controlled.includes(firstEarlier.awayId)
+                ? firstEarlier.awayId
+                : null;
+            if (targetCtrlTeam && targetCtrlTeam !== leagueRef.current.userTeamId) {
+              mutateLeague(lg => { switchActiveUserTeam(lg, targetCtrlTeam); }, false);
+            }
+            const freshFirst = leagueRef.current.schedule.find(g => g.id === firstEarlier.id);
+            if (freshFirst && !freshFirst.played) {
+              launchFranchiseGame(freshFirst, mode);
+            }
+          },
+          onConfirm: () => {
+            setConfirmModal(null);
+            let simCount = 0;
+            mutateLeague(lg => {
+              const res = simUntilGame(lg, game);
+              simCount = res.gamesSimulated;
+            });
+            const updatedLg = leagueRef.current;
+            const freshTarget = updatedLg?.schedule?.find(g => g.id === game.id);
+            if (simCount > 0) notify(`Simulated ${simCount} earlier game${simCount === 1 ? '' : 's'} in chronological order.`);
+            if (freshTarget && !freshTarget.played) {
+              launchFranchiseGameNow(updatedLg, freshTarget, mode);
+            }
+          },
+        });
+        return;
+      }
+
+      // Only earlier AI-only games exist -> sim them automatically in order so schedule stays chronological
+      if (earlierAll.length > 0) {
+        mutateLeague(lg => {
+          simUntilGame(lg, game);
+        });
+        const updatedLg = leagueRef.current;
+        const freshTarget = updatedLg?.schedule?.find(g => g.id === game.id);
+        if (freshTarget && !freshTarget.played) {
+          launchFranchiseGameNow(updatedLg, freshTarget, mode);
+        }
+        return;
+      }
+    }
+
+    launchFranchiseGameNow(curLg, game, mode);
   };
 
   const handleFinishLiveGame = (finishedSession) => {
     if (liveSession && !liveSession.isExhibition && liveSession.game) {
       const gRef = liveSession.game;
+      let remainingUserToday = [];
       mutateLeague((lg) => {
-        commitGameResult(lg, gRef, finishedSession);
+        const schedGame = lg.schedule.find(x => x.id === gRef.id) || gRef;
+        commitGameResult(lg, schedGame, finishedSession);
         if (gRef._playIn) {
-          if (!lg.schedule.some(x => x.id === gRef.id)) lg.schedule.push(gRef);
-          applyPlayInGameOutcome(lg, gRef._playIn.conf, gRef._playIn.slotKey, gRef);
+          if (!lg.schedule.some(x => x.id === schedGame.id)) lg.schedule.push(schedGame);
+          applyPlayInGameOutcome(lg, gRef._playIn.conf, gRef._playIn.slotKey, schedGame);
           return;
         }
         if (gRef._playoffSeriesId) {
-          if (!lg.schedule.some(x => x.id === gRef.id)) lg.schedule.push(gRef);
-          applyPlayoffGameOutcome(lg, gRef._playoffSeriesId, gRef);
+          if (!lg.schedule.some(x => x.id === schedGame.id)) lg.schedule.push(schedGame);
+          applyPlayoffGameOutcome(lg, gRef._playoffSeriesId, schedGame);
           return;
         }
-        // Regular season: advance day if that game was on current day or past
-        const remainingToday = lg.schedule.some(g => g.type === 'regular' && !g.played && g.day === lg.currentDay);
-        if (!remainingToday) {
-          const otherToday = lg.schedule.filter(g => g.type === 'regular' && !g.played && g.day === lg.currentDay);
-          otherToday.forEach(og => {
-            const ht = lg.teams.find(t => t.id === og.homeId);
-            const at = lg.teams.find(t => t.id === og.awayId);
-            commitGameResult(lg, og, simulateGameInstant({ game: og, homeTeam: ht, awayTeam: at, allPlayers: lg.players }));
-          });
-        }
-        // Keep currentDay synced at least through played game day
-        if (gRef.day >= lg.currentDay) {
-          lg.currentDay = gRef.day + 1;
-        }
-        const anyLeft = lg.schedule.some(g => g.type === 'regular' && !g.played);
-        if (!anyLeft && lg.phase === 'regular') {
-          simToEndOfRegular(lg);
-        }
+        const dayRes = finishDayAfterGame(lg, schedGame);
+        remainingUserToday = dayRes.remainingUserToday || [];
       });
-      notify(`Final: ${finishedSession.awayTeam.abbr} ${finishedSession.awayScore} — ${finishedSession.homeTeam.abbr} ${finishedSession.homeScore}`);
+      const scoreText = `Final: ${finishedSession.awayTeam.abbr} ${finishedSession.awayScore} — ${finishedSession.homeTeam.abbr} ${finishedSession.homeScore}`;
+      if (remainingUserToday.length > 0) {
+        const nextRem = remainingUserToday[0];
+        notify(`${scoreText} · Also today: ${nextRem.awayId} @ ${nextRem.homeId} (${formatTipTime(nextRem)})`);
+      } else {
+        notify(scoreText);
+      }
     }
     setLiveSession(null);
   };
 
-  const handleQuickSimGame = (game) => {
-    if (!league || !game) return;
+  const executeQuickSimGame = (game) => {
+    const curLg = leagueRef.current;
+    if (!curLg || !game) return;
+    let remainingUserToday = [];
     mutateLeague((lg) => {
       const target = lg.schedule.find(g => g.id === game.id);
       if (!target || target.played) return;
+      simUntilGame(lg, target);
+      if (target.played) return;
       const ht = lg.teams.find(t => t.id === target.homeId);
       const at = lg.teams.find(t => t.id === target.awayId);
       const sess = simulateGameInstant({ game: target, homeTeam: ht, awayTeam: at, allPlayers: lg.players });
       commitGameResult(lg, target, sess);
-      // Sim all other league games on the same day so standings stay even
-      const sameDay = lg.schedule.filter(g => g.type === 'regular' && !g.played && g.day <= target.day);
-      sameDay.forEach(og => {
-        const h2 = lg.teams.find(t => t.id === og.homeId);
-        const a2 = lg.teams.find(t => t.id === og.awayId);
-        commitGameResult(lg, og, simulateGameInstant({ game: og, homeTeam: h2, awayTeam: a2, allPlayers: lg.players }));
-      });
-      lg.currentDay = Math.max(lg.currentDay, target.day + 1);
-      if (!lg.schedule.some(g => g.type === 'regular' && !g.played) && lg.phase === 'regular') {
-        simToEndOfRegular(lg);
-      }
+      const dayRes = finishDayAfterGame(lg, target);
+      remainingUserToday = dayRes.remainingUserToday || [];
       setSelectedGame(target);
+    });
+    if (remainingUserToday.length > 0) {
+      const nextRem = remainingUserToday[0];
+      notify(`Another controlled team still plays today: ${nextRem.awayId} @ ${nextRem.homeId} (${formatTipTime(nextRem)})`);
+    }
+  };
+
+  const requestQuickSimGame = (game) => {
+    const curLg = leagueRef.current;
+    if (!curLg || !game) return;
+    const { earlierAll, earlierUserGames, earlierOtherUserGames } = getEarlierUnplayedGames(curLg, game);
+    const targetLabel = describeGameBrief(curLg, game);
+    if (earlierUserGames.length > 0) {
+      const preview = earlierUserGames.slice(0, 3).map(g => describeGameBrief(curLg, g)).join(', ')
+        + (earlierUserGames.length > 3 ? `, +${earlierUserGames.length - 3} more` : '');
+      const isMultiTeam = getUserTeamIds(curLg).length > 1;
+      askConfirm({
+        title: earlierOtherUserGames.length > 0 && isMultiTeam ? 'Sim Earlier Multi-Team Games & Quick Sim?' : 'Sim Earlier Games & Quick Sim?',
+        message: `Games must be played in chronological order.\n\nQuick-simming ${targetLabel} will also simulate ${earlierAll.length} earlier game${earlierAll.length === 1 ? '' : 's'} — including ${earlierUserGames.length} controlled-team game${earlierUserGames.length === 1 ? '' : 's'} (${preview}).\n\nDo you want to simulate all earlier games and quick-sim this matchup?`,
+        confirmLabel: 'Yes, Sim All & Quick Sim',
+        onConfirm: () => { setConfirmModal(null); executeQuickSimGame(game); },
+      });
+      return;
+    }
+    askConfirm({
+      title: 'Quick Sim This Game?',
+      message: `Are you sure you want to simulate ${targetLabel} instead of playing it live?`,
+      confirmLabel: 'Yes, Quick Sim',
+      onConfirm: () => { setConfirmModal(null); executeQuickSimGame(game); },
     });
   };
 
@@ -425,8 +544,11 @@ export default function App() {
           title={confirmModal?.title}
           message={confirmModal?.message}
           confirmLabel={confirmModal?.confirmLabel}
+          secondaryLabel={confirmModal?.secondaryLabel}
+          cancelLabel={confirmModal?.cancelLabel}
           danger={confirmModal?.danger}
           onConfirm={() => confirmModal?.onConfirm?.()}
+          onSecondary={confirmModal?.onSecondary ? () => confirmModal.onSecondary() : null}
           onCancel={() => setConfirmModal(null)}
         />
       </>
@@ -539,7 +661,10 @@ export default function App() {
             <h1 className="topbar-title">{pageTitle}</h1>
             <div className="topbar-meta">
               <span className="tag tag-gold">{league.phase.toUpperCase()}</span>
-              <span>{league.seasonYear} · Day {league.currentDay}</span>
+              <span>{formatGameDate(league.seasonYear, league.currentDay)} · Day {league.currentDay}</span>
+              {getDayHoliday(league.seasonYear, league.currentDay) && (
+                <span className="tag tag-gold" style={{ fontSize: 9.5 }}>{getDayHoliday(league.seasonYear, league.currentDay)}</span>
+              )}
             </div>
           </div>
           <div className="topbar-right">
@@ -623,12 +748,7 @@ export default function App() {
               league={league}
               onPlayGame={(g) => launchFranchiseGame(g, 'play')}
               onSimcastGame={(g) => launchFranchiseGame(g, 'simcast')}
-              onQuickSimGame={(g) => askConfirm({
-                title: 'Quick Sim This Game?',
-                message: `Are you sure you want to simulate ${g.awayId} @ ${g.homeId} instead of playing it live?`,
-                confirmLabel: 'Yes, Quick Sim',
-                onConfirm: () => { setConfirmModal(null); handleQuickSimGame(g); },
-              })}
+              onQuickSimGame={(g) => requestQuickSimGame(g)}
               onSimDays={(n, stop) => {
                 if (n >= 7) {
                   askConfirm({
@@ -982,8 +1102,11 @@ export default function App() {
         title={confirmModal?.title}
         message={confirmModal?.message}
         confirmLabel={confirmModal?.confirmLabel}
+        secondaryLabel={confirmModal?.secondaryLabel}
+        cancelLabel={confirmModal?.cancelLabel}
         danger={confirmModal?.danger}
         onConfirm={() => confirmModal?.onConfirm?.()}
+        onSecondary={confirmModal?.onSecondary ? () => confirmModal.onSecondary() : null}
         onCancel={() => setConfirmModal(null)}
       />
 

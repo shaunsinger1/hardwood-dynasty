@@ -5,6 +5,7 @@ import {
   nextId, clamp, rand, randInt, pick, gauss,
   emptyStatsLine, calcOverall, detectArchetype, deriveBadges, estimateFairSalary,
   autoAssignRotation, generateDraftClass, generateBalancedSchedule, generatePlayer, seedSeasonBreakouts,
+  TIP_TIME_LABELS, getGameTipMinutes, compareGamesChrono,
 } from './playerGen.js';
 import {
   calcAwardLadders, calcTeamDerived, calcPlayerTradeValue, calcPickTradeValue, getTeamPayroll,
@@ -164,19 +165,75 @@ export function toggleControlledTeam(league, teamId) {
 export function getNextUserGame(league, teamId = null) {
   const uid = teamId || league.userTeamId;
   return league.schedule
-    .filter(g => !g.played && (g.homeId === uid || g.awayId === uid))
-    .sort((a, b) => a.day - b.day)[0] || null;
+    .filter(g => g.type === 'regular' && !g.played && (g.homeId === uid || g.awayId === uid))
+    .sort(compareGamesChrono)[0] || null;
+}
+
+export function getEarliestUnplayedUserGame(league) {
+  const userIds = getUserTeamIds(league);
+  if (!userIds.length) return null;
+  return league.schedule
+    .filter(g => g.type === 'regular' && !g.played && (userIds.includes(g.homeId) || userIds.includes(g.awayId)))
+    .sort(compareGamesChrono)[0] || null;
+}
+
+export function getEarlierUnplayedGames(league, targetGame) {
+  if (!league || !targetGame || targetGame.type !== 'regular') {
+    return { earlierAll: [], earlierUserGames: [], earlierActiveTeamGames: [], earlierOtherUserGames: [] };
+  }
+  const targetDay = targetGame.day || 1;
+  const targetTip = getGameTipMinutes(targetGame);
+  const userIds = getUserTeamIds(league);
+  const activeId = league.userTeamId;
+
+  const earlierAll = league.schedule
+    .filter(g => {
+      if (g.type !== 'regular' || g.played || g.id === targetGame.id) return false;
+      if (g.day < targetDay) return true;
+      if (g.day === targetDay && getGameTipMinutes(g) < targetTip) return true;
+      return false;
+    })
+    .sort(compareGamesChrono);
+
+  const earlierUserGames = earlierAll.filter(g => userIds.includes(g.homeId) || userIds.includes(g.awayId));
+  const earlierActiveTeamGames = earlierUserGames.filter(g => g.homeId === activeId || g.awayId === activeId);
+  const earlierOtherUserGames = earlierUserGames.filter(g => g.homeId !== activeId && g.awayId !== activeId);
+
+  return { earlierAll, earlierUserGames, earlierActiveTeamGames, earlierOtherUserGames };
 }
 
 function getTeamById(league, id) {
   return league.teams.find(t => t.id === id);
 }
 
-// Simulates all unplayed regular-season games scheduled on league.currentDay
+function runDayBoundaryEvents(league, day) {
+  // Dynamic deadline AI trades & buyer/seller window refresh around Trade Deadline
+  if (day === 80 || day === TRADE_DEADLINE_DAY - 10) {
+    updateTeamStatuses(league);
+  }
+  if (day === TRADE_DEADLINE_DAY) {
+    if (!league.news.some(n => n.day === day && n.cat === 'Deadline')) {
+      league.news.unshift({ id: nextId('nw'), day, cat: 'Deadline', text: `Trade Deadline has passed! Rosters are locked for the playoff push.` });
+    }
+  } else if (day > 55 && day < TRADE_DEADLINE_DAY && day % 14 === 0) {
+    runMinorAITrade(league);
+  }
+
+  // Check if regular season finished
+  const remaining = league.schedule.some(g => g.type === 'regular' && !g.played);
+  if (!remaining && league.phase === 'regular') {
+    startPlayIn(league);
+  }
+}
+
+// Simulates all unplayed regular-season games scheduled on league.currentDay (in chronological tip-off order)
 export function simCurrentDay(league) {
   if (league.phase !== 'regular') return { gamesPlayed: 0 };
   const day = league.currentDay;
-  const todays = league.schedule.filter(g => g.type === 'regular' && !g.played && g.day === day);
+  // Also catch any unplayed stragglers from earlier days in chronological order
+  const todays = league.schedule
+    .filter(g => g.type === 'regular' && !g.played && g.day <= day)
+    .sort(compareGamesChrono);
   for (const g of todays) {
     const homeTeam = getTeamById(league, g.homeId);
     const awayTeam = getTeamById(league, g.awayId);
@@ -185,23 +242,84 @@ export function simCurrentDay(league) {
     commitGameResult(league, g, sess);
   }
   league.currentDay += 1;
-
-  // Dynamic deadline AI trades & buyer/seller window refresh around Trade Deadline
-  if (day === 80 || day === TRADE_DEADLINE_DAY - 10) {
-    updateTeamStatuses(league);
-  }
-  if (day === TRADE_DEADLINE_DAY) {
-    league.news.unshift({ id: nextId('nw'), day, cat: 'Deadline', text: `Trade Deadline has passed! Rosters are locked for the playoff push.` });
-  } else if (day > 55 && day < TRADE_DEADLINE_DAY && day % 14 === 0) {
-    runMinorAITrade(league);
-  }
-
-  // Check if regular season finished
-  const remaining = league.schedule.some(g => g.type === 'regular' && !g.played);
-  if (!remaining) {
-    startPlayIn(league);
-  }
+  runDayBoundaryEvents(league, day);
   return { gamesPlayed: todays.length };
+}
+
+// Strictly simulates every regular-season game scheduled earlier than targetGame (by day, then tip-off time)
+export function simUntilGame(league, targetGame) {
+  if (!league || !targetGame || league.phase !== 'regular' || targetGame.type !== 'regular') {
+    return { gamesSimulated: 0 };
+  }
+  let gamesSimulated = 0;
+  const targetDay = targetGame.day || 1;
+  const targetTip = getGameTipMinutes(targetGame);
+
+  // 1. Advance full days prior to targetDay via simCurrentDay so deadline & AI trades trigger on schedule
+  let safety = 0;
+  while (league.phase === 'regular' && league.currentDay < targetDay && safety < 220) {
+    const r = simCurrentDay(league);
+    gamesSimulated += r.gamesPlayed;
+    safety++;
+  }
+
+  if (league.phase !== 'regular') return { gamesSimulated };
+
+  // 2. Catch any straggler games from days < targetDay + same-day games with strictly earlier tip-off
+  const earlierGames = league.schedule
+    .filter(g => {
+      if (g.type !== 'regular' || g.played || g.id === targetGame.id) return false;
+      if (g.day < targetDay) return true;
+      if (g.day === targetDay && getGameTipMinutes(g) < targetTip) return true;
+      return false;
+    })
+    .sort(compareGamesChrono);
+
+  for (const g of earlierGames) {
+    const homeTeam = getTeamById(league, g.homeId);
+    const awayTeam = getTeamById(league, g.awayId);
+    if (!homeTeam || !awayTeam) continue;
+    const sess = simulateGameInstant({ game: g, homeTeam, awayTeam, allPlayers: league.players });
+    commitGameResult(league, g, sess);
+    gamesSimulated++;
+  }
+
+  league.currentDay = targetDay;
+  return { gamesSimulated };
+}
+
+// Called after a user live/quick-sim regular game completes: keeps currentDay open if another controlled team still plays today; otherwise sims remaining AI games on that day and advances
+export function finishDayAfterGame(league, playedGame) {
+  if (!league || !playedGame || league.phase !== 'regular' || playedGame.type !== 'regular') {
+    return { dayCompleted: false, remainingUserToday: [] };
+  }
+  const day = playedGame.day;
+  const userIds = getUserTeamIds(league);
+  const remainingUserToday = league.schedule
+    .filter(g => g.type === 'regular' && !g.played && g.day === day && (userIds.includes(g.homeId) || userIds.includes(g.awayId)))
+    .sort(compareGamesChrono);
+
+  if (remainingUserToday.length > 0) {
+    league.currentDay = day;
+    return { dayCompleted: false, remainingUserToday };
+  }
+
+  // No controlled team has any remaining games today -> sim remaining AI games on this day in chronological order
+  const remainingAiToday = league.schedule
+    .filter(g => g.type === 'regular' && !g.played && g.day <= day)
+    .sort(compareGamesChrono);
+  for (const og of remainingAiToday) {
+    const ht = getTeamById(league, og.homeId);
+    const at = getTeamById(league, og.awayId);
+    if (!ht || !at) continue;
+    commitGameResult(league, og, simulateGameInstant({ game: og, homeTeam: ht, awayTeam: at, allPlayers: league.players }));
+  }
+
+  if (day >= league.currentDay) {
+    league.currentDay = day + 1;
+  }
+  runDayBoundaryEvents(league, day);
+  return { dayCompleted: true, remainingUserToday: [] };
 }
 
 export function simDays(league, n = 7, stopAtUserGame = false) {
@@ -282,13 +400,22 @@ export function startPlayIn(league) {
   });
 }
 
+function pickPostseasonTipMin(homeTeam) {
+  if (!homeTeam || homeTeam.conf === 'East') return Math.random() < 0.6 ? 960 : 1020; // 4pm or 5pm PST
+  return Math.random() < 0.35 ? 1020 : 1140; // 5pm or 7pm PST
+}
+
 function playSinglePostseasonGame(league, homeId, awayId, label, type = 'playin') {
   const homeTeam = getTeamById(league, homeId);
   const awayTeam = getTeamById(league, awayId);
+  const tipMin = pickPostseasonTipMin(homeTeam);
   const g = {
     id: nextId('pg'),
     seasonYear: league.seasonYear,
     day: league.currentDay,
+    tipMin,
+    tipTime: TIP_TIME_LABELS[tipMin],
+    holiday: null,
     type,
     label,
     homeId,
@@ -340,10 +467,14 @@ export function createPlayInLiveGame(league, conf, slotKey) {
   const slot = league.playIn?.[conf]?.[slotKey];
   if (!slot || slot.played || !slot.homeId || !slot.awayId) return null;
   const labelMap = { game78: `${conf} Play-In 7v8`, game910: `${conf} Play-In 9v10`, game8: `${conf} Play-In #8 Seed` };
+  const tipMin = pickPostseasonTipMin(getTeamById(league, slot.homeId));
   return {
     id: nextId('pg'),
     seasonYear: league.seasonYear,
     day: league.currentDay,
+    tipMin,
+    tipTime: TIP_TIME_LABELS[tipMin],
+    holiday: null,
     type: 'playin',
     label: labelMap[slotKey] || `${conf} Play-In`,
     homeId: slot.homeId,
@@ -444,10 +575,14 @@ export function createPlayoffLiveGame(league, seriesId) {
   const highIsHome = [1, 2, 5, 7].includes(gameNum);
   const homeId = highIsHome ? target.highId : target.lowId;
   const awayId = highIsHome ? target.lowId : target.highId;
+  const tipMin = pickPostseasonTipMin(getTeamById(league, homeId));
   return {
     id: nextId('pg'),
     seasonYear: league.seasonYear,
     day: league.currentDay,
+    tipMin,
+    tipTime: TIP_TIME_LABELS[tipMin],
+    holiday: null,
     type: 'playoff',
     label: `${target.conf} ${target.round === 4 ? 'Finals' : `R${target.round}`} G${gameNum}`,
     homeId,

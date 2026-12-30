@@ -4,7 +4,10 @@ import { BADGE_DEFS, TRAINING_FOCUS, POSITIONS } from '../game/constants.js';
 import {
   fmtPct, fmtNum, fmtMoney, fmtHeight, ovrClass, calcSeasonDerived, calcGameScore, calcGameAdvancedLine, safeDiv,
 } from '../game/analytics.js';
-import { estimateFairSalary, calcOverall, detectArchetype, deriveBadges, deriveTendencies, clamp } from '../game/playerGen.js';
+import {
+  estimateFairSalary, calcOverall, detectArchetype, deriveBadges, deriveTendencies, clamp,
+  formatGameDate, formatTipTime, getGameHoliday,
+} from '../game/playerGen.js';
 import { sumBoxSide } from '../game/simEngine.js';
 
 export function TeamSwatch({ team, size = '' }) {
@@ -41,9 +44,11 @@ export function ConfirmDialog({
   title = 'Are you sure?',
   message = '',
   confirmLabel = 'Yes, Continue',
+  secondaryLabel = null,
   cancelLabel = 'Cancel',
   danger = false,
   onConfirm,
+  onSecondary,
   onCancel,
 }) {
   if (!open) return null;
@@ -55,7 +60,7 @@ export function ConfirmDialog({
     >
       <div
         className="modal-card narrow"
-        style={{ maxWidth: 440, borderColor: danger ? 'rgba(235,87,87,0.55)' : 'rgba(229,163,67,0.55)' }}
+        style={{ maxWidth: 460, borderColor: danger ? 'rgba(235,87,87,0.55)' : 'rgba(229,163,67,0.55)' }}
         onClick={e => e.stopPropagation()}
       >
         <div className="panel-header" style={{ padding: '14px 18px' }}>
@@ -64,12 +69,17 @@ export function ConfirmDialog({
         </div>
         <div className="panel-pad stack-md">
           {message && (
-            <p className="text-secondary" style={{ fontSize: 13.5, lineHeight: 1.5, margin: 0 }}>
+            <p className="text-secondary" style={{ fontSize: 13.5, lineHeight: 1.5, margin: 0, whiteSpace: 'pre-line' }}>
               {message}
             </p>
           )}
-          <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+          <div className="row-wrap" style={{ justifyContent: 'flex-end', gap: 8 }}>
             <button className="btn btn-sm" onClick={onCancel}>{cancelLabel}</button>
+            {secondaryLabel && onSecondary && (
+              <button className="btn btn-sm" onClick={onSecondary}>
+                {secondaryLabel}
+              </button>
+            )}
             <button
               className={`btn btn-sm ${danger ? 'btn-danger' : 'btn-primary'}`}
               onClick={onConfirm}
@@ -1524,7 +1534,15 @@ export function BoxScoreModal({ game, league, onClose }) {
                 {game.awayScore}
               </div>
             </div>
-            <div className="eyebrow" style={{ color: 'var(--text-muted)' }}>FINAL{game.ot ? ` / ${game.ot}OT` : ''}</div>
+            <div style={{ textAlign: 'center' }}>
+              <div className="eyebrow" style={{ color: 'var(--text-muted)' }}>FINAL{game.ot ? ` / ${game.ot}OT` : ''}</div>
+              <div className="text-muted" style={{ fontSize: 10.5, marginTop: 2 }}>
+                {formatGameDate(game.seasonYear || league.seasonYear, game.day, true)} · {formatTipTime(game)}
+              </div>
+              {getGameHoliday(game) && (
+                <span className="tag tag-gold" style={{ fontSize: 9.5, padding: '1px 6px', marginTop: 3 }}>{getGameHoliday(game)}</span>
+              )}
+            </div>
             <div className="row" style={{ gap: 10 }}>
               <div className="font-display tabular" style={{ fontSize: 38, fontWeight: 800, marginRight: 8, color: game.homeScore > game.awayScore ? 'var(--accent-gold)' : 'var(--text-primary)' }}>
                 {game.homeScore}
