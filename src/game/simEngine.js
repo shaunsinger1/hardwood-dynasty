@@ -679,7 +679,8 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
   const isPlayoff = game?.type === 'playoff' || game?.type === 'playin';
   const isRegular = game?.type === 'regular';
 
-  // Store compact summary on game object
+  // Store compact summary on game object & permanent archive
+  let archiveId = null;
   if (game) {
     game.played = true;
     game.homeScore = session.homeScore;
@@ -700,6 +701,26 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
       game.shots = session.shots.filter((_, i) => i % 2 === 0); // compact sample for league analytics
       game.pbp = null;
     }
+
+    league.gameArchive = league.gameArchive || {};
+    archiveId = `${league.seasonYear}_${game.id}`;
+    game.archiveId = archiveId;
+    league.gameArchive[archiveId] = {
+      id: archiveId,
+      origId: game.id,
+      season: league.seasonYear,
+      day: game.day || 0,
+      type: game.type || 'regular',
+      round: game.round || null,
+      homeId: game.homeId,
+      awayId: game.awayId,
+      homeScore: session.homeScore,
+      awayScore: session.awayScore,
+      ot: session.ot || 0,
+      mvpId: session.mvpId,
+      quarterScores: session.quarterScores,
+      boxScore: game.boxScore,
+    };
   }
 
   if (!recordGameOnLeague) return;
@@ -776,6 +797,26 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
       // Subtle morale feedback from playing time & winning
       const won = (sideName === 'home' && homeWon) || (sideName === 'away' && !homeWon);
       p.morale = clamp((p.morale ?? 80) + (won ? 0.6 : -0.5), 40, 100);
+
+      if (archiveId) {
+        p.gameLogs = p.gameLogs || [];
+        p.gameLogs.push({
+          gameId: archiveId,
+          season: league.seasonYear,
+          day: game?.day || 0,
+          type: game?.type || 'regular',
+          teamId: sideName === 'home' ? homeTeam.id : awayTeam.id,
+          oppId: sideName === 'home' ? awayTeam.id : homeTeam.id,
+          isHome: sideName === 'home',
+          won,
+          teamScore: sideName === 'home' ? session.homeScore : session.awayScore,
+          oppScore: sideName === 'home' ? session.awayScore : session.homeScore,
+          min: gl.min, pts: gl.pts, reb: gl.reb, oreb: gl.oreb, dreb: gl.dreb,
+          ast: gl.ast, stl: gl.stl, blk: gl.blk, tov: gl.tov, pf: gl.pf,
+          fgm: gl.fgm, fga: gl.fga, tpm: gl.tpm, tpa: gl.tpa, ftm: gl.ftm, fta: gl.fta,
+          plusMinus: gl.plusMinus,
+        });
+      }
     }
 
     // Store shot log samples on players (cap 140 shots per player for crisp personal shot charts)

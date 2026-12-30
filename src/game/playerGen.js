@@ -685,6 +685,7 @@ export function createNewLeague({ userTeamId = 'BOS', seasonYear = 2026, difficu
     teams,
     players,
     schedule,
+    gameArchive: {},
     playIn: null,
     playoffs: null,
     draftPicks,

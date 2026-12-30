@@ -937,6 +937,19 @@ export function runProgressionAndStartNextSeason(league) {
     league.draftPicks.push({ id: `pk_${futureYear}_2_${t.id}`, year: futureYear, round: 2, originalTeamId: t.id, ownerTeamId: t.id });
   });
 
+  league.gameArchive = league.gameArchive || {};
+  (league.schedule || []).forEach(g => {
+    if (g.played && g.boxScore) {
+      const key = g.archiveId || `${league.seasonYear}_${g.id}`;
+      if (!league.gameArchive[key]) {
+        league.gameArchive[key] = {
+          id: key, origId: g.id, season: league.seasonYear, day: g.day || 0, type: g.type || 'regular',
+          round: g.round || null, homeId: g.homeId, awayId: g.awayId, homeScore: g.homeScore, awayScore: g.awayScore,
+          ot: g.ot || 0, mvpId: g.mvpId, quarterScores: g.quarterScores, boxScore: g.boxScore,
+        };
+      }
+    }
+  });
   league.seasonYear = newYear;
   league.currentDay = 1;
   league.phase = 'regular';

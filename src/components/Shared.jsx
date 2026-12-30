@@ -2,9 +2,10 @@ import React, { useState } from 'react';
 import { X, Award, TrendingUp, Activity, ShieldAlert, ArrowLeftRight, UserMinus } from 'lucide-react';
 import { BADGE_DEFS, TRAINING_FOCUS } from '../game/constants.js';
 import {
-  fmtPct, fmtNum, fmtMoney, fmtHeight, ovrClass, calcSeasonDerived, calcGameScore,
+  fmtPct, fmtNum, fmtMoney, fmtHeight, ovrClass, calcSeasonDerived, calcGameScore, calcGameAdvancedLine, safeDiv,
 } from '../game/analytics.js';
 import { estimateFairSalary } from '../game/playerGen.js';
+import { sumBoxSide } from '../game/simEngine.js';
 
 export function TeamSwatch({ team, size = '' }) {
   if (!team) return null;
@@ -126,11 +127,31 @@ export function ShotChart({ shots = [], zones = null, title = 'Shot Chart', comp
 export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, onWaive, onShop }) {
   const [tab, setTab] = useState('overview');
   const [extYears, setExtYears] = useState(3);
+  const [logSeason, setLogSeason] = useState('all');
+  const [boxGame, setBoxGame] = useState(null);
   const team = league.teams.find(t => t.id === player.teamId);
   const fairSal = estimateFairSalary(player.ovr, player.age, player.potential);
   const [extSal, setExtSal] = useState(Math.round(fairSal * 10) / 10);
   const d = calcSeasonDerived(player.seasonStats, team?.stats);
   const isMine = player.teamId === league.userTeamId;
+
+  const findArchiveGame = (gameId) => {
+    if (!gameId) return null;
+    if (league.gameArchive?.[gameId]) return league.gameArchive[gameId];
+    return (league.schedule || []).find(g => g.archiveId === gameId || g.id === gameId) || null;
+  };
+
+  const getLogAdvanced = (log) => {
+    const g = findArchiveGame(log.gameId);
+    if (!g || !g.boxScore) return null;
+    const mySideKey = g.homeId === log.teamId ? 'home' : 'away';
+    const oppSideKey = mySideKey === 'home' ? 'away' : 'home';
+    const myTot = sumBoxSide(g.boxScore[mySideKey] || {});
+    const oppTot = sumBoxSide(g.boxScore[oppSideKey] || {});
+    const poss = Math.max(1, Math.round(((myTot.fga + 0.44 * myTot.fta - myTot.oreb + myTot.tov) + (oppTot.fga + 0.44 * oppTot.fta - oppTot.oreb + oppTot.tov)) / 2));
+    const teamMin = 240 + (g.ot || 0) * 25;
+    return calcGameAdvancedLine(log, myTot, oppTot, teamMin, poss);
+  };
 
   const attrGroups = [
     {
@@ -218,9 +239,16 @@ export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, 
         <div style={{ padding: '16px 22px 22px' }} className="stack-md">
           <div className="row-between row-wrap">
             <div className="seg-tabs">
-              {['overview', 'attributes', 'shots', 'career', ...(isMine ? ['contract'] : [])].map(t => (
+              {[
+                ['overview', 'Overview'],
+                ['gamelog', `Game Logs (${player.gameLogs?.length || 0})`],
+                ['attributes', 'Attributes'],
+                ['shots', 'Shots'],
+                ['career', 'Career'],
+                ...(isMine ? [['contract', 'Contract']] : []),
+              ].map(([t, lbl]) => (
                 <button key={t} className={`seg-tab ${tab === t ? 'active' : ''}`} onClick={() => setTab(t)}>
-                  {t[0].toUpperCase() + t.slice(1)}
+                  {lbl}
                 </button>
               ))}
             </div>
@@ -248,7 +276,7 @@ export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, 
                 <div className="stat-tile"><div className="eyebrow">APG</div><div className="stat-tile-value">{fmtNum(d.apg)}</div><div className="stat-tile-sub">AST% {fmtPct(d.astPct)}%</div></div>
                 <div className="stat-tile"><div className="eyebrow">TS%</div><div className="stat-tile-value">{fmtPct(d.tsPct)}%</div><div className="stat-tile-sub">eFG {fmtPct(d.efgPct)}%</div></div>
                 <div className="stat-tile"><div className="eyebrow">PER</div><div className="stat-tile-value text-gold">{fmtNum(d.per)}</div><div className="stat-tile-sub">USG {fmtPct(d.usgPct)}%</div></div>
-                <div className="stat-tile"><div className="eyebrow">BPM</div><div className={`stat-tile-value ${d.bpm >= 0 ? 'text-win' : 'text-loss'}`}>{d.bpm >= 0 ? '+' : ''}{fmtNum(d.bpm)}</div><div className="stat-tile-sub">WS {fmtNum(d.ws)}</div></div>
+                <div className="stat-tile"><div className="eyebrow">BPM</div><div className={`stat-tile-value ${d.bpm >= 0 ? 'text-win' : 'text-loss'}`}>{d.bpm >= 0 ? '+' : ''}{fmtNum(d.bpm)}</div><div className="stat-tile-sub">O {d.obpm >= 0 ? '+' : ''}{fmtNum(d.obpm)} · D {d.dbpm >= 0 ? '+' : ''}{fmtNum(d.dbpm)}</div></div>
               </div>
 
               <div className="grid-2">
@@ -298,6 +326,75 @@ export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, 
               </div>
             </div>
           )}
+
+          {tab === 'gamelog' && (() => {
+            const logs = [...(player.gameLogs || [])].reverse();
+            const seasons = [...new Set(logs.map(l => l.season))];
+            const filtered = logSeason === 'all' ? logs : logs.filter(l => l.season === Number(logSeason));
+            return (
+              <div className="stack-sm">
+                <div className="row-between row-wrap">
+                  <div className="text-secondary" style={{ fontSize: 12.5 }}>
+                    Click any game to open its full Basketball-Reference Basic &amp; Advanced Box Score.
+                  </div>
+                  {seasons.length > 1 && (
+                    <select className="select" style={{ fontSize: 12 }} value={logSeason} onChange={e => setLogSeason(e.target.value)}>
+                      <option value="all">All Seasons ({logs.length})</option>
+                      {seasons.map(yr => <option key={yr} value={yr}>{yr}–{(yr + 1).toString().slice(-2)}</option>)}
+                    </select>
+                  )}
+                </div>
+                <div className="table-wrap" style={{ maxHeight: 380, overflowY: 'auto' }}>
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Season</th><th>Matchup</th><th>Result</th>
+                        <th className="num">MP</th><th className="num">PTS</th><th className="num">REB</th>
+                        <th className="num">AST</th><th className="num">STL</th><th className="num">BLK</th>
+                        <th className="num">FG</th><th className="num">3P</th><th className="num">+/-</th>
+                        <th className="num">GmSc</th><th className="num">OBPM</th><th className="num">DBPM</th><th className="num">BPM</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filtered.length === 0 ? (
+                        <tr><td colSpan={16} className="text-center text-muted" style={{ padding: 24 }}>No games logged yet.</td></tr>
+                      ) : filtered.map((l, idx) => {
+                        const adv = getLogAdvanced(l);
+                        const archGame = findArchiveGame(l.gameId);
+                        return (
+                          <tr
+                            key={`${l.gameId}_${idx}`}
+                            style={{ cursor: archGame ? 'pointer' : 'default' }}
+                            onClick={() => { if (archGame) setBoxGame(archGame); }}
+                            title={archGame ? 'Click to open full game box score' : ''}
+                          >
+                            <td className="font-mono">{l.season} · D{l.day}{l.type === 'playoff' ? ' (PO)' : ''}</td>
+                            <td>{l.isHome ? 'vs' : '@'} <strong>{l.oppId}</strong></td>
+                            <td className={l.won ? 'text-win' : 'text-loss'} style={{ fontWeight: 600 }}>
+                              {l.won ? 'W' : 'L'} {l.teamScore}-{l.oppScore}
+                            </td>
+                            <td className="num">{l.min.toFixed(0)}</td>
+                            <td className="num" style={{ fontWeight: 700 }}>{l.pts}</td>
+                            <td className="num">{l.reb}</td>
+                            <td className="num">{l.ast}</td>
+                            <td className="num">{l.stl}</td>
+                            <td className="num">{l.blk}</td>
+                            <td className="num">{l.fgm}-{l.fga}</td>
+                            <td className="num">{l.tpm}-{l.tpa}</td>
+                            <td className={`num ${l.plusMinus > 0 ? 'text-win' : l.plusMinus < 0 ? 'text-loss' : ''}`}>{l.plusMinus > 0 ? '+' : ''}{l.plusMinus}</td>
+                            <td className="num text-gold">{calcGameScore(l).toFixed(1)}</td>
+                            <td className="num">{adv ? `${adv.obpm >= 0 ? '+' : ''}${adv.obpm.toFixed(1)}` : '—'}</td>
+                            <td className="num">{adv ? `${adv.dbpm >= 0 ? '+' : ''}${adv.dbpm.toFixed(1)}` : '—'}</td>
+                            <td className="num" style={{ fontWeight: 600 }}>{adv ? `${adv.bpm >= 0 ? '+' : ''}${adv.bpm.toFixed(1)}` : '—'}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
 
           {tab === 'attributes' && (
             <div className="grid-2">
@@ -413,30 +510,99 @@ export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, 
           )}
         </div>
       </div>
+      {boxGame && (
+        <BoxScoreModal game={boxGame} league={league} onClose={() => setBoxGame(null)} />
+      )}
     </div>
   );
 }
 
-// Completed Game Box Score + Shot Chart + PBP Modal
+// Completed Game Box Score (Basketball-Reference Basic & Advanced) + Shot Chart + PBP Modal
 export function BoxScoreModal({ game, league, onClose }) {
   const [tab, setTab] = useState('away');
+  const [boxType, setBoxType] = useState('basic'); // 'basic' | 'advanced'
   const home = league.teams.find(t => t.id === game.homeId);
   const away = league.teams.find(t => t.id === game.awayId);
   if (!game || !game.boxScore) return null;
+
+  const hTot = sumBoxSide(game.boxScore.home || {});
+  const aTot = sumBoxSide(game.boxScore.away || {});
+  const possEst = Math.max(1, Math.round(((hTot.fga + 0.44 * hTot.fta - hTot.oreb + hTot.tov) + (aTot.fga + 0.44 * aTot.fta - aTot.oreb + aTot.tov)) / 2));
+  const teamMin = 240 + (game.ot || 0) * 25;
 
   const renderSide = (sideKey) => {
     const lines = Object.values(game.boxScore[sideKey] || {})
       .filter(l => l.min > 0.1 || l.fga > 0)
       .sort((a, b) => (b.started ? 1 : 0) - (a.started ? 1 : 0) || b.min - a.min);
+    const myTot = sideKey === 'home' ? hTot : aTot;
+    const oppTot = sideKey === 'home' ? aTot : hTot;
+
+    if (boxType === 'advanced') {
+      return (
+        <div className="table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Player</th><th className="num">MP</th>
+                <th className="num">TS%</th><th className="num">eFG%</th>
+                <th className="num">3PAr</th><th className="num">FTr</th>
+                <th className="num">ORB%</th><th className="num">DRB%</th><th className="num">TRB%</th>
+                <th className="num">AST%</th><th className="num">STL%</th><th className="num">BLK%</th>
+                <th className="num">TOV%</th><th className="num">USG%</th>
+                <th className="num">ORtg</th><th className="num">DRtg</th>
+                <th className="num">OBPM</th><th className="num">DBPM</th><th className="num">BPM</th>
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map(l => {
+                const a = calcGameAdvancedLine(l, myTot, oppTot, teamMin, possEst);
+                return (
+                  <tr key={l.playerId} className={l.playerId === game.mvpId ? 'user-row' : ''}>
+                    <td>
+                      <span style={{ fontWeight: l.started ? 600 : 400 }}>{l.name}</span>
+                      <span className="text-muted" style={{ fontSize: 11, marginLeft: 5 }}>{l.pos}</span>
+                    </td>
+                    <td className="num">{l.min.toFixed(0)}</td>
+                    <td className="num">{fmtPct(a.tsPct)}%</td>
+                    <td className="num">{fmtPct(a.efgPct)}%</td>
+                    <td className="num">{a.tpar.toFixed(2)}</td>
+                    <td className="num">{a.ftr.toFixed(2)}</td>
+                    <td className="num">{fmtPct(a.orbPct)}%</td>
+                    <td className="num">{fmtPct(a.drbPct)}%</td>
+                    <td className="num">{fmtPct(a.trbPct)}%</td>
+                    <td className="num">{fmtPct(a.astPct)}%</td>
+                    <td className="num">{fmtPct(a.stlPct)}%</td>
+                    <td className="num">{fmtPct(a.blkPct)}%</td>
+                    <td className="num">{fmtPct(a.tovPct)}%</td>
+                    <td className="num">{fmtPct(a.usgPct)}%</td>
+                    <td className="num">{a.ortg}</td>
+                    <td className="num">{a.drtg}</td>
+                    <td className={`num ${a.obpm >= 0 ? 'text-win' : 'text-loss'}`}>{a.obpm >= 0 ? '+' : ''}{a.obpm.toFixed(1)}</td>
+                    <td className={`num ${a.dbpm >= 0 ? 'text-win' : 'text-loss'}`}>{a.dbpm >= 0 ? '+' : ''}{a.dbpm.toFixed(1)}</td>
+                    <td className={`num ${a.bpm >= 0 ? 'text-win' : 'text-loss'}`} style={{ fontWeight: 700 }}>{a.bpm >= 0 ? '+' : ''}{a.bpm.toFixed(1)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+
+    const fmtSlashPct = (m, a) => (a > 0 ? `.${Math.round((m / a) * 1000).toString().padStart(3, '0')}` : '—');
     return (
       <div className="table-wrap">
         <table className="data-table">
           <thead>
             <tr>
-              <th>Player</th><th className="num">MIN</th><th className="num">PTS</th><th className="num">REB</th>
+              <th>Player</th><th className="num">MP</th>
+              <th className="num">FG</th><th className="num">FGA</th><th className="num">FG%</th>
+              <th className="num">3P</th><th className="num">3PA</th><th className="num">3P%</th>
+              <th className="num">FT</th><th className="num">FTA</th><th className="num">FT%</th>
+              <th className="num">ORB</th><th className="num">DRB</th><th className="num">TRB</th>
               <th className="num">AST</th><th className="num">STL</th><th className="num">BLK</th>
-              <th className="num">TOV</th><th className="num">FG</th><th className="num">3PT</th>
-              <th className="num">FT</th><th className="num">GmSc</th><th className="num">+/-</th>
+              <th className="num">TOV</th><th className="num">PF</th><th className="num">PTS</th>
+              <th className="num">GmSc</th><th className="num">+/-</th>
             </tr>
           </thead>
           <tbody>
@@ -448,21 +614,31 @@ export function BoxScoreModal({ game, league, onClose }) {
                   {l.playerId === game.mvpId && <span className="tag tag-gold" style={{ marginLeft: 6, padding: '1px 5px', fontSize: 9 }}>MVP</span>}
                 </td>
                 <td className="num">{l.min.toFixed(0)}</td>
+                <td className="num">{l.fgm}</td><td className="num">{l.fga}</td><td className="num">{fmtSlashPct(l.fgm, l.fga)}</td>
+                <td className="num">{l.tpm}</td><td className="num">{l.tpa}</td><td className="num">{fmtSlashPct(l.tpm, l.tpa)}</td>
+                <td className="num">{l.ftm}</td><td className="num">{l.fta}</td><td className="num">{fmtSlashPct(l.ftm, l.fta)}</td>
+                <td className="num">{l.oreb}</td><td className="num">{l.dreb}</td><td className="num">{l.reb}</td>
+                <td className="num">{l.ast}</td><td className="num">{l.stl}</td><td className="num">{l.blk}</td>
+                <td className="num">{l.tov}</td><td className="num">{l.pf}</td>
                 <td className="num" style={{ fontWeight: 700 }}>{l.pts}</td>
-                <td className="num">{l.reb}</td>
-                <td className="num">{l.ast}</td>
-                <td className="num">{l.stl}</td>
-                <td className="num">{l.blk}</td>
-                <td className="num">{l.tov}</td>
-                <td className="num">{l.fgm}-{l.fga}</td>
-                <td className="num">{l.tpm}-{l.tpa}</td>
-                <td className="num">{l.ftm}-{l.fta}</td>
                 <td className="num text-gold">{calcGameScore(l).toFixed(1)}</td>
                 <td className={`num ${l.plusMinus > 0 ? 'text-win' : l.plusMinus < 0 ? 'text-loss' : ''}`}>
                   {l.plusMinus > 0 ? '+' : ''}{l.plusMinus}
                 </td>
               </tr>
             ))}
+            <tr style={{ fontWeight: 700, borderTop: '2px solid var(--border-subtle)', background: 'rgba(255,255,255,0.03)' }}>
+              <td>Team Totals</td>
+              <td className="num">{teamMin}</td>
+              <td className="num">{myTot.fgm}</td><td className="num">{myTot.fga}</td><td className="num">{fmtSlashPct(myTot.fgm, myTot.fga)}</td>
+              <td className="num">{myTot.tpm}</td><td className="num">{myTot.tpa}</td><td className="num">{fmtSlashPct(myTot.tpm, myTot.tpa)}</td>
+              <td className="num">{myTot.ftm}</td><td className="num">{myTot.fta}</td><td className="num">{fmtSlashPct(myTot.ftm, myTot.fta)}</td>
+              <td className="num">{myTot.oreb}</td><td className="num">{myTot.dreb}</td><td className="num">{myTot.reb}</td>
+              <td className="num">{myTot.ast}</td><td className="num">{myTot.stl}</td><td className="num">{myTot.blk}</td>
+              <td className="num">{myTot.tov}</td><td className="num">{myTot.pf}</td>
+              <td className="num">{myTot.pts}</td>
+              <td className="num">—</td><td className="num">—</td>
+            </tr>
           </tbody>
         </table>
       </div>
@@ -518,11 +694,19 @@ export function BoxScoreModal({ game, league, onClose }) {
             </div>
           )}
 
-          <div className="seg-tabs">
-            <button className={`seg-tab ${tab === 'away' ? 'active' : ''}`} onClick={() => setTab('away')}>{away?.name} Box</button>
-            <button className={`seg-tab ${tab === 'home' ? 'active' : ''}`} onClick={() => setTab('home')}>{home?.name} Box</button>
-            {game.shots?.length > 0 && <button className={`seg-tab ${tab === 'shots' ? 'active' : ''}`} onClick={() => setTab('shots')}>Shot Charts</button>}
-            {game.pbp?.length > 0 && <button className={`seg-tab ${tab === 'pbp' ? 'active' : ''}`} onClick={() => setTab('pbp')}>Play-by-Play</button>}
+          <div className="row-between row-wrap" style={{ gap: 8 }}>
+            <div className="seg-tabs">
+              <button className={`seg-tab ${tab === 'away' ? 'active' : ''}`} onClick={() => setTab('away')}>{away?.name} Box</button>
+              <button className={`seg-tab ${tab === 'home' ? 'active' : ''}`} onClick={() => setTab('home')}>{home?.name} Box</button>
+              {game.shots?.length > 0 && <button className={`seg-tab ${tab === 'shots' ? 'active' : ''}`} onClick={() => setTab('shots')}>Shot Charts</button>}
+              {game.pbp?.length > 0 && <button className={`seg-tab ${tab === 'pbp' ? 'active' : ''}`} onClick={() => setTab('pbp')}>Play-by-Play</button>}
+            </div>
+            {(tab === 'away' || tab === 'home') && (
+              <div className="seg-tabs">
+                <button className={`seg-tab ${boxType === 'basic' ? 'active' : ''}`} onClick={() => setBoxType('basic')}>Basic Box Score</button>
+                <button className={`seg-tab ${boxType === 'advanced' ? 'active' : ''}`} onClick={() => setBoxType('advanced')}>Advanced Box Score</button>
+              </div>
+            )}
           </div>
 
           {tab === 'away' && <div className="panel">{renderSide('away')}</div>}

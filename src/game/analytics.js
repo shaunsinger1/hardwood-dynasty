@@ -121,22 +121,28 @@ export function calcSeasonDerived(s, teamStats = null) {
   const mpg = gp > 0 ? min / gp : 0;
   const per = mpg > 2 ? Math.max(0, (gmSc / mpg) * 34.5 * 0.65 + 7.5 + (tsPct - 0.56) * 20) : 0;
 
-  // BPM proxy using efficiency, playmaking, defense, rebound rates
-  const bpm = mpg > 4
-    ? (tsPct - 0.565) * 28 +
+  // OBPM & DBPM (Basketball-Reference style split)
+  const obpm = mpg > 4
+    ? (tsPct - 0.565) * 26 +
       (astPct - 0.14) * 14 +
-      (trbPct - 0.10) * 18 +
-      (stlPct - 0.015) * 140 +
-      (blkPct - 0.018) * 65 -
+      (orbPct - 0.05) * 20 -
       (tovPct - 0.13) * 22 +
-      (usgPct - 0.20) * 6
+      (usgPct - 0.20) * 6.5
     : 0;
+  const dbpm = mpg > 4
+    ? (stlPct - 0.015) * 135 +
+      (blkPct - 0.018) * 65 +
+      (drbPct - 0.15) * 10 -
+      safeDiv(s.pf, Math.max(1, min)) * 12 +
+      0.2
+    : 0;
+  const bpm = obpm + dbpm;
 
   // VORP & Win Shares estimate
   const possPlayed = min * safeDiv(oppPoss, teamMin, 100 / 240);
   const vorp = gp > 0 ? ((bpm - (-2.0)) * (min / Math.max(1, teamMin))) * (teamStats ? teamStats.gp / 82 : gp / 82) : 0;
   const ws = gp > 0 ? Math.max(-2, ((bpm + 3.2) * (min / 2400)) * 2.2) : 0;
-  const ortgInd = possPlayed > 0 ? 108 + bpm * 1.45 + (tsPct - 0.56) * 35 : 0;
+  const ortgInd = possPlayed > 0 ? 108 + obpm * 1.65 + (tsPct - 0.56) * 30 : 0;
 
   // Per game averages
   const ppg = safeDiv(s.pts, gp);
@@ -152,7 +158,52 @@ export function calcSeasonDerived(s, teamStats = null) {
     gp, mpg, ppg, rpg, apg, spg, bpg, tpg, fpg, pmPg,
     fgPct, tpPct, ftPct, tsPct, efgPct, tpar, ftr, tovPct, astTo,
     usgPct, astPct, orbPct, drbPct, trbPct, blkPct, stlPct,
-    gmSc, per, bpm, vorp, ws, ortgInd,
+    gmSc, per, obpm, dbpm, bpm, vorp, ws, ortgInd,
+  };
+}
+
+// Single-game Basketball-Reference Advanced Box Score line (including OBPM & DBPM)
+export function calcGameAdvancedLine(line, teamTot, oppTot, teamMin = 240, poss = 98) {
+  const min = Math.max(0.1, line.min || 0);
+  const fgPct = safeDiv(line.fgm, line.fga);
+  const tpPct = safeDiv(line.tpm, line.tpa);
+  const ftPct = safeDiv(line.ftm, line.fta);
+  const tsa = line.fga + 0.44 * line.fta;
+  const tsPct = safeDiv(line.pts, 2 * tsa);
+  const efgPct = safeDiv(line.fgm + 0.5 * line.tpm, line.fga);
+  const tpar = safeDiv(line.tpa, line.fga);
+  const ftr = safeDiv(line.fta, line.fga);
+  const tovPct = safeDiv(line.tov, line.fga + 0.44 * line.fta + line.tov);
+
+  const tmMin5 = Math.max(48, teamMin / 5);
+  const teamPlays = Math.max(1, teamTot.fga + 0.44 * teamTot.fta + teamTot.tov);
+  const usgPct = Math.min(0.65, safeDiv((line.fga + 0.44 * line.fta + line.tov) * tmMin5, min * teamPlays));
+  const astDen = (min / tmMin5) * Math.max(1, teamTot.fgm) - line.fgm;
+  const astPct = astDen > 0.4 ? Math.min(0.75, Math.max(0, safeDiv(line.ast, astDen))) : 0;
+  const orbPct = Math.min(0.45, safeDiv(line.oreb * tmMin5, min * Math.max(1, teamTot.oreb + oppTot.dreb)));
+  const drbPct = Math.min(0.55, safeDiv(line.dreb * tmMin5, min * Math.max(1, teamTot.dreb + oppTot.oreb)));
+  const trbPct = Math.min(0.45, safeDiv(line.reb * tmMin5, min * Math.max(1, teamTot.reb + oppTot.reb)));
+  const stlPct = Math.min(0.15, safeDiv(line.stl * tmMin5, min * Math.max(1, poss)));
+  const blkPct = Math.min(0.25, safeDiv(line.blk * tmMin5, min * Math.max(1, oppTot.fga - oppTot.tpa)));
+
+  const obpm = min >= 2
+    ? (tsPct - 0.565) * 26 + (astPct - 0.14) * 14 + (orbPct - 0.05) * 20 - (tovPct - 0.13) * 22 + (usgPct - 0.20) * 6.5
+    : 0;
+  const dbpm = min >= 2
+    ? (stlPct - 0.015) * 135 + (blkPct - 0.018) * 65 + (drbPct - 0.15) * 10 - safeDiv(line.pf, min) * 12 + 0.2
+    : 0;
+  const bpm = obpm + dbpm;
+
+  const teamOrtg = safeDiv(teamTot.pts * 100, Math.max(1, poss));
+  const teamDrtg = safeDiv(oppTot.pts * 100, Math.max(1, poss));
+  const ortg = Math.round(clamp(teamOrtg + obpm * 1.45 + (tsPct - 0.56) * 25, 45, 185));
+  const drtg = Math.round(clamp(teamDrtg - dbpm * 1.45, 55, 165));
+
+  return {
+    fgPct, tpPct, ftPct, tsPct, efgPct, tpar, ftr, tovPct,
+    orbPct, drbPct, trbPct, astPct, stlPct, blkPct, usgPct,
+    ortg, drtg, obpm, dbpm, bpm,
+    gmSc: calcGameScore(line),
   };
 }
 
