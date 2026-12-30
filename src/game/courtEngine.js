@@ -1028,11 +1028,14 @@ export class CourtEngine {
 
     const made = Math.random() < finalProb;
     const dur = shotType === 'dunk' ? clamp(0.24 + d * 0.015, 0.22, 0.45) : clamp(0.45 + d * 0.024, 0.42, 1.08);
+    const closestDef = [...defList].sort((a, b) => dist(shooter.x, shooter.y, a.x, a.y) - dist(shooter.x, shooter.y, b.x, b.y))[0];
     this.ball.state = 'shot';
     this.ball.holderId = null;
     this.ball.shotInfo = {
       shooterId: shooter.id,
       side: shooter.side,
+      defenderId: closestDef?.id || null,
+      contest,
       passerId: this.assistTimer > 0 && this.lastPasserId !== shooter.id ? this.lastPasserId : null,
       startX: shooter.x,
       startY: shooter.y,
@@ -1073,10 +1076,23 @@ export class CourtEngine {
     const hx = info.atkRight ? COURT_DIMS.HOOP_X_RIGHT : COURT_DIMS.HOOP_X_LEFT;
     const hy = COURT_DIMS.HOOP_Y;
 
+    const isRim = info.zone === 'ra' || info.zone === 'paint';
+    const defSide = info.side === 'home' ? 'away' : 'home';
+    const dLine = info.defenderId ? this.session.box[defSide]?.[info.defenderId] : null;
     if (line) {
       line.fga += 1;
       line.zones[info.zone][1] += 1;
       if (info.isThree) line.tpa += 1;
+    }
+    if (info.passerId && this.session.box[info.side]?.[info.passerId]) {
+      const pLine = this.session.box[info.side][info.passerId];
+      pLine.potentialAst = (pLine.potentialAst || 0) + 1;
+    }
+    if (dLine) {
+      dLine.defFga = (dLine.defFga || 0) + 1;
+      if (isRim) dLine.defRimFga = (dLine.defRimFga || 0) + 1;
+      if (info.isThree) dLine.def3Fga = (dLine.def3Fga || 0) + 1;
+      if ((info.contest || 0) >= 0.3) dLine.contestedShots = (dLine.contestedShots || 0) + 1;
     }
 
     if (info.made) {
@@ -1086,7 +1102,13 @@ export class CourtEngine {
         line.pts += pts;
         line.zones[info.zone][0] += 1;
         if (info.isThree) line.tpm += 1;
+        if (info.shotType === 'dunk') line.dunks = (line.dunks || 0) + 1;
         line.hotStreak = Math.max(1, line.hotStreak + 1);
+      }
+      if (dLine) {
+        dLine.defFgm = (dLine.defFgm || 0) + 1;
+        if (isRim) dLine.defRimFgm = (dLine.defRimFgm || 0) + 1;
+        if (info.isThree) dLine.def3Fgm = (dLine.def3Fgm || 0) + 1;
       }
       if (info.passerId && this.session.box[info.side]?.[info.passerId]) {
         this.session.box[info.side][info.passerId].ast += 1;
@@ -1268,12 +1290,18 @@ export class CourtEngine {
 
     // Shake nearby defender briefly (tighter, faster dribbles break ankles more reliably)
     const opps = this.getTeamEntities(e.side === 'home' ? 'away' : 'home');
+    const eLine = this.session.box[e.side]?.[e.id];
+    if (eLine) eLine.drives = (eLine.drives || 0) + 1;
     for (const d of opps) {
       if (dist(e.x, e.y, d.x, d.y) < 4.8) {
+        const dLine = this.session.box[d.side]?.[d.id];
+        if (dLine) dLine.poaMatchups = (dLine.poaMatchups || 0) + 1;
         const tightenBonus = (1.1 - (e.dribbleHeightFactor || 1)) * 0.16;
         const stunChance = 0.34 + (e.player.attrs.handle - d.player.attrs.perimD) * 0.008 + tightenBonus;
         if (Math.random() < stunChance) {
           d.stunTimer = 0.55;
+          if (eLine) eLine.blowBys = (eLine.blowBys || 0) + 1;
+          if (dLine) dLine.blowByAllowed = (dLine.blowByAllowed || 0) + 1;
           this.addFloat(d.x, d.y - 2, move === 'behind_back' ? 'SAUCE!' : 'ANKLES!', '#4ea5d9', 0.9);
         }
       }
@@ -1349,6 +1377,8 @@ export class CourtEngine {
         this.ball.vy = Math.sin(pokeAng) * pokeSpd;
         this.ball.vz = 5.5 + Math.random() * 4.5;
         holder.stunTimer = 0.38;
+        const sLine = this.session.box[e.side]?.[e.id];
+        if (sLine) sLine.deflections = (sLine.deflections || 0) + 1;
         this.addFloat(holder.x, holder.y - 2.2, 'POKE LOOSE!', '#e5a343', 1.1);
         sfx.dribble();
       }

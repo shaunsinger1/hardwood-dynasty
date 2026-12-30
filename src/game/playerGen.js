@@ -137,6 +137,15 @@ export function emptyStatsLine() {
     ast: 0, stl: 0, blk: 0, tov: 0, pf: 0,
     fgm: 0, fga: 0, tpm: 0, tpa: 0, ftm: 0, fta: 0,
     plusMinus: 0,
+    // Defensive & Hustle / Tracking Stats
+    defFga: 0, defFgm: 0,
+    defRimFga: 0, defRimFgm: 0,
+    def3Fga: 0, def3Fgm: 0,
+    blowByAllowed: 0, poaMatchups: 0,
+    deflections: 0, contestedShots: 0,
+    drives: 0, blowBys: 0,
+    potentialAst: 0, looseBallsRecovered: 0,
+    andOnes: 0, dunks: 0,
     // Shot zone tracking [made, attempted]
     zones: {
       ra: [0, 0],     // Restricted area

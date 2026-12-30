@@ -60,6 +60,9 @@ export function AnalyticsView({ league, onOpenPlayer }) {
     { key: 'tsPct', label: 'True Shooting %', fmt: v => `${fmtPct(v)}%`, minFgaPerG: 6 },
     { key: 'bpm', label: 'Box Plus-Minus', fmt: v => `${v >= 0 ? '+' : ''}${fmtNum(v)}` },
     { key: 'ws', label: 'Win Shares', fmt: v => fmtNum(v) },
+    { key: 'rimDefPg', label: 'Rim Att Def / G', fmt: v => fmtNum(v) },
+    { key: 'deflPg', label: 'Deflections / G', fmt: v => fmtNum(v) },
+    { key: 'drivesPg', label: 'Drives / G', fmt: v => fmtNum(v) },
   ];
 
   // SVG Scatter plot for Team ORtg vs DRtg (inverted Y so top-right = elite!)
@@ -163,6 +166,7 @@ export function AnalyticsView({ league, onOpenPlayer }) {
             <div className="seg-tabs">
               <button className={`seg-tab ${statMode === 'trad' ? 'active' : ''}`} onClick={() => { setStatMode('trad'); setSortKey('ppg'); }}>Traditional</button>
               <button className={`seg-tab ${statMode === 'adv' ? 'active' : ''}`} onClick={() => { setStatMode('adv'); setSortKey('per'); }}>Advanced</button>
+              <button className={`seg-tab ${statMode === 'def' ? 'active' : ''}`} onClick={() => { setStatMode('def'); setSortKey('rimDefPg'); }}>Defense &amp; Tracking</button>
             </div>
           </div>
 
@@ -185,18 +189,36 @@ export function AnalyticsView({ league, onOpenPlayer }) {
                       <th className="num sortable" onClick={() => handleSort('tpPct')}>3P%</th>
                       <th className="num sortable" onClick={() => handleSort('ftPct')}>FT%</th>
                     </>
-                  ) : (
+                  ) : statMode === 'adv' ? (
                     <>
                       <th className="num sortable" onClick={() => handleSort('per')}>PER</th>
                       <th className="num sortable" onClick={() => handleSort('tsPct')}>TS%</th>
                       <th className="num sortable" onClick={() => handleSort('efgPct')}>eFG%</th>
                       <th className="num sortable" onClick={() => handleSort('usgPct')}>USG%</th>
                       <th className="num sortable" onClick={() => handleSort('astPct')}>AST%</th>
-                      <th className="num sortable" onClick={() => handleSort('trbPct')}>TRB%</th>
+                      <th className="num sortable" onClick={() => handleSort('orbPct')}>ORB%</th>
+                      <th className="num sortable" onClick={() => handleSort('drbPct')}>DRB%</th>
                       <th className="num sortable" onClick={() => handleSort('tovPct')}>TOV%</th>
+                      <th className="num sortable" onClick={() => handleSort('ortgInd')}>ORtg</th>
+                      <th className="num sortable" onClick={() => handleSort('obpm')}>OBPM</th>
+                      <th className="num sortable" onClick={() => handleSort('dbpm')}>DBPM</th>
                       <th className="num sortable" onClick={() => handleSort('bpm')}>BPM</th>
                       <th className="num sortable" onClick={() => handleSort('vorp')}>VORP</th>
                       <th className="num sortable" onClick={() => handleSort('ws')}>WS</th>
+                    </>
+                  ) : (
+                    <>
+                      <th className="num sortable" onClick={() => handleSort('defFgPct')}>Def FG%</th>
+                      <th className="num sortable" onClick={() => handleSort('defRimFgPct')}>Rim Def FG%</th>
+                      <th className="num sortable" onClick={() => handleSort('rimDefPg')}>Rim Def/G</th>
+                      <th className="num sortable" onClick={() => handleSort('def3pPct')}>Def 3P%</th>
+                      <th className="num sortable" onClick={() => handleSort('blowByPct')}>Blow-By%</th>
+                      <th className="num sortable" onClick={() => handleSort('offBlowByPct')}>Off Blow-By%</th>
+                      <th className="num sortable" onClick={() => handleSort('deflPg')}>Defl/G</th>
+                      <th className="num sortable" onClick={() => handleSort('contestPg')}>Contest/G</th>
+                      <th className="num sortable" onClick={() => handleSort('drivesPg')}>Drives/G</th>
+                      <th className="num sortable" onClick={() => handleSort('potAstPg')}>Pot AST/G</th>
+                      <th className="num sortable" onClick={() => handleSort('loosePg')}>Loose/G</th>
                     </>
                   )}
                 </tr>
@@ -221,18 +243,36 @@ export function AnalyticsView({ league, onOpenPlayer }) {
                         <td className="num">{fmtPct(d.tpPct)}%</td>
                         <td className="num">{fmtPct(d.ftPct)}%</td>
                       </>
-                    ) : (
+                    ) : statMode === 'adv' ? (
                       <>
                         <td className="num text-gold" style={{ fontWeight: 700 }}>{fmtNum(d.per)}</td>
                         <td className="num">{fmtPct(d.tsPct)}%</td>
                         <td className="num">{fmtPct(d.efgPct)}%</td>
                         <td className="num">{fmtPct(d.usgPct)}%</td>
                         <td className="num">{fmtPct(d.astPct)}%</td>
-                        <td className="num">{fmtPct(d.trbPct)}%</td>
+                        <td className="num">{fmtPct(d.orbPct)}%</td>
+                        <td className="num">{fmtPct(d.drbPct)}%</td>
                         <td className="num">{fmtPct(d.tovPct)}%</td>
+                        <td className="num">{fmtNum(d.ortgInd, 1)}</td>
+                        <td className={`num ${d.obpm >= 0 ? 'text-win' : 'text-loss'}`}>{d.obpm >= 0 ? '+' : ''}{fmtNum(d.obpm)}</td>
+                        <td className={`num ${d.dbpm >= 0 ? 'text-win' : 'text-loss'}`}>{d.dbpm >= 0 ? '+' : ''}{fmtNum(d.dbpm)}</td>
                         <td className={`num ${d.bpm >= 0 ? 'text-win' : 'text-loss'}`}>{d.bpm >= 0 ? '+' : ''}{fmtNum(d.bpm)}</td>
                         <td className="num">{fmtNum(d.vorp)}</td>
                         <td className="num">{fmtNum(d.ws)}</td>
+                      </>
+                    ) : (
+                      <>
+                        <td className="num">{fmtPct(d.defFgPct)}%</td>
+                        <td className="num">{fmtPct(d.defRimFgPct)}%</td>
+                        <td className="num" style={{ fontWeight: 700 }}>{fmtNum(d.rimDefPg)}</td>
+                        <td className="num">{fmtPct(d.def3pPct)}%</td>
+                        <td className="num">{fmtPct(d.blowByPct)}%</td>
+                        <td className="num">{fmtPct(d.offBlowByPct)}%</td>
+                        <td className="num">{fmtNum(d.deflPg)}</td>
+                        <td className="num">{fmtNum(d.contestPg)}</td>
+                        <td className="num">{fmtNum(d.drivesPg)}</td>
+                        <td className="num">{fmtNum(d.potAstPg)}</td>
+                        <td className="num">{fmtNum(d.loosePg)}</td>
                       </>
                     )}
                   </tr>

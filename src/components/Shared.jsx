@@ -324,6 +324,25 @@ export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, 
                   )}
                 </div>
               </div>
+
+              <div className="panel panel-pad stack-sm">
+                <div className="eyebrow">Season Defensive, Rim &amp; Hustle Tracking</div>
+                <div className="grid-4" style={{ gap: 10, marginTop: 4 }}>
+                  <div><span className="text-muted" style={{ fontSize: 11 }}>Def FG%</span><div className="font-display tabular" style={{ fontSize: 19, fontWeight: 700 }}>{fmtPct(d.defFgPct)}%</div></div>
+                  <div><span className="text-muted" style={{ fontSize: 11 }}>Rim Def FG%</span><div className="font-display tabular" style={{ fontSize: 19, fontWeight: 700 }}>{fmtPct(d.defRimFgPct)}%</div></div>
+                  <div><span className="text-muted" style={{ fontSize: 11 }}>Rim Att Def / G</span><div className="font-display tabular" style={{ fontSize: 19, fontWeight: 700 }}>{fmtNum(d.rimDefPg)}</div></div>
+                  <div><span className="text-muted" style={{ fontSize: 11 }}>Def 3P%</span><div className="font-display tabular" style={{ fontSize: 19, fontWeight: 700 }}>{fmtPct(d.def3pPct)}%</div></div>
+                  <div><span className="text-muted" style={{ fontSize: 11 }}>Blow-By %</span><div className="font-display tabular" style={{ fontSize: 19, fontWeight: 700 }}>{fmtPct(d.blowByPct)}%</div></div>
+                  <div><span className="text-muted" style={{ fontSize: 11 }}>Deflections / G</span><div className="font-display tabular" style={{ fontSize: 19, fontWeight: 700 }}>{fmtNum(d.deflPg)}</div></div>
+                  <div><span className="text-muted" style={{ fontSize: 11 }}>Contests / G</span><div className="font-display tabular" style={{ fontSize: 19, fontWeight: 700 }}>{fmtNum(d.contestPg)}</div></div>
+                  <div><span className="text-muted" style={{ fontSize: 11 }}>Drives / G</span><div className="font-display tabular" style={{ fontSize: 19, fontWeight: 700 }}>{fmtNum(d.drivesPg)}</div></div>
+                  <div><span className="text-muted" style={{ fontSize: 11 }}>Pot. AST / G</span><div className="font-display tabular" style={{ fontSize: 19, fontWeight: 700 }}>{fmtNum(d.potAstPg)}</div></div>
+                  <div><span className="text-muted" style={{ fontSize: 11 }}>Loose Balls / G</span><div className="font-display tabular" style={{ fontSize: 19, fontWeight: 700 }}>{fmtNum(d.loosePg)}</div></div>
+                  <div><span className="text-muted" style={{ fontSize: 11 }}>OBPM / DBPM</span><div className="font-display tabular" style={{ fontSize: 19, fontWeight: 700 }}>{d.obpm >= 0 ? '+' : ''}{fmtNum(d.obpm)} / {d.dbpm >= 0 ? '+' : ''}{fmtNum(d.dbpm)}</div></div>
+                  <div><span className="text-muted" style={{ fontSize: 11 }}>ORB% / DRB%</span><div className="font-display tabular" style={{ fontSize: 19, fontWeight: 700 }}>{fmtPct(d.orbPct)}% / {fmtPct(d.drbPct)}%</div></div>
+                  <div><span className="text-muted" style={{ fontSize: 11 }}>ORtg</span><div className="font-display tabular" style={{ fontSize: 19, fontWeight: 700 }}>{fmtNum(d.ortgInd, 1)}</div></div>
+                </div>
+              </div>
             </div>
           )}
 

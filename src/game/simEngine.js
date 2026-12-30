@@ -16,6 +16,14 @@ function emptyGameLine(player) {
     ast: 0, stl: 0, blk: 0, tov: 0, pf: 0,
     fgm: 0, fga: 0, tpm: 0, tpa: 0, ftm: 0, fta: 0,
     plusMinus: 0,
+    defFga: 0, defFgm: 0,
+    defRimFga: 0, defRimFgm: 0,
+    def3Fga: 0, def3Fgm: 0,
+    blowByAllowed: 0, poaMatchups: 0,
+    deflections: 0, contestedShots: 0,
+    drives: 0, blowBys: 0,
+    potentialAst: 0, looseBallsRecovered: 0,
+    andOnes: 0, dunks: 0,
     stamina: 100,
     hotStreak: 0, // consecutive makes/misses momentum
     zones: {
@@ -387,12 +395,21 @@ export function simPossession(session) {
     if (isSteal) {
       const thf = defPlayers.reduce((best, d) => (d.attrs.steal * rand(0.7, 1.3) > best.s ? { p: d, s: d.attrs.steal * rand(0.7, 1.3) } : best), { p: defPlayers[0], s: 0 }).p;
       defBox[thf.id].stl += 1;
+      defBox[thf.id].deflections = (defBox[thf.id].deflections || 0) + 1;
+      defBox[thf.id].looseBallsRecovered = (defBox[thf.id].looseBallsRecovered || 0) + 1;
       logPbp(session, defSide, `${thf.name} steals it from ${culprit.lastName}!`, 'steal');
     } else {
       logPbp(session, offSide, `${culprit.name} turns it over.`, 'tov');
     }
     advanceClock(session, possSec, true);
     return session;
+  }
+
+  // Occasional non-turnover deflection & loose ball scramble
+  if (Math.random() < 0.16) {
+    const defl = pick(defPlayers);
+    defBox[defl.id].deflections = (defBox[defl.id].deflections || 0) + 1;
+    if (Math.random() < 0.5) offBox[handler.id].looseBallsRecovered = (offBox[handler.id].looseBallsRecovered || 0) + 1;
   }
 
   // Decide shot zone using shooter tendencies + team gameplan + adaptive defense
@@ -409,13 +426,28 @@ export function simPossession(session) {
   else zone = Math.random() < 0.68 ? 'ra' : 'paint';
 
   const isThree = zone === 'c3' || zone === 'ab3';
+  const isRim = zone === 'ra' || zone === 'paint';
   const coords = sampleShotCoords(zone);
 
-  // Assisted chance (modern NBA ~62% of FGM assisted)
+  // Track Drives, POA Matchups, and Blow-By %
+  if (isRim || Math.random() < 0.35) {
+    hLine.drives = (hLine.drives || 0) + 1;
+    dLine.poaMatchups = (dLine.poaMatchups || 0) + 1;
+    const offBurst = handler.attrs.handle * 0.5 + handler.attrs.speed * 0.5;
+    const defContain = (defender.attrs.poaD ?? defender.attrs.perimD) * 0.45 + (defender.attrs.lateral ?? defender.attrs.speed) * 0.35 + (defender.attrs.hipFluidity ?? defender.attrs.speed) * 0.20;
+    const blowByProb = clamp(0.28 + (offBurst - defContain) * 0.008, 0.08, 0.62);
+    if (Math.random() < blowByProb) {
+      hLine.blowBys = (hLine.blowBys || 0) + 1;
+      dLine.blowByAllowed = (dLine.blowByAllowed || 0) + 1;
+    }
+  }
+
+  // Assisted & Potential Assist chance (modern NBA ~62% of FGM assisted)
   const assisted = shooter.id !== handler.id && Math.random() < clamp(
     0.52 + offMove * 0.25 + (isThree ? 0.16 : 0) + (handler.attrs.pass - 70) * 0.004 + (defAdj.doubleTarget === handler.id ? 0.18 : 0),
     0.18, 0.9
   );
+  if (assisted) hLine.potentialAst = (hLine.potentialAst || 0) + 1;
 
   // Calculate base make probability (calibrated to modern NBA: ~47% FG, ~36.5% 3P, ~66% RA)
   const fatigueMod = (sLine.stamina - 88) * 0.0014;
@@ -489,10 +521,16 @@ export function simPossession(session) {
     return session;
   }
 
-  // Regular FGA
+  // Regular FGA + Defensive FG / Rim Defense tracking
   sLine.fga += 1;
   sLine.zones[zone][1] += 1;
   if (isThree) sLine.tpa += 1;
+  const rimProtector = defPlayers.reduce((best, d) => ((d.attrs.intD * 0.6 + d.attrs.block * 0.4) > best.s ? { p: d, s: d.attrs.intD * 0.6 + d.attrs.block * 0.4 } : best), { p: defPlayers[0], s: 0 }).p;
+  const shotDefenderLine = isRim ? defBox[rimProtector.id] : dLine;
+  shotDefenderLine.defFga = (shotDefenderLine.defFga || 0) + 1;
+  if (isRim) shotDefenderLine.defRimFga = (shotDefenderLine.defRimFga || 0) + 1;
+  if (isThree) shotDefenderLine.def3Fga = (shotDefenderLine.def3Fga || 0) + 1;
+  if (Math.random() < 0.68) shotDefenderLine.contestedShots = (shotDefenderLine.contestedShots || 0) + 1;
 
   // Block check on 2PT shots
   if (!isThree) {
@@ -503,7 +541,6 @@ export function simPossession(session) {
       sLine.hotStreak = Math.min(-1, sLine.hotStreak - 1);
       session.shots.push({ side: offSide, playerId: shooter.id, x: coords.x, y: coords.y, made: false, zone, q: session.quarter, pts: 0 });
       logPbp(session, defSide, `${blocker.name} SWATs ${shooter.lastName}'s shot away!`, 'block');
-      // 65% defense recovers board, 35% offense gets it back
       if (Math.random() < 0.65) {
         const rb = pickRebounder(defPlayers, false);
         defBox[rb.id].dreb += 1; defBox[rb.id].reb += 1;
@@ -521,6 +558,9 @@ export function simPossession(session) {
   if (made) {
     sLine.fgm += 1;
     sLine.zones[zone][0] += 1;
+    shotDefenderLine.defFgm = (shotDefenderLine.defFgm || 0) + 1;
+    if (isRim) shotDefenderLine.defRimFgm = (shotDefenderLine.defRimFgm || 0) + 1;
+    if (isThree) shotDefenderLine.def3Fgm = (shotDefenderLine.def3Fgm || 0) + 1;
     const pts = isThree ? 3 : 2;
     if (isThree) sLine.tpm += 1;
     addPoints(session, offSide, pts, sLine);
@@ -528,11 +568,13 @@ export function simPossession(session) {
     sLine.hotStreak = Math.max(1, sLine.hotStreak + 1);
     session.shots.push({ side: offSide, playerId: shooter.id, x: coords.x, y: coords.y, made: true, zone, q: session.quarter, pts });
 
+    const isDunk = zone === 'ra' && shooter.attrs.vert >= 80 && Math.random() < 0.45;
+    if (isDunk) sLine.dunks = (sLine.dunks || 0) + 1;
     const verb = zone === 'c3' ? 'drills a corner three'
       : zone === 'ab3' ? 'buries a deep triple'
       : zone === 'mid' ? 'hits the silky mid-range jumper'
       : zone === 'paint' ? 'floats one home in the paint'
-      : (shooter.attrs.vert >= 80 && Math.random() < 0.45 ? 'throws down a thunderous dunk' : 'finishes at the rim');
+      : (isDunk ? 'throws down a thunderous dunk' : 'finishes at the rim');
     const astText = assisted ? ` (ast ${handler.lastName})` : '';
     logPbp(session, offSide, `${shooter.name} ${verb}${astText}.`, isThree ? 'make3' : 'make2');
     advanceClock(session, possSec, true);
@@ -788,6 +830,9 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
       target.tpm += gl.tpm; target.tpa += gl.tpa;
       target.ftm += gl.ftm; target.fta += gl.fta;
       target.plusMinus += gl.plusMinus;
+      for (const tk of ['defFga', 'defFgm', 'defRimFga', 'defRimFgm', 'def3Fga', 'def3Fgm', 'blowByAllowed', 'poaMatchups', 'deflections', 'contestedShots', 'drives', 'blowBys', 'potentialAst', 'looseBallsRecovered', 'andOnes', 'dunks']) {
+        target[tk] = (target[tk] || 0) + (gl[tk] || 0);
+      }
       if (gl.zones) {
         for (const z of ['ra', 'paint', 'mid', 'c3', 'ab3']) {
           target.zones[z][0] += gl.zones[z][0];

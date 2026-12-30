@@ -154,11 +154,27 @@ export function calcSeasonDerived(s, teamStats = null) {
   const fpg = safeDiv(s.pf, gp);
   const pmPg = safeDiv(s.plusMinus, gp);
 
+  // Defensive & Hustle Tracking derived stats (season-long)
+  const defFgPct = safeDiv(s.defFgm || 0, s.defFga || 0);
+  const defRimFgPct = safeDiv(s.defRimFgm || 0, s.defRimFga || 0);
+  const def3pPct = safeDiv(s.def3Fgm || 0, s.def3Fga || 0);
+  const rimDefPg = safeDiv(s.defRimFga || 0, gp);
+  const defFgaPg = safeDiv(s.defFga || 0, gp);
+  const blowByPct = safeDiv(s.blowByAllowed || 0, s.poaMatchups || 0);
+  const offBlowByPct = safeDiv(s.blowBys || 0, s.drives || 0);
+  const deflPg = safeDiv(s.deflections || 0, gp);
+  const contestPg = safeDiv(s.contestedShots || 0, gp);
+  const drivesPg = safeDiv(s.drives || 0, gp);
+  const potAstPg = safeDiv(s.potentialAst || 0, gp);
+  const loosePg = safeDiv(s.looseBallsRecovered || 0, gp);
+
   return {
     gp, mpg, ppg, rpg, apg, spg, bpg, tpg, fpg, pmPg,
     fgPct, tpPct, ftPct, tsPct, efgPct, tpar, ftr, tovPct, astTo,
     usgPct, astPct, orbPct, drbPct, trbPct, blkPct, stlPct,
     gmSc, per, obpm, dbpm, bpm, vorp, ws, ortgInd,
+    defFgPct, defRimFgPct, def3pPct, rimDefPg, defFgaPg,
+    blowByPct, offBlowByPct, deflPg, contestPg, drivesPg, potAstPg, loosePg,
   };
 }
 
