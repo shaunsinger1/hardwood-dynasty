@@ -20,7 +20,7 @@ export function LiveGameView({
   session,
   mode: initialMode = 'play', // 'play' | 'simcast'
   userSide = 'home',
-  quarterMinutes = 4,
+  quarterMinutes = 12,
   difficulty = 'Pro',
   soundOn = true,
   onToggleSound,

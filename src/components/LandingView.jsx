@@ -10,7 +10,7 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
   const [selectedTeam, setSelectedTeam] = useState('BOS');
   const [oppTeam, setOppTeam] = useState('LAL');
   const [difficulty, setDifficulty] = useState('Pro');
-  const [quarterMinutes, setQuarterMinutes] = useState(4);
+  const [quarterMinutes, setQuarterMinutes] = useState(12);
   const [confFilter, setConfFilter] = useState('All');
   const fileRef = useRef(null);
 
@@ -219,6 +219,7 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
                   <option value={2}>2 Minutes</option>
                   <option value={4}>4 Minutes</option>
                   <option value={6}>6 Minutes</option>
+                  <option value={12}>12 Minutes (Full NBA)</option>
                 </select>
               </div>
             </div>

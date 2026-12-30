@@ -595,7 +595,7 @@ export function generateBalancedSchedule(teams, seasonYear) {
   return games;
 }
 
-export function createNewLeague({ userTeamId = 'BOS', seasonYear = 2026, difficulty = 'Pro', quarterMinutes = 4 } = {}) {
+export function createNewLeague({ userTeamId = 'BOS', seasonYear = 2026, difficulty = 'Pro', quarterMinutes = 12 } = {}) {
   const usedNames = new Set();
   const offKeys = Object.keys(OFF_SCHEMES);
   const defKeys = Object.keys(DEF_SCHEMES);

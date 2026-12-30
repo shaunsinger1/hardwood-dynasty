@@ -96,7 +96,7 @@ export class CourtEngine {
     this.ctx = canvas.getContext('2d');
     this.session = session;
     this.userSide = options.userSide || 'home'; // 'home' | 'away' | 'spectate'
-    this.quarterSec = (options.quarterMinutes || 4) * 60;
+    this.quarterSec = (options.quarterMinutes || 12) * 60;
     this.difficulty = options.difficulty || 'Pro';
     this.onHUD = options.onHUD || (() => {});
     this.onGameEnd = options.onGameEnd || (() => {});
@@ -111,8 +111,8 @@ export class CourtEngine {
     this.keys = new Set();
     this.shootHeld = false;
 
-    // Live clock scaled cleanly so 4m quarters still record ~48m box stats
-    this.minScale = 12 / (options.quarterMinutes || 4);
+    // Live clock scaled cleanly so shorter quarters still record ~48m box stats
+    this.minScale = 12 / (options.quarterMinutes || 12);
     this.liveQuarterClock = this.quarterSec;
     this.shotClock = 24;
 
@@ -1809,9 +1809,9 @@ export class CourtEngine {
       this.session.quarter += 1;
       this.session.quarterScores.home.push(0);
       this.session.quarterScores.away.push(0);
-      this.liveQuarterClock = Math.max(60, this.quarterSec * 0.42);
+      this.liveQuarterClock = Math.max(60, Math.round(this.quarterSec * (5 / 12)));
       this.session.clock = 300;
-      this.showBanner(`OVERTIME ${this.session.ot}`, 'WIN OR GO HOME', 2.2, '#e5a343');
+      this.showBanner(`OVERTIME ${this.session.ot}`, '5:00 · WIN OR GO HOME', 2.2, '#e5a343');
       this.setupPossession(Math.random() < 0.5 ? 'home' : 'away', true);
     } else {
       this.phase = 'ended';
