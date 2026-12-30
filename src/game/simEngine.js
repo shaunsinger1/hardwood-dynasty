@@ -9,6 +9,8 @@ import {
 import {
   assignRefereeCrew, driftCrewStandard, tickCrewHeat, evaluateContactCall,
   recordCrewInfraction, commitCrewStats, summarizeCrewForArchive,
+  createInitialChallenges, canTeamChallenge, buildChallengePrompt,
+  resolveChallengeRules, shouldAIChallenge,
 } from './refereeEngine.js';
 import {
   computeStartingHeat, getStanceDef, getChippinessShootMod, rollHeatEscalation,
@@ -187,6 +189,10 @@ export function createGameSession({ game, homeTeam, awayTeam, allPlayers, refere
     possession: Math.random() < 0.5 ? 'home' : 'away',
     run: { side: null, pts: 0 }, // tracks unanswered scoring run
     timeouts: { home: 7, away: 7 },
+    challenges: createInitialChallenges(),
+    pendingChallenge: null,
+    interactiveChallengeSide: null, // set to 'home' | 'away' during live Simcast to prompt user
+    lastChallengeResult: null,
     teamFouls: { home: 0, away: 0 },
     dynamicAdjust: {
       home: { helpMod: 0, perimMod: 0, paceMod: 0, doubleTarget: null, label: null },
@@ -259,6 +265,37 @@ export function adjustHeatForSub(session, side, outPlayerId, inPlayerId) {
     bumpSessionHeat(session, -5);
     logPbp(session, side, `Veteran leader ${inP.lastName} checks in to steady the locker room.`, 'coach');
   }
+}
+
+// Resolve a pending interactive Simcast Coach's Challenge (accept = true/false)
+export function resolvePendingSimChallenge(session, acceptChallenge = false) {
+  const pend = session?.pendingChallenge;
+  if (!pend) return null;
+  session.pendingChallenge = null;
+  const { play, onOverturned, onStands } = pend;
+  const side = play.affectedSide;
+  const tm = side === 'home' ? session.homeTeam : session.awayTeam;
+
+  if (!acceptChallenge || !canTeamChallenge(session, side)) {
+    if (typeof onStands === 'function') onStands(false);
+    return { challenged: false };
+  }
+
+  const res = resolveChallengeRules(session, side, play);
+  const verdict = res.overturned ? 'OVERTURNED' : 'CALL STANDS';
+  const toNote = res.keptTimeout
+    ? 'Timeout retained + 2nd challenge earned!'
+    : `Timeout charged (${res.timeoutsLeft} left).`;
+  logPbp(session, side, `COACH'S CHALLENGE (${tm.abbr}) — ${verdict}! ${res.reason} ${toNote}`, 'coach');
+  session.lastChallengeResult = {
+    side, teamAbbr: tm.abbr, callLabel: play.callLabel, ...res,
+  };
+  if (res.overturned) {
+    if (typeof onOverturned === 'function') onOverturned(res);
+  } else {
+    if (typeof onStands === 'function') onStands(true, res);
+  }
+  return { challenged: true, ...res };
 }
 
 function fmtClock(sec) {
@@ -508,6 +545,40 @@ export function simPossession(session) {
   // Helper: realistic NBA FT% curve (~78.3% league avg, 91-92% elite, ~60% poor)
   const calcFtPct = (ftAttr, stam = 90) => clamp(0.49 + (ftAttr - 35) * 0.0074 + (stam - 88) * 0.0006, 0.46, 0.93);
 
+  // Guard: if Simcast is waiting on a user Coach's Challenge decision, hold until resolved
+  if (session.pendingChallenge) return session;
+
+  // Helper: offers an NBA Coach's Challenge on a close, realistic reviewable play
+  // Returns true if possession was paused for interactive user prompt (caller returns immediately).
+  const maybeOfferChallenge = (play, onOverturned, onStands) => {
+    const side = play?.affectedSide;
+    if (!play || !canTeamChallenge(session, side)) {
+      onStands(false);
+      return false;
+    }
+    // Interactive Simcast mode: pause and prompt user if it's their team & high-enough leverage/close call
+    if (session.interactiveChallengeSide && session.interactiveChallengeSide === side) {
+      session.pendingChallenge = { play, onOverturned, onStands };
+      return true;
+    }
+    // AI Coach decision
+    if (shouldAIChallenge(session, side, play)) {
+      const tm = side === 'home' ? session.homeTeam : session.awayTeam;
+      const res = resolveChallengeRules(session, side, play);
+      const verdict = res.overturned ? 'OVERTURNED' : 'CALL STANDS';
+      const toNote = res.keptTimeout
+        ? 'Timeout retained + 2nd challenge earned!'
+        : `Timeout charged (${res.timeoutsLeft} left).`;
+      logPbp(session, side, `COACH'S CHALLENGE (${tm.abbr}) — ${verdict}! ${res.reason} ${toNote}`, 'coach');
+      session.lastChallengeResult = { side, teamAbbr: tm.abbr, callLabel: play.callLabel, ...res };
+      if (res.overturned) onOverturned(res);
+      else onStands(true, res);
+      return false;
+    }
+    onStands(false);
+    return false;
+  };
+
   // Stance definitions for offense & defense
   const offStanceId = session.stances?.[offSide] || 'normal';
   const defStanceId = session.stances?.[defSide] || 'normal';
@@ -703,17 +774,54 @@ export function simPossession(session) {
 
   if (Math.random() < tovProb) {
     const culprit = Math.random() < 0.58 ? handler : shooter;
-    offBox[culprit.id].tov += 1;
     const isSteal = Math.random() < clamp(0.58 + (avgSteal - 0.55) * 0.18, 0.46, 0.70);
     if (isSteal) {
+      offBox[culprit.id].tov += 1;
       const thf = pickWeighted(defPlayers, d => Math.pow(Math.max(12, d.attrs.steal * 0.74 + (d.attrs.hustle ?? 55) * 0.14 + (d.tendencies?.gambleSteal ?? 45) * 0.12), 2.75));
       defBox[thf.id].stl += 1;
       defBox[thf.id].deflections = (defBox[thf.id].deflections || 0) + 1;
       defBox[thf.id].looseBallsRecovered = (defBox[thf.id].looseBallsRecovered || 0) + 1;
       logPbp(session, defSide, `${thf.name} steals it from ${culprit.lastName}!`, 'steal');
-    } else {
-      logPbp(session, offSide, `${culprit.name} turns it over.`, 'tov');
+      advanceClock(session, possSec, true);
+      return session;
     }
+
+    // ~24% of non-steal turnovers are close Out-of-Bounds deflections (reviewable under NBA rules!)
+    const isCloseOOB = Math.random() < 0.24;
+    if (isCloseOOB && canTeamChallenge(session, offSide)) {
+      const refAcc = session.crew?.crewAccuracy ?? 76;
+      const missRate = clamp(0.32 - (refAcc - 65) * 0.004, 0.14, 0.36);
+      const rTruth = Math.random();
+      const truth = rTruth < missRate ? 'wrong' : rTruth < missRate + 0.34 ? 'marginal' : 'correct';
+      const play = buildChallengePrompt({
+        kind: 'oob',
+        affectedSide: offSide,
+        callLabel: 'Out of Bounds',
+        description: `Close sideline deflection involving ${culprit.name} & ${defender.lastName} — ruled off ${offTeam.abbr}.`,
+        truth,
+        player: culprit,
+        official: session.crew?.members?.[0] || null,
+        quarter: session.quarter,
+        clock: session.clock,
+        scoreDiff: session.homeScore - session.awayScore,
+      });
+      maybeOfferChallenge(
+        play,
+        () => {
+          logPbp(session, offSide, `REVERSAL! Out-of-bounds overturned — ${offTeam.abbr} retains possession!`, 'coach');
+          advanceClock(session, possSec * 0.65, false);
+        },
+        () => {
+          offBox[culprit.id].tov += 1;
+          logPbp(session, offSide, `Out of bounds off ${culprit.name} — ${defTeam.abbr} ball.`, 'tov');
+          advanceClock(session, possSec, true);
+        }
+      );
+      return session;
+    }
+
+    offBox[culprit.id].tov += 1;
+    logPbp(session, offSide, `${culprit.name} turns it over.`, 'tov');
     advanceClock(session, possSec, true);
     return session;
   }
@@ -792,15 +900,56 @@ export function simPossession(session) {
   let isRim = zone === 'ra' || zone === 'paint';
   let coords = sampleShotCoords(zone);
 
-  // Offensive Foul / Charge check on drives & post-ups (~1.9% of interior actions)
+  // Offensive Foul / Charge check on drives & post-ups (bang-bang block/charge is a classic NBA Coach's Challenge!)
   if (isRim) {
     const chargeProb = clamp(0.018 + ((defender.attrs.defIQ ?? 65) - (shooter.attrs.offIQ ?? 65)) * 0.0004, 0.008, 0.045);
     if (Math.random() < chargeProb) {
-      sLine.pf += 1;
-      sLine.tov += 1;
-      if (sLine.pf >= 6) logPbp(session, offSide, `${shooter.name} fouls out (6 PF)!`, 'foul');
-      logPbp(session, defSide, `CHARGE! ${defender.name} takes the charge on ${shooter.lastName} — offensive foul!`, 'tov');
-      advanceClock(session, possSec * 0.8, true);
+      const refAcc = session.crew?.crewAccuracy ?? 76;
+      const missRate = clamp(0.36 - (refAcc - 65) * 0.004, 0.16, 0.38);
+      const rTruth = Math.random();
+      const truth = rTruth < missRate ? 'wrong' : rTruth < missRate + 0.34 ? 'marginal' : 'correct';
+      const commitCharge = () => {
+        sLine.pf += 1;
+        sLine.tov += 1;
+        if (sLine.pf >= 6) logPbp(session, offSide, `${shooter.name} fouls out (6 PF)!`, 'foul');
+        logPbp(session, defSide, `CHARGE! ${defender.name} takes the charge on ${shooter.lastName} — offensive foul!`, 'tov');
+        advanceClock(session, possSec * 0.8, true);
+      };
+      if (canTeamChallenge(session, offSide)) {
+        const play = buildChallengePrompt({
+          kind: 'block_charge',
+          affectedSide: offSide,
+          callLabel: 'Charging Foul',
+          description: `Bang-bang collision in the lane — ${shooter.name} called for a charge against ${defender.lastName} (PF #${sLine.pf + 1}).`,
+          truth,
+          player: shooter,
+          official: session.crew?.members?.[0] || null,
+          quarter: session.quarter,
+          clock: session.clock,
+          scoreDiff: session.homeScore - session.awayScore,
+          meta: { foulerPf: sLine.pf + 1 },
+        });
+        maybeOfferChallenge(
+          play,
+          () => {
+            // Reversed from Charge to Defensive Blocking Foul -> 2 FTs!
+            dLine.pf += 1;
+            session.teamFouls[defSide] += 1;
+            const ftPct = calcFtPct(shooter.attrs.ft, sLine.stamina);
+            let made = 0;
+            for (let i = 0; i < 2; i++) {
+              sLine.fta += 1;
+              if (Math.random() < ftPct) { sLine.ftm += 1; made++; }
+            }
+            if (made > 0) addPoints(session, offSide, made, sLine);
+            logPbp(session, offSide, `REVERSAL! Charge overturned to BLOCKING FOUL on ${defender.lastName} — ${shooter.name} hits ${made}/2 FT!`, 'ft');
+            advanceClock(session, possSec * 0.85, true);
+          },
+          commitCharge
+        );
+        return session;
+      }
+      commitCharge();
       return session;
     }
   }
@@ -1090,32 +1239,85 @@ export function simPossession(session) {
       return session;
     }
 
-    if (madeAndOne) {
-      sLine.fga += 1; sLine.fgm += 1;
-      sLine.andOnes = (sLine.andOnes || 0) + 1;
-      sLine.zones[zone][0] += 1; sLine.zones[zone][1] += 1;
-      if (isThree) { sLine.tpa += 1; sLine.tpm += 1; }
-      const pts = isThree ? 3 : 2;
-      addPoints(session, offSide, pts, sLine);
-      if (assisted) passerLine.ast += 1;
-      session.shots.push({ side: offSide, playerId: shooter.id, x: coords.x, y: coords.y, made: true, zone, q: session.quarter, pts });
-      sLine.fta += 1;
-      const ftMade = Math.random() < ftPct;
-      if (ftMade) { sLine.ftm += 1; addPoints(session, offSide, 1, sLine); }
-      sLine.hotStreak = Math.max(1, sLine.hotStreak + 1);
-      logPbp(session, offSide, `AND-ONE! ${shooter.name} finishes through ${isHardFoul ? 'a hard foul' : 'contact'}${ftMade ? ' and converts the free throw!' : '.'}`, 'make3');
-    } else {
-      const fts = isThree ? 3 : 2;
-      let made = 0;
-      for (let i = 0; i < fts; i++) {
+    const finishShootingFoul = () => {
+      if (madeAndOne) {
+        sLine.fga += 1; sLine.fgm += 1;
+        sLine.andOnes = (sLine.andOnes || 0) + 1;
+        sLine.zones[zone][0] += 1; sLine.zones[zone][1] += 1;
+        if (isThree) { sLine.tpa += 1; sLine.tpm += 1; }
+        const pts = isThree ? 3 : 2;
+        addPoints(session, offSide, pts, sLine);
+        if (assisted) passerLine.ast += 1;
+        session.shots.push({ side: offSide, playerId: shooter.id, x: coords.x, y: coords.y, made: true, zone, q: session.quarter, pts });
         sLine.fta += 1;
-        if (Math.random() < ftPct) { sLine.ftm += 1; made++; }
+        const ftMade = Math.random() < ftPct;
+        if (ftMade) { sLine.ftm += 1; addPoints(session, offSide, 1, sLine); }
+        sLine.hotStreak = Math.max(1, sLine.hotStreak + 1);
+        logPbp(session, offSide, `AND-ONE! ${shooter.name} finishes through ${isHardFoul ? 'a hard foul' : 'contact'}${ftMade ? ' and converts the free throw!' : '.'}`, 'make3');
+      } else {
+        const fts = isThree ? 3 : 2;
+        let made = 0;
+        for (let i = 0; i < fts; i++) {
+          sLine.fta += 1;
+          if (Math.random() < ftPct) { sLine.ftm += 1; made++; }
+        }
+        if (made > 0) addPoints(session, offSide, made, sLine);
+        const foulTag = isHardFoul ? 'Hard foul' : (isRim && Math.random() < 0.35 ? 'Blocking foul' : 'Touch shooting foul');
+        logPbp(session, offSide, `${foulTag} on ${defender.lastName} — ${shooter.name} (${made}/${fts} FT).`, 'ft');
       }
-      if (made > 0) addPoints(session, offSide, made, sLine);
-      const foulTag = isHardFoul ? 'Hard foul' : (isRim && Math.random() < 0.35 ? 'Blocking foul' : 'Touch shooting foul');
-      logPbp(session, offSide, `${foulTag} on ${defender.lastName} — ${shooter.name} (${made}/${fts} FT).`, 'ft');
+      advanceClock(session, possSec, true);
+    };
+
+    // Close shooting/blocking foul eligible for Coach's Challenge (never obvious: includes phantom, marginal, & disputed true calls)
+    const isCloseShootingCall = shootRefCheck.isPhantom || (!isHardFoul && (Math.random() < 0.24 || dLine.pf >= 4 || isThree));
+    if (isCloseShootingCall && canTeamChallenge(session, defSide)) {
+      const truth = shootRefCheck.isPhantom ? 'wrong' : (Math.random() < 0.58 ? 'marginal' : 'correct');
+      const ftsNum = isThree ? 3 : 2;
+      const callLbl = isRim ? 'Blocking / Shooting Foul' : isThree ? '3PT Shooting Foul' : 'Shooting Foul';
+      const play = buildChallengePrompt({
+        kind: 'foul',
+        affectedSide: defSide,
+        callLabel: callLbl,
+        description: `Tight whistle on ${defender.name} (PF #${dLine.pf}) contesting ${shooter.name}'s ${isThree ? '3PT' : isRim ? 'rim' : 'jumper'} attempt (${madeAndOne ? 'And-1' : `${ftsNum} FT`}).`,
+        truth,
+        player: defender,
+        official: shootRefCheck.official || null,
+        quarter: session.quarter,
+        clock: session.clock,
+        scoreDiff: session.homeScore - session.awayScore,
+        meta: { foulerPf: dLine.pf, fts: ftsNum, madeAndOne },
+      });
+      maybeOfferChallenge(
+        play,
+        () => {
+          // Overturned: wipe defender's personal & team foul, cancel FTs!
+          dLine.pf = Math.max(0, dLine.pf - 1);
+          session.teamFouls[defSide] = Math.max(0, session.teamFouls[defSide] - 1);
+          if (madeAndOne) {
+            // NBA Rule: basket still counts if shot was made cleanly, but foul & bonus FT are wiped!
+            sLine.fga += 1; sLine.fgm += 1;
+            sLine.zones[zone][0] += 1; sLine.zones[zone][1] += 1;
+            if (isThree) { sLine.tpa += 1; sLine.tpm += 1; }
+            const pts = isThree ? 3 : 2;
+            addPoints(session, offSide, pts, sLine);
+            session.shots.push({ side: offSide, playerId: shooter.id, x: coords.x, y: coords.y, made: true, zone, q: session.quarter, pts });
+            logPbp(session, defSide, `REVERSAL! Foul on ${defender.lastName} wiped — basket counts, no free throw!`, 'coach');
+            advanceClock(session, possSec, true);
+          } else {
+            // Clean contest -> shot missed / jump ball / defensive possession!
+            sLine.fga += 1;
+            sLine.zones[zone][1] += 1;
+            if (isThree) sLine.tpa += 1;
+            logPbp(session, defSide, `REVERSAL! Shooting foul on ${defender.lastName} overturned — clean contest, ${defTeam.abbr} ball!`, 'coach');
+            advanceClock(session, possSec, true);
+          }
+        },
+        finishShootingFoul
+      );
+      return session;
     }
-    advanceClock(session, possSec, true);
+
+    finishShootingFoul();
     return session;
   }
 
@@ -1135,13 +1337,62 @@ export function simPossession(session) {
   const contestProb = clamp(0.45 + ((shotDefender.tendencies?.contestFreq ?? 55) / 100) * 0.42 + ((shotDefender.attrs.helpDef ?? 60) - 60) * 0.003 + (session.pMods?.[shotDefender.id]?.selflessHelpMod || 0), 0.35, 0.94);
   if (Math.random() < contestProb) shotDefenderLine.contestedShots = (shotDefenderLine.contestedShots || 0) + 1;
 
-  // Block check on 2PT shots (probabilistic & steep power curve so Wemby ~3.5 BPG, elite rim protectors ~2.3, wings ~0.6)
+  // Block / Close Goaltending check on 2PT shots (probabilistic & steep power curve so Wemby ~3.5 BPG, elite rim protectors ~2.3, wings ~0.6)
   if (!isThree) {
     const blocker = pickWeighted(defPlayers, d => Math.pow(Math.max(6, d.attrs.block * 0.76 + (d.attrs.rimContest ?? d.attrs.intD) * 0.24 + Math.max(0, d.heightIn - 76) * 2.0), 2.85));
     const blkPower = Math.pow(clamp(blocker.attrs.block, 15, 99) / 100, 2.75);
     const heightBoost = Math.max(0, (blocker.heightIn || 78) - 82) * 0.004;
     const blkProb = clamp(blkPower * (zone === 'ra' ? 0.192 : 0.078) + heightBoost + (hasBadge(blocker, 'Rim Protector') ? 0.025 : 0), 0.008, 0.26);
     if (Math.random() < blkProb) {
+      // ~8% of rim blocks draw a bang-bang Goaltending whistle (classic NBA Coach's Challenge!)
+      const isCloseGoaltend = zone === 'ra' && Math.random() < 0.08;
+      if (isCloseGoaltend) {
+        const refAcc = session.crew?.crewAccuracy ?? 76;
+        const missRate = clamp(0.44 - (refAcc - 65) * 0.004, 0.24, 0.46);
+        const rTruth = Math.random();
+        const truth = rTruth < missRate ? 'wrong' : rTruth < missRate + 0.32 ? 'marginal' : 'correct';
+        const commitGoaltend = () => {
+          sLine.fgm += 1;
+          sLine.zones[zone][0] += 1;
+          addPoints(session, offSide, 2, sLine);
+          if (assisted) passerLine.ast += 1;
+          session.shots.push({ side: offSide, playerId: shooter.id, x: coords.x, y: coords.y, made: true, zone, q: session.quarter, pts: 2 });
+          logPbp(session, offSide, `GOALTENDING! ${blocker.name} caught ${shooter.lastName}'s layup on the way down — 2 pts awarded!`, 'make2');
+          advanceClock(session, possSec, true);
+        };
+        if (canTeamChallenge(session, defSide)) {
+          const play = buildChallengePrompt({
+            kind: 'goaltend',
+            affectedSide: defSide,
+            callLabel: 'Goaltending Violation',
+            description: `Close rim pin by ${blocker.name} on ${shooter.name} — ruled on the downward arc (+2 pts).`,
+            truth,
+            player: blocker,
+            official: session.crew?.members?.[1] || session.crew?.members?.[0] || null,
+            quarter: session.quarter,
+            clock: session.clock,
+            scoreDiff: session.homeScore - session.awayScore,
+          });
+          maybeOfferChallenge(
+            play,
+            () => {
+              // Overturned: clean block! Wipe 2 pts, award block + defensive rebound!
+              defBox[blocker.id].blk += 1;
+              sLine.hotStreak = Math.min(-1, sLine.hotStreak - 1);
+              session.shots.push({ side: offSide, playerId: shooter.id, x: coords.x, y: coords.y, made: false, zone, q: session.quarter, pts: 0 });
+              const rb = pickRebounder(defPlayers, false);
+              defBox[rb.id].dreb += 1; defBox[rb.id].reb += 1;
+              logPbp(session, defSide, `REVERSAL! Goaltending overturned — CLEAN BLOCK by ${blocker.name}, 2 points wiped off the board!`, 'block');
+              advanceClock(session, possSec, true);
+            },
+            commitGoaltend
+          );
+          return session;
+        }
+        commitGoaltend();
+        return session;
+      }
+
       defBox[blocker.id].blk += 1;
       sLine.hotStreak = Math.min(-1, sLine.hotStreak - 1);
       session.shots.push({ side: offSide, playerId: shooter.id, x: coords.x, y: coords.y, made: false, zone, q: session.quarter, pts: 0 });
@@ -1311,6 +1562,9 @@ export function finalizeSession(session) {
 }
 
 export function simToEnd(session) {
+  const prevInteractive = session.interactiveChallengeSide;
+  session.interactiveChallengeSide = null;
+  if (session.pendingChallenge) resolvePendingSimChallenge(session, false);
   let safety = 0;
   while (!session.done && safety < 520) {
     simPossession(session);
@@ -1320,16 +1574,21 @@ export function simToEnd(session) {
     if (session.homeScore === session.awayScore) session.homeScore += 2;
     finalizeSession(session);
   }
+  session.interactiveChallengeSide = prevInteractive;
   return session;
 }
 
 export function simQuarter(session) {
+  const prevInteractive = session.interactiveChallengeSide;
+  session.interactiveChallengeSide = null;
+  if (session.pendingChallenge) resolvePendingSimChallenge(session, false);
   const startQ = session.quarter;
   let safety = 0;
   while (!session.done && session.quarter === startQ && safety < 140) {
     simPossession(session);
     safety++;
   }
+  session.interactiveChallengeSide = prevInteractive;
   return session;
 }
 

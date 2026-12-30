@@ -1789,13 +1789,16 @@ export function BoxScoreModal({ game, league, onClose }) {
                 <span className="eyebrow text-gold" style={{ marginRight: 2 }}>Crew:</span>
                 {game.officiating.members.map(m => (
                   <span key={m.id} className={`tag ${m.id === game.officiating.chiefId ? 'tag-gold' : 'tag-info'}`} style={{ fontSize: 10.5 }}>
-                    {m.id === game.officiating.chiefId ? 'Chief ' : ''}#{m.number} {m.name} ({m.ovr})
+                    {m.id === game.officiating.chiefId ? 'Chief ' : ''}#{m.number} {m.name} ({m.grade || m.ovr})
                   </span>
                 ))}
               </div>
               <div className="row-wrap" style={{ gap: 10, fontSize: 11.5 }}>
                 <span>Acc <strong className="text-win">{game.officiating.totalChecks ? ((game.officiating.correctCalls / game.officiating.totalChecks) * 100).toFixed(1) : '—'}%</strong></span>
                 <span className="text-muted">Missed {game.officiating.missedCalls} · Soft {game.officiating.phantomCalls}</span>
+                {(game.officiating.challenges || 0) > 0 && (
+                  <span>Chal <strong>{game.officiating.overturned || 0}/{game.officiating.challenges}</strong> OVT</span>
+                )}
                 <span>T <strong>{game.officiating.techsCalled}</strong>{game.officiating.ejections > 0 ? ` · EJ ${game.officiating.ejections}` : ''}</span>
                 <HeatMeterButton heat={game.officiating.peakHeat} compact onClick={() => setShowHeat(true)} />
               </div>

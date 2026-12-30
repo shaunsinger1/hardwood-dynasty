@@ -100,6 +100,8 @@ export function emptyRefStats() {
     peakHeat: 0,
     escalations: 0, // games where heat >= 70
     controversies: 0, // late close-game blown/phantom calls triggering media drama
+    challengesAgainst: 0,
+    overturnedCalls: 0,
   };
 }
 
@@ -255,26 +257,43 @@ export function generateRefereePool(seasonYear = 2026, count = REF_COUNT) {
 
 export const PLAYOFF_REF_POOL_SIZE = 35;
 
-// Live officiating performance grade (A+ to D) based on season call accuracy, clutch accuracy, control & controversies
+export function scoreToLetterGrade(score) {
+  if (score >= 94) return 'A+';
+  if (score >= 89) return 'A';
+  if (score >= 85) return 'A-';
+  if (score >= 81) return 'B+';
+  if (score >= 76) return 'B';
+  if (score >= 72) return 'B-';
+  if (score >= 68) return 'C+';
+  if (score >= 63) return 'C';
+  if (score >= 59) return 'C-';
+  if (score >= 54) return 'D+';
+  if (score >= 50) return 'D';
+  if (score >= 46) return 'D-';
+  return 'F';
+}
+
+// Live officiating performance grade (A+ to F) based on season call accuracy, clutch accuracy, control, overturned calls & controversies
 export function calcRefGrade(ref) {
-  if (!ref) return { letter: 'B', score: 75, color: 'var(--accent-info)' };
+  if (!ref) return { letter: 'B', score: 76, color: 'var(--accent-info)' };
   const s = ref.seasonStats || {};
   const games = s.games || 0;
   if (games < 3 || (s.totalChecks || 0) < 20) {
     // Early season falls back to base OVR rating
-    const base = clamp(ref.ovr ?? 70, 50, 96);
-    const letter = base >= 86 ? 'A' : base >= 80 ? 'A-' : base >= 75 ? 'B+' : base >= 69 ? 'B' : base >= 63 ? 'C+' : 'C';
-    const color = base >= 80 ? 'var(--accent-gold)' : base >= 72 ? 'var(--accent-win)' : base >= 64 ? 'var(--accent-info)' : 'var(--accent-loss)';
-    return { letter, score: Math.round(base), color };
+    const base = Math.round(clamp(ref.ovr ?? 70, 35, 97));
+    const letter = scoreToLetterGrade(base);
+    const color = base >= 85 ? 'var(--accent-gold)' : base >= 72 ? 'var(--accent-win)' : base >= 59 ? 'var(--accent-info)' : 'var(--accent-loss)';
+    return { letter, score: base, color };
   }
   const acc = s.correctCalls / Math.max(1, s.totalChecks); // ~0.88..0.96
   const closeAcc = s.closeGameChecks >= 4 ? (s.closeGameCorrect / s.closeGameChecks) : acc;
   const escRate = (s.escalations || 0) / Math.max(1, games);
   const contRate = (s.controversies || 0) / Math.max(1, games);
-  const raw = 60 + (acc - 0.88) * 340 + (closeAcc - 0.88) * 140 - escRate * 28 - contRate * 34;
-  const score = Math.round(clamp(raw, 45, 99));
-  const letter = score >= 93 ? 'A+' : score >= 88 ? 'A' : score >= 84 ? 'A-' : score >= 79 ? 'B+' : score >= 73 ? 'B' : score >= 67 ? 'C+' : score >= 60 ? 'C' : 'D';
-  const color = score >= 84 ? 'var(--accent-gold)' : score >= 73 ? 'var(--accent-win)' : score >= 64 ? 'var(--accent-info)' : 'var(--accent-loss)';
+  const ovRate = (s.overturnedCalls || 0) / Math.max(1, games);
+  const raw = 60 + (acc - 0.88) * 340 + (closeAcc - 0.88) * 140 - escRate * 28 - contRate * 32 - ovRate * 16;
+  const score = Math.round(clamp(raw, 30, 99));
+  const letter = scoreToLetterGrade(score);
+  const color = score >= 85 ? 'var(--accent-gold)' : score >= 72 ? 'var(--accent-win)' : score >= 59 ? 'var(--accent-info)' : 'var(--accent-loss)';
   return { letter, score, color };
 }
 
@@ -416,9 +435,9 @@ export function assignRefereeCrew(refs, { isPlayoff = false, excludeIds = new Se
     heat: startHeat,
     peakHeat: startHeat,
     statsById: {
-      [chief.id]: { totalChecks: 0, correctCalls: 0, missedCalls: 0, phantomCalls: 0, foulsCalled: 0, homeFouls: 0, awayFouls: 0, techsCalled: 0, ejections: 0, flagrants: 0, closeGameChecks: 0, closeGameCorrect: 0, starFavorCalls: 0, grudgeCalls: 0, controversies: 0 },
-      [ref2.id]: { totalChecks: 0, correctCalls: 0, missedCalls: 0, phantomCalls: 0, foulsCalled: 0, homeFouls: 0, awayFouls: 0, techsCalled: 0, ejections: 0, flagrants: 0, closeGameChecks: 0, closeGameCorrect: 0, starFavorCalls: 0, grudgeCalls: 0, controversies: 0 },
-      [ref3.id]: { totalChecks: 0, correctCalls: 0, missedCalls: 0, phantomCalls: 0, foulsCalled: 0, homeFouls: 0, awayFouls: 0, techsCalled: 0, ejections: 0, flagrants: 0, closeGameChecks: 0, closeGameCorrect: 0, starFavorCalls: 0, grudgeCalls: 0, controversies: 0 },
+      [chief.id]: { totalChecks: 0, correctCalls: 0, missedCalls: 0, phantomCalls: 0, foulsCalled: 0, homeFouls: 0, awayFouls: 0, techsCalled: 0, ejections: 0, flagrants: 0, closeGameChecks: 0, closeGameCorrect: 0, starFavorCalls: 0, grudgeCalls: 0, controversies: 0, challengesAgainst: 0, overturnedCalls: 0 },
+      [ref2.id]: { totalChecks: 0, correctCalls: 0, missedCalls: 0, phantomCalls: 0, foulsCalled: 0, homeFouls: 0, awayFouls: 0, techsCalled: 0, ejections: 0, flagrants: 0, closeGameChecks: 0, closeGameCorrect: 0, starFavorCalls: 0, grudgeCalls: 0, controversies: 0, challengesAgainst: 0, overturnedCalls: 0 },
+      [ref3.id]: { totalChecks: 0, correctCalls: 0, missedCalls: 0, phantomCalls: 0, foulsCalled: 0, homeFouls: 0, awayFouls: 0, techsCalled: 0, ejections: 0, flagrants: 0, closeGameChecks: 0, closeGameCorrect: 0, starFavorCalls: 0, grudgeCalls: 0, controversies: 0, challengesAgainst: 0, overturnedCalls: 0 },
     },
     grudgeEvents: [], // [{ refId, entityId, label, delta }]
     controversies: [], // [{ officialName, kind, q, clock, text }]
@@ -708,7 +727,7 @@ export function commitCrewStats(league, crew, { isPlayoff = false, homeTeam = nu
           'totalChecks', 'correctCalls', 'missedCalls', 'phantomCalls',
           'foulsCalled', 'homeFouls', 'awayFouls', 'techsCalled',
           'ejections', 'flagrants', 'closeGameChecks', 'closeGameCorrect',
-          'starFavorCalls', 'grudgeCalls', 'controversies',
+          'starFavorCalls', 'grudgeCalls', 'controversies', 'challengesAgainst', 'overturnedCalls',
         ]) {
           bucket[k] = (bucket[k] || 0) + (gs[k] || 0);
         }
@@ -758,10 +777,20 @@ export function commitCrewStats(league, crew, { isPlayoff = false, homeTeam = nu
   }
 }
 
+// Record a Coach's Challenge review against an official on the crew
+export function recordCrewChallengeOutcome(crew, officialId = null, overturned = false) {
+  if (!crew?.statsById) return;
+  const targetId = (officialId && crew.statsById[officialId]) ? officialId : crew.chiefId;
+  const st = crew.statsById[targetId];
+  if (!st) return;
+  st.challengesAgainst = (st.challengesAgainst || 0) + 1;
+  if (overturned) st.overturnedCalls = (st.overturnedCalls || 0) + 1;
+}
+
 // Compact summary saved on game / gameArchive for box score viewing
 export function summarizeCrewForArchive(crew) {
   if (!crew) return null;
-  let totalChecks = 0, correct = 0, missed = 0, phantom = 0, techs = 0, ejections = 0, fouls = 0;
+  let totalChecks = 0, correct = 0, missed = 0, phantom = 0, techs = 0, ejections = 0, fouls = 0, challenges = 0, overturned = 0;
   for (const st of Object.values(crew.statsById || {})) {
     totalChecks += st.totalChecks || 0;
     correct += st.correctCalls || 0;
@@ -770,6 +799,8 @@ export function summarizeCrewForArchive(crew) {
     techs += st.techsCalled || 0;
     ejections += st.ejections || 0;
     fouls += st.foulsCalled || 0;
+    challenges += st.challengesAgainst || 0;
+    overturned += st.overturnedCalls || 0;
   }
   return {
     members: crew.members.map(m => ({ id: m.id, name: m.name, number: m.number, tier: m.tier, ovr: m.ovr, role: m.role })),
@@ -786,6 +817,8 @@ export function summarizeCrewForArchive(crew) {
     foulsCalled: fouls,
     techsCalled: techs,
     ejections,
+    challenges,
+    overturned,
   };
 }
 
@@ -895,3 +928,220 @@ export function progressRefereesOffseason(league) {
   league.referees = survivors;
   return log;
 }
+
+// =========================================================================
+// NBA COACH'S CHALLENGE ENGINE (Exact NBA Rules + Subtle Non-Obvious Clues)
+// Reviewable: Called Personal Foul, Block/Charge, Out-of-Bounds, Goaltending
+// Rules:
+//   - Must have a timeout remaining to initiate a challenge.
+//   - Start with 1 challenge.
+//   - If 1st challenge is SUCCESSFUL -> KEEP timeout + EARN a 2nd challenge.
+//   - If 2nd challenge is SUCCESSFUL -> LOSE timeout + 0 challenges left.
+//   - If ANY challenge is UNSUCCESSFUL -> LOSE timeout + 0 challenges left.
+//   - Overturn requires "clear and conclusive evidence" at Replay Center.
+// =========================================================================
+
+export function createInitialChallenges() {
+  return {
+    home: { left: 1, used: 0, won: 0 },
+    away: { left: 1, used: 0, won: 0 },
+  };
+}
+
+export function canTeamChallenge(session, side) {
+  if (!session || !['home', 'away'].includes(side)) return false;
+  const ch = session.challenges?.[side];
+  const to = session.timeouts?.[side] ?? 0;
+  return Boolean(ch && ch.left > 0 && to > 0);
+}
+
+// Generate realistic, subtle, non-obvious on-court clue (NEVER spoils ground truth!)
+export function buildChallengePrompt({
+  kind = 'foul', // 'foul' | 'block_charge' | 'oob' | 'goaltend'
+  affectedSide,  // team hurt by the call (who can challenge)
+  callLabel,
+  description,
+  truth = 'marginal', // 'wrong' | 'marginal' | 'correct' (HIDDEN from user UI!)
+  player = null,
+  official = null,
+  quarter = 1,
+  clock = 720,
+  scoreDiff = 0,
+  meta = {},
+}) {
+  const iq = player?.personality?.bballIq ?? 70;
+  const temp = player?.personality?.temperament ?? 50;
+  const pName = player?.lastName || player?.name || 'Player';
+
+  // Imperfect human signal: high-IQ calm player is more trustworthy; hothead often insists even when wrong
+  let playerSignal = 'unsure'; // 'strong_twirl' | 'mild_protest' | 'hesitant'
+  if (truth === 'wrong') {
+    const readChance = clamp(0.58 + (iq - 65) * 0.008, 0.45, 0.84);
+    playerSignal = Math.random() < readChance ? 'strong_twirl' : 'mild_protest';
+  } else if (truth === 'marginal') {
+    const twirlChance = clamp(0.36 + (temp - 50) * 0.006, 0.22, 0.62);
+    playerSignal = Math.random() < twirlChance ? 'strong_twirl' : (Math.random() < 0.6 ? 'mild_protest' : 'hesitant');
+  } else {
+    // Ref actually got it right — hotheads STILL protest; calm high-IQ players admit it
+    const falseTwirl = clamp(0.18 + (temp - 55) * 0.011 - (iq - 70) * 0.006, 0.06, 0.62);
+    playerSignal = Math.random() < falseTwirl ? 'strong_twirl' : (Math.random() < 0.4 ? 'mild_protest' : 'hesitant');
+  }
+
+  let clue;
+  if (playerSignal === 'strong_twirl') {
+    clue = kind === 'oob'
+      ? `${pName} immediately twirls his finger toward the bench — insists it went off the opponent last.`
+      : kind === 'goaltend'
+        ? `${pName} adamantly twirls his finger — swears he pinned it on the way up.`
+        : kind === 'block_charge'
+          ? `${pName} fiercely signals for a review — believes feet were set outside the restricted area.`
+          : `${pName} immediately twirls his finger for a challenge — insists contact was clean/marginal.`;
+  } else if (playerSignal === 'mild_protest') {
+    clue = `Bang-bang angle at full speed — ${pName} is lobbying the ref while video assistants scramble for a slow-mo look.`;
+  } else {
+    clue = `Tough bang-bang play — ${pName} glances toward the bench without pushing hard; video room says it's razor-close.`;
+  }
+
+  return {
+    id: `ch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    kind,
+    affectedSide,
+    callLabel,
+    description,
+    clue,
+    truth, // internal only — UI must NEVER display this before replay finishes!
+    playerId: player?.id || null,
+    playerName: player?.name || null,
+    officialId: official?.id || null,
+    officialName: official?.name || 'Official',
+    quarter,
+    clock,
+    scoreDiff,
+    meta,
+  };
+}
+
+// Secaucus Replay Center "Clear and Conclusive Evidence" review
+export function evaluateReplayCenter(truth = 'marginal') {
+  if (truth === 'wrong') {
+    // Genuinely blown call — overturned ~86% of the time (14% too inconclusive to overturn)
+    const overturned = Math.random() < 0.86;
+    return {
+      overturned,
+      reason: overturned
+        ? 'Clear & conclusive video evidence shows the call on the floor was incorrect.'
+        : 'Call stands — camera angles are inconclusive to overturn under NBA replay standard.',
+    };
+  }
+  if (truth === 'marginal') {
+    // Razor-close 50/50 play — call stands ~85% of the time
+    const overturned = Math.random() < 0.15;
+    return {
+      overturned,
+      reason: overturned
+        ? 'Slow-motion replay shows clean/marginal contact — call overturned.'
+        : 'Call stands — marginal contact confirmed on replay; not enough to overturn.',
+    };
+  }
+  // Ref got it right — upheld 98% of the time
+  const overturned = Math.random() < 0.02;
+  return {
+    overturned,
+    reason: overturned
+      ? 'Replay spots a subtle angle shift — call surprisingly overturned.'
+      : 'Call confirmed — replay clearly upholds the official\'s ruling on the floor.',
+  };
+}
+
+// Apply exact NBA challenge accounting (timeout retention, 2nd challenge grant, ref stats, Heat)
+export function resolveChallengeRules(session, side, play) {
+  if (!canTeamChallenge(session, side) || !play) return { ok: false };
+  const ch = session.challenges[side];
+  ch.used += 1;
+  const isFirst = ch.used === 1;
+
+  const review = evaluateReplayCenter(play.truth);
+  const overturned = review.overturned;
+
+  let keptTimeout = false;
+  let earnedSecond = false;
+  if (overturned) {
+    ch.won += 1;
+    if (isFirst) {
+      // NBA Rule: Winning 1st challenge retains timeout AND grants a 2nd challenge!
+      keptTimeout = true;
+      earnedSecond = true;
+      ch.left = 1;
+    } else {
+      // NBA Rule: Winning 2nd challenge STILL costs the timeout and ends challenges for the game
+      session.timeouts[side] = Math.max(0, (session.timeouts[side] || 1) - 1);
+      ch.left = 0;
+    }
+  } else {
+    // Unsuccessful challenge loses timeout and forfeits remaining challenges
+    session.timeouts[side] = Math.max(0, (session.timeouts[side] || 1) - 1);
+    ch.left = 0;
+  }
+
+  recordCrewChallengeOutcome(session.crew, play.officialId, overturned);
+  if (session.crew) {
+    tickCrewHeat(session.crew, overturned ? -4 : 3);
+    session.heat = session.crew.heat;
+  }
+
+  return {
+    ok: true,
+    overturned,
+    isFirst,
+    keptTimeout,
+    earnedSecond,
+    reason: review.reason,
+    timeoutsLeft: session.timeouts[side],
+    challengesLeft: ch.left,
+  };
+}
+
+// Realistic AI Coach Challenge decision (~1.0-1.3 challenges/game across both teams, ~50% success rate)
+export function shouldAIChallenge(session, side, play) {
+  if (!canTeamChallenge(session, side) || !play) return false;
+  const q = session.quarter || 1;
+  const clock = session.clock ?? 720;
+  const diff = Math.abs((session.homeScore || 0) - (session.awayScore || 0));
+  const ch = session.challenges[side];
+  const timeoutsLeft = session.timeouts?.[side] ?? 0;
+
+  // Save timeout if dangerously low unless crunch time
+  if (timeoutsLeft <= 1 && !(q >= 4 && clock <= 150 && diff <= 6)) return false;
+
+  // Leverage weight (coaches rarely burn a challenge in Q1 unless foul trouble or obvious wrong call)
+  const playerPF = play.meta?.foulerPf ?? 0;
+  const highLeverage =
+    (q >= 4 && diff <= 10) ||
+    (q === 3 && diff <= 12) ||
+    playerPF >= 4 ||
+    play.kind === 'goaltend' ||
+    (play.meta?.fts === 3);
+
+  if (q === 1 && !highLeverage) return false;
+  if (diff >= 18 && q >= 4) return false;
+
+  const team = side === 'home' ? session.homeTeam : session.awayTeam;
+  const coachIq = ((team?.coach?.offRating ?? 75) + (team?.coach?.defRating ?? 75)) / 2;
+  const skillEdge = (coachIq - 72) * 0.004;
+
+  // AI has imperfect video-coordinator intel (matches real NBA ~50-54% win rate!)
+  let prob = 0;
+  if (play.truth === 'wrong') {
+    prob = (highLeverage ? 0.56 : 0.24) + skillEdge;
+  } else if (play.truth === 'marginal') {
+    prob = (highLeverage ? 0.14 : 0.04) - skillEdge * 0.5;
+  } else {
+    prob = highLeverage ? 0.035 : 0.008;
+  }
+
+  // Slightly more conservative on 2nd challenge since it ALWAYS costs a timeout
+  if (ch.used >= 1) prob *= 0.65;
+
+  return Math.random() < clamp(prob, 0, 0.72);
+}
+

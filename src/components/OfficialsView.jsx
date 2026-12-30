@@ -326,6 +326,7 @@ export default function OfficialsView({ league }) {
                   <div className="kpi"><div className="kpi-label">Techs / Ejections</div><div className="kpi-value">{selStats.techsCalled} <span className="text-muted" style={{ fontSize: 14 }}>/ {selStats.ejections}</span></div><div className="kpi-sub">Flagrants: {selStats.flagrants}</div></div>
                   <div className="kpi"><div className="kpi-label">Home / Away Fouls</div><div className="kpi-value">{selStats.homeFouls} <span className="text-muted" style={{ fontSize: 14 }}>/ {selStats.awayFouls}</span></div><div className="kpi-sub">{selStats.games ? `${(selStats.foulsCalled / selStats.games).toFixed(1)}/gm` : '—'}</div></div>
                   <div className="kpi"><div className="kpi-label">Avg / Peak Heat</div><div className="kpi-value text-gold">{selStats.games ? Math.round(selStats.heatSum / selStats.games) : 0} <span className="text-muted" style={{ fontSize: 14 }}>/ {selStats.peakHeat}</span></div><div className="kpi-sub">{selStats.escalations} games ≥ 70</div></div>
+                  <div className="kpi"><div className="kpi-label">Challenges (OVT)</div><div className="kpi-value">{selStats.challengesAgainst || 0} <span className="text-loss" style={{ fontSize: 14 }}>({selStats.overturnedCalls || 0})</span></div><div className="kpi-sub">{selStats.challengesAgainst ? `${Math.round(((selStats.overturnedCalls || 0) / selStats.challengesAgainst) * 100)}% overturned` : 'No reviews yet'}</div></div>
                 </div>
               </div>
 

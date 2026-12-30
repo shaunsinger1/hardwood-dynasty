@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Play, Pause, FastForward, Volume2, VolumeX, ArrowLeft, Zap, SlidersHorizontal, Gamepad2,
-  BookOpen, CheckCircle2, Circle, GraduationCap, Camera, Flame, Timer,
+  BookOpen, CheckCircle2, Circle, GraduationCap, Camera, Flame, Timer, Flag, Video, X,
 } from 'lucide-react';
 import { CourtEngine, PLAY_NAMES, CAMERA_ANGLES, loadCameraConfig } from '../game/courtEngine.js';
 import {
   simPossession, simQuarter, simToEnd, finalizeSession,
   getSessionHeat, setSessionStance, callSessionTimeout, adjustHeatForSub,
+  resolvePendingSimChallenge,
 } from '../game/simEngine.js';
 import { HEAT_STANCES } from '../game/heatRivalryEngine.js';
 import { sfx } from '../game/soundEngine.js';
@@ -58,6 +59,7 @@ export function LiveGameView({
   onFinish,
   onExitWithoutSave,
 }) {
+  const initSide = userSide === 'away' ? 'away' : 'home';
   const [mode, setMode] = useState(initialMode);
   const [hud, setHud] = useState({
     homeScore: session.homeScore,
@@ -73,8 +75,11 @@ export function LiveGameView({
     controlledTurbo: 100,
     hasBall: false,
     heat: getSessionHeat(session),
-    stance: session.stances?.[userSide === 'away' ? 'away' : 'home'] || 'normal',
-    timeoutsLeft: session.timeouts?.[userSide === 'away' ? 'away' : 'home'] ?? 7,
+    stance: session.stances?.[initSide] || 'normal',
+    timeoutsLeft: session.timeouts?.[initSide] ?? 7,
+    challengesLeft: session.challenges?.[initSide]?.left ?? 1,
+    pendingChallenge: session.pendingChallenge?.play || null,
+    lastChallengeResult: session.lastChallengeResult || null,
     lastPbp: session.pbp[0]?.text || 'Tip-off ready!',
   });
   const [simRunning, setSimRunning] = useState(initialMode === 'simcast');
@@ -84,6 +89,7 @@ export function LiveGameView({
   const [showControllerSetup, setShowControllerSetup] = useState(false);
   const [showControlsGuide, setShowControlsGuide] = useState(false);
   const [confirmAction, setConfirmAction] = useState(null);
+  const [dismissedVerdictAt, setDismissedVerdictAt] = useState(null);
   const [tutDone, setTutDone] = useState({});
   const [showTutorialPanel, setShowTutorialPanel] = useState(isTutorial);
   const [touchMode, setTouchMode] = useState(() => getTouchControlsMode());
@@ -109,6 +115,7 @@ export function LiveGameView({
   // Mount live 5v5 Canvas engine when mode === 'play'
   useEffect(() => {
     if (mode !== 'play' || !canvasRef.current) return;
+    session.interactiveChallengeSide = null;
     if (session.done) {
       setHud(h => ({ ...h, ended: true, homeScore: session.homeScore, awayScore: session.awayScore }));
       return;
@@ -138,11 +145,33 @@ export function LiveGameView({
     };
   }, [mode, session, userSide, quarterMinutes, difficulty, isTutorial]);
 
+  // Enable interactive Coach's Challenge prompts while watching Simcast
+  useEffect(() => {
+    if (mode === 'simcast' && userSide !== 'spectate') {
+      session.interactiveChallengeSide = userSide;
+    } else {
+      session.interactiveChallengeSide = null;
+    }
+    return () => {
+      session.interactiveChallengeSide = null;
+    };
+  }, [mode, session, userSide]);
+
+  // Auto-dismiss Replay Center verdict banner after 5.5s
+  const latestVerdictAt = hud.lastChallengeResult?.at || session.lastChallengeResult?.at || null;
+  useEffect(() => {
+    if (!latestVerdictAt) return;
+    const t = setTimeout(() => setDismissedVerdictAt(latestVerdictAt), 5500);
+    return () => clearTimeout(t);
+  }, [latestVerdictAt]);
+
   // Simcast auto-possession loop when mode === 'simcast'
   useEffect(() => {
     if (mode !== 'simcast' || !simRunning || session.done) return;
     const ms = simSpeed === 4 ? 140 : simSpeed === 2 ? 320 : 680;
+    const uSide = userSide === 'away' ? 'away' : 'home';
     const timer = setInterval(() => {
+      if (session.pendingChallenge) return; // pause automatically until user decides on Coach's Challenge!
       simPossession(session);
       setHud(h => ({
         ...h,
@@ -153,7 +182,10 @@ export function LiveGameView({
         possession: session.possession,
         ended: session.done,
         heat: getSessionHeat(session),
-        timeoutsLeft: session.timeouts?.[userSide === 'away' ? 'away' : 'home'] ?? h.timeoutsLeft,
+        timeoutsLeft: session.timeouts?.[uSide] ?? h.timeoutsLeft,
+        challengesLeft: session.challenges?.[uSide]?.left ?? 0,
+        pendingChallenge: session.pendingChallenge?.play || null,
+        lastChallengeResult: session.lastChallengeResult || null,
         lastPbp: session.pbp[0]?.text || '',
       }));
       forceTick(n => n + 1);
@@ -162,8 +194,36 @@ export function LiveGameView({
     return () => clearInterval(timer);
   }, [mode, simRunning, simSpeed, session, userSide]);
 
+  const handleResolveChallenge = (accept) => {
+    const uSide = userSide === 'away' ? 'away' : 'home';
+    if (engineRef.current?.pendingChallenge) {
+      engineRef.current.resolveLiveChallenge(accept);
+      forceTick(n => n + 1);
+      return;
+    }
+    if (session.pendingChallenge) {
+      resolvePendingSimChallenge(session, accept);
+      setHud(h => ({
+        ...h,
+        homeScore: session.homeScore,
+        awayScore: session.awayScore,
+        quarter: session.quarter,
+        clockSec: session.clock,
+        possession: session.possession,
+        heat: getSessionHeat(session),
+        timeoutsLeft: session.timeouts?.[uSide] ?? h.timeoutsLeft,
+        challengesLeft: session.challenges?.[uSide]?.left ?? 0,
+        pendingChallenge: null,
+        lastChallengeResult: session.lastChallengeResult || null,
+        lastPbp: session.pbp[0]?.text || '',
+      }));
+      forceTick(n => n + 1);
+    }
+  };
+
   const handleSimRest = () => {
     if (engineRef.current) {
+      if (engineRef.current.pendingChallenge) engineRef.current.resolveLiveChallenge(false);
       engineRef.current.destroy();
       engineRef.current = null;
     }
@@ -177,6 +237,7 @@ export function LiveGameView({
       quarter: session.quarter,
       clockSec: 0,
       heat: getSessionHeat(session),
+      pendingChallenge: null,
       ended: true,
     }));
     forceTick(n => n + 1);
@@ -184,6 +245,7 @@ export function LiveGameView({
 
   const handleSimQuarter = () => {
     simQuarter(session);
+    const uSide = userSide === 'away' ? 'away' : 'home';
     setHud(h => ({
       ...h,
       homeScore: session.homeScore,
@@ -191,6 +253,9 @@ export function LiveGameView({
       quarter: session.quarter,
       clockSec: session.clock,
       heat: getSessionHeat(session),
+      timeoutsLeft: session.timeouts?.[uSide] ?? h.timeoutsLeft,
+      challengesLeft: session.challenges?.[uSide]?.left ?? 0,
+      pendingChallenge: null,
       ended: session.done,
       lastPbp: session.pbp[0]?.text || '',
     }));
@@ -198,6 +263,7 @@ export function LiveGameView({
   };
 
   const handleJumpIn = () => {
+    if (session.pendingChallenge) resolvePendingSimChallenge(session, false);
     setSimRunning(false);
     setMode('play');
   };
@@ -242,6 +308,10 @@ export function LiveGameView({
   const liveHeat = getSessionHeat(session);
   const myStance = session.stances?.[mySide] || 'normal';
   const myTimeouts = session.timeouts?.[mySide] ?? 7;
+  const myChallenges = session.challenges?.[mySide] || { left: 0, used: 0, won: 0 };
+  const activeChallenge = !hud.ended ? (hud.pendingChallenge || session.pendingChallenge?.play || null) : null;
+  const latestVerdict = hud.lastChallengeResult || session.lastChallengeResult || null;
+  const activeVerdict = !hud.ended && !activeChallenge && latestVerdict && latestVerdict.at !== dismissedVerdictAt ? latestVerdict : null;
 
   return (
     <div className={`live-game-root ${mode === 'play' && !hud.ended ? 'live-play-mode' : ''}`}>
@@ -297,6 +367,15 @@ export function LiveGameView({
                 setShowHeatModal(true);
               }}
             />
+            {!hud.ended && userSide !== 'spectate' && (
+              <span
+                className={`tag ${myChallenges.left > 0 && myTimeouts > 0 ? 'tag-gold' : 'tag-muted'}`}
+                style={{ fontSize: 10.5, padding: '2px 7px', gap: 4 }}
+                title={`Coach's Challenges left: ${myChallenges.left} (Won ${myChallenges.won}/${myChallenges.used}) · Timeouts: ${myTimeouts}`}
+              >
+                <Flag size={10} /> CHAL {myChallenges.left}
+              </span>
+            )}
           </div>
           <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 3 }}>
             {session.dynamicAdjust[mySide]?.label ? `AI: ${session.dynamicAdjust[mySide].label}` : (home.arena || 'Live Broadcast')}
@@ -838,6 +917,149 @@ export function LiveGameView({
           liveSession={session}
           onClose={() => setShowHeatModal(false)}
         />
+      )}
+
+      {/* NBA Coach's Challenge Prompt (subtle, non-obvious bench/player read — never reveals ground truth) */}
+      {activeChallenge && (
+        <div
+          className="modal-backdrop"
+          style={{ zIndex: 45, background: 'rgba(6, 10, 16, 0.72)' }}
+          onClick={e => e.stopPropagation()}
+        >
+          <div
+            className="modal-card narrow"
+            style={{
+              maxWidth: 460,
+              border: '1.5px solid rgba(229, 163, 67, 0.7)',
+              boxShadow: '0 18px 48px rgba(0,0,0,0.65)',
+            }}
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="panel-header" style={{ background: 'rgba(229, 163, 67, 0.10)' }}>
+              <div className="row" style={{ gap: 8 }}>
+                <Flag size={16} className="text-gold" />
+                <div>
+                  <div className="panel-title" style={{ fontSize: 16 }}>NBA Coach&apos;s Challenge</div>
+                  <div className="text-muted" style={{ fontSize: 11 }}>
+                    {qLabel} · {fmtClock(activeChallenge.clock ?? hud.clockSec)} · Ruling by {activeChallenge.officialName || 'Official'}
+                  </div>
+                </div>
+              </div>
+              <span className="tag tag-gold" style={{ fontSize: 10.5 }}>{activeChallenge.callLabel}</span>
+            </div>
+
+            <div className="panel-pad stack-md">
+              <div style={{ fontSize: 14, fontWeight: 600, lineHeight: 1.4 }}>
+                {activeChallenge.description}
+              </div>
+
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 9,
+                  background: 'var(--bg-elevated)',
+                  borderLeft: '3px solid var(--accent-gold)',
+                  fontSize: 12.5,
+                  color: 'var(--text-secondary)',
+                  lineHeight: 1.45,
+                }}
+              >
+                <div className="eyebrow text-gold" style={{ marginBottom: 3, fontSize: 10 }}>Sideline &amp; Bench Read</div>
+                {activeChallenge.clue}
+              </div>
+
+              <div className="row-between row-wrap" style={{ gap: 8, fontSize: 11.5 }}>
+                <div className="row" style={{ gap: 6 }}>
+                  <span className="tag tag-gold">Challenges Left: {myChallenges.left}</span>
+                  <span className="tag tag-info">Timeouts: {myTimeouts}</span>
+                </div>
+                <span className="text-muted" style={{ fontSize: 10.5 }}>Secaucus Replay Standard</span>
+              </div>
+
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                {myChallenges.used === 0
+                  ? 'NBA Rule: Win your 1st challenge to retain your timeout and earn a 2nd challenge. An unsuccessful challenge costs a timeout.'
+                  : 'NBA Rule (2nd Challenge): Even if overturned, a 2nd challenge still deducts a timeout and ends your challenges for the game.'}
+              </div>
+
+              <div className="row" style={{ gap: 10, justifyContent: 'flex-end', marginTop: 2 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => handleResolveChallenge(false)}
+                >
+                  Let Play Continue
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => handleResolveChallenge(true)}
+                >
+                  <Video size={14} /> Challenge Call
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Secaucus Replay Center Verdict Toast */}
+      {activeVerdict && (
+        <div
+          style={{
+            position: 'fixed',
+            top: 66,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 44,
+            width: 'min(92vw, 480px)',
+            background: 'rgba(13, 17, 24, 0.96)',
+            backdropFilter: 'blur(10px)',
+            border: `1.5px solid ${activeVerdict.overturned ? 'rgba(53, 196, 122, 0.75)' : 'rgba(227, 93, 86, 0.75)'}`,
+            borderRadius: 12,
+            padding: '10px 14px',
+            boxShadow: '0 12px 32px rgba(0,0,0,0.55)',
+          }}
+        >
+          <div className="row-between" style={{ gap: 8, marginBottom: 4 }}>
+            <div className="row" style={{ gap: 7 }}>
+              <Video size={15} className={activeVerdict.overturned ? 'text-win' : 'text-loss'} />
+              <span
+                className="font-display"
+                style={{
+                  fontSize: 16,
+                  fontWeight: 800,
+                  letterSpacing: 0.6,
+                  color: activeVerdict.overturned ? 'var(--accent-win)' : 'var(--accent-loss)',
+                }}
+              >
+                REPLAY CENTER · {activeVerdict.overturned ? 'CALL OVERTURNED!' : 'CALL STANDS'}
+              </span>
+              {activeVerdict.teamAbbr && (
+                <span className="tag tag-info" style={{ fontSize: 10 }}>{activeVerdict.teamAbbr}</span>
+              )}
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              style={{ padding: 2 }}
+              onClick={() => setDismissedVerdictAt(activeVerdict.at)}
+              aria-label="Dismiss replay verdict"
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--text-primary)', lineHeight: 1.35 }}>
+            {activeVerdict.reason}
+          </div>
+          <div className="text-muted" style={{ fontSize: 11, marginTop: 4 }}>
+            {activeVerdict.overturned
+              ? (activeVerdict.earnedSecond
+                ? 'Timeout retained · 2nd Coach\'s Challenge earned!'
+                : `2nd challenge won · Timeout charged (${activeVerdict.timeoutsLeft} TO left).`)
+              : `Unsuccessful challenge · Charged a timeout (${activeVerdict.timeoutsLeft} TO left).`}
+          </div>
+        </div>
       )}
     </div>
   );

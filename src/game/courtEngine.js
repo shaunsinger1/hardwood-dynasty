@@ -7,7 +7,10 @@ import { clamp, rand } from './playerGen.js';
 import {
   finalizeSession, getSessionHeat, bumpSessionHeat, setSessionStance, callSessionTimeout,
 } from './simEngine.js';
-import { evaluateContactCall, recordCrewInfraction } from './refereeEngine.js';
+import {
+  evaluateContactCall, recordCrewInfraction,
+  canTeamChallenge, buildChallengePrompt, resolveChallengeRules, shouldAIChallenge,
+} from './refereeEngine.js';
 import {
   getStanceDef, getChippinessShootMod, rollHeatEscalation, maybeVeteranCalmDown,
 } from './heatRivalryEngine.js';
@@ -143,6 +146,7 @@ export class CourtEngine {
     this.onQuarterEnd = options.onQuarterEnd || (() => {});
 
     this.paused = false;
+    this.pendingChallenge = null;
     this.rafId = null;
     this.lastTime = 0;
     this.hudTimer = 0;
@@ -891,6 +895,7 @@ export class CourtEngine {
   }
 
   togglePause() {
+    if (this.pendingChallenge) return;
     this.paused = !this.paused;
     this.emitHUD();
   }
@@ -988,7 +993,7 @@ export class CourtEngine {
     const loop = (now) => {
       const dt = Math.min(0.05, (now - this.lastTime) / 1000);
       this.lastTime = now;
-      if (!this.paused) this.update(dt);
+      if (!this.paused && !this.pendingChallenge) this.update(dt);
       this.render();
       this.rafId = requestAnimationFrame(loop);
     };
@@ -1247,18 +1252,63 @@ export class CourtEngine {
 
     if (blockedBy) {
       const bLine = this.session.box[blockedBy.side][blockedBy.id];
-      if (bLine) bLine.blk += 1;
-      if (line) { line.fga += 1; line.zones[zone][1] += 1; }
-      this.ball.state = 'loose';
-      this.ball.holderId = null;
-      this.ball.vx = (atkRight ? -1 : 1) * rand(14, 22);
-      this.ball.vy = rand(-14, 14);
-      this.ball.z = 5;
-      this.ball.vz = 8;
-      this.addFloat(blockedBy.x, blockedBy.y - 2, 'BLOCKED!', '#e35d56', 1.25);
-      sfx.rimClank();
-      this.recordShotCoord(shooter, zone, false, 0);
-      this.logPlay(blockedBy.side, `${blockedBy.player.name} rejects ${shooter.player.lastName}!`, 'block');
+      const isCloseGoaltendWhistle = (zone === 'ra' || zone === 'paint') && Math.random() < 0.14;
+      const commitCleanBlock = (isOverturned = false) => {
+        if (bLine) bLine.blk += 1;
+        if (line) { line.fga += 1; line.zones[zone][1] += 1; }
+        this.recordShotCoord(shooter, zone, false, 0);
+        if (isOverturned) {
+          this.addFloat(blockedBy.x, blockedBy.y - 2.4, 'OVERTURNED · CLEAN BLOCK!', '#35c47a', 1.45);
+          this.logPlay(blockedBy.side, `OVERTURNED! ${blockedBy.player.name}'s rejection of ${shooter.player.lastName} was clean — ${blockedBy.side === 'home' ? this.session.homeTeam.abbr : this.session.awayTeam.abbr} ball!`, 'block');
+          const spot = this.computeNBAInboundSpot('foul', blockedBy.x, blockedBy.y, blockedBy.side);
+          this.setupPossession(blockedBy.side, false, spot);
+          this.inboundTimer = 0.45;
+        } else {
+          this.ball.state = 'loose';
+          this.ball.holderId = null;
+          this.ball.vx = (atkRight ? -1 : 1) * rand(14, 22);
+          this.ball.vy = rand(-14, 14);
+          this.ball.z = 5;
+          this.ball.vz = 8;
+          this.addFloat(blockedBy.x, blockedBy.y - 2, 'BLOCKED!', '#e35d56', 1.25);
+          sfx.rimClank();
+          this.logPlay(blockedBy.side, `${blockedBy.player.name} rejects ${shooter.player.lastName}!`, 'block');
+        }
+      };
+      if (isCloseGoaltendWhistle) {
+        const gtTruth = Math.random() < 0.52 ? 'wrong' : Math.random() < 0.72 ? 'marginal' : 'correct';
+        const gtPlay = buildChallengePrompt({
+          kind: 'goaltend',
+          affectedSide: blockedBy.side,
+          callLabel: 'Goaltending Violation',
+          description: `Goaltending called on ${blockedBy.player.name}'s rim contest of ${shooter.player.lastName} (+2 PTS).`,
+          truth: gtTruth,
+          player: blockedBy.player,
+          official: this.session.crew?.members?.[0] || null,
+          quarter: this.session.quarter,
+          clock: Math.floor(this.liveQuarterClock),
+          scoreDiff: this.session.homeScore - this.session.awayScore,
+        });
+        this.offerLiveChallenge(
+          gtPlay,
+          () => commitCleanBlock(true),
+          () => {
+            if (line) {
+              line.fga += 1; line.fgm += 1; line.pts += 2;
+              line.zones[zone][0] += 1; line.zones[zone][1] += 1;
+            }
+            this.awardLivePoints(shooter.side, 2);
+            this.recordShotCoord(shooter, zone, true, 2);
+            this.addFloat(blockedBy.x, blockedBy.y - 2.4, 'GOALTENDING! +2', '#e5a343', 1.4);
+            this.logPlay(shooter.side, `GOALTENDING! ${blockedBy.player.name} caught the shot on the way down — 2 pts for ${shooter.player.name}!`, 'make2');
+            const spot = this.computeNBAInboundSpot('made_basket', hx, hy, blockedBy.side);
+            this.setupPossession(blockedBy.side, false, spot);
+            this.inboundTimer = 0.45;
+          },
+        );
+        return;
+      }
+      commitCleanBlock(false);
       return;
     }
 
@@ -1309,34 +1359,100 @@ export class CourtEngine {
       const isHardFoul = Math.random() < hardFoulChance;
       const andOneMult = isHardFoul ? 0.10 : 0.62;
       const madeAndOne = Math.random() < finalProb * andOneMult;
-      if (isHardFoul) {
-        shooter.turbo = Math.max(0, shooter.turbo - 14);
-        closestDef.turbo = Math.max(0, closestDef.turbo - 14);
-        closestDef.stunTimer = Math.max(closestDef.stunTimer || 0, 0.50);
-        if (line) line.hotStreak = Math.min(0, (line.hotStreak || 0) - 1);
-        bumpSessionHeat(this.session, 6.5);
-      } else {
-        closestDef.turbo = Math.min(100, closestDef.turbo + 4);
-      }
-      if (madeAndOne) {
-        const pts = isThree ? 3 : 2;
-        if (line) {
-          line.fga += 1; line.fgm += 1; line.pts += pts;
-          line.andOnes = (line.andOnes || 0) + 1;
-          line.zones[zone][0] += 1; line.zones[zone][1] += 1;
-          if (isThree) { line.tpa += 1; line.tpm += 1; }
-          if (shotType === 'dunk') line.dunks = (line.dunks || 0) + 1;
-        }
-        this.awardLivePoints(shooter.side, pts);
-        this.recordShotCoord(shooter, zone, true, pts);
-        this.callFoul(closestDef, shooter, 'and1', { fts: 1, hardFoul: isHardFoul, official: refShotEval.official });
-        return;
-      }
       const heatFlagMult = liveHeat >= 80 ? 2.1 : liveHeat >= 60 ? 1.45 : 0.75;
-      const isFlagrant = isHardFoul && Math.random() < clamp((0.08 + Math.max(0, defTemp - 55) * 0.0022) * heatFlagMult + (defStanceId === 'message' ? 0.06 : 0), 0.02, 0.30);
+      const isFlagrant = !madeAndOne && isHardFoul && Math.random() < clamp((0.08 + Math.max(0, defTemp - 55) * 0.0022) * heatFlagMult + (defStanceId === 'message' ? 0.06 : 0), 0.02, 0.30);
       const isFlagrant2 = isFlagrant && Math.random() < clamp((0.08 + Math.max(0, defTemp - 65) * 0.004) * (liveHeat >= 80 ? 1.9 : liveHeat >= 60 ? 1.1 : 0.5), 0.04, 0.36);
       const foulType = isFlagrant2 ? 'flagrant2' : isFlagrant ? 'flagrant1' : (isHardFoul ? 'hard' : (isRimShot && Math.random() < 0.38 ? 'blocking' : 'shooting'));
-      this.callFoul(closestDef, shooter, foulType, { fts: isThree ? 3 : 2, hardFoul: isHardFoul, official: refShotEval.official });
+      const ftsCount = isThree ? 3 : 2;
+      const defLine = this.session.box[closestDef.side]?.[closestDef.id];
+
+      const commitShotFoul = () => {
+        if (isHardFoul) {
+          shooter.turbo = Math.max(0, shooter.turbo - 14);
+          closestDef.turbo = Math.max(0, closestDef.turbo - 14);
+          closestDef.stunTimer = Math.max(closestDef.stunTimer || 0, 0.50);
+          if (line) line.hotStreak = Math.min(0, (line.hotStreak || 0) - 1);
+          bumpSessionHeat(this.session, 6.5);
+        } else {
+          closestDef.turbo = Math.min(100, closestDef.turbo + 4);
+        }
+        if (madeAndOne) {
+          const pts = isThree ? 3 : 2;
+          if (line) {
+            line.fga += 1; line.fgm += 1; line.pts += pts;
+            line.andOnes = (line.andOnes || 0) + 1;
+            line.zones[zone][0] += 1; line.zones[zone][1] += 1;
+            if (isThree) { line.tpa += 1; line.tpm += 1; }
+            if (shotType === 'dunk') line.dunks = (line.dunks || 0) + 1;
+          }
+          this.awardLivePoints(shooter.side, pts);
+          this.recordShotCoord(shooter, zone, true, pts);
+          this.callFoul(closestDef, shooter, 'and1', { fts: 1, hardFoul: isHardFoul, official: refShotEval.official });
+          return;
+        }
+        this.callFoul(closestDef, shooter, foulType, { fts: ftsCount, hardFoul: isHardFoul, official: refShotEval.official });
+      };
+
+      // Realistic close shooting/blocking foul challenge window (never on flagrants; not obvious!)
+      const foulTruth = refShotEval.isPhantom
+        ? 'wrong'
+        : (contest < 0.72 && Math.random() < 0.56 ? 'marginal' : 'correct');
+      const offerProb = foulTruth === 'wrong' ? 0.85 : foulTruth === 'marginal' ? 0.42 : 0.16;
+      const highStakes = (defLine?.pf || 0) >= 3 || (this.session.quarter >= 3 && Math.abs(this.session.homeScore - this.session.awayScore) <= 10) || isThree;
+      if (!isFlagrant && canTeamChallenge(this.session, closestDef.side) && (foulTruth === 'wrong' || highStakes || Math.random() < 0.55) && Math.random() < offerProb) {
+        const callLabel = madeAndOne
+          ? 'And-One Shooting Foul'
+          : (foulType === 'blocking' ? 'Blocking Foul' : isThree ? '3PT Shooting Foul' : 'Shooting Foul');
+        const desc = madeAndOne
+          ? `${callLabel} on ${closestDef.player.name} against ${shooter.player.lastName} (basket + 1 FT).`
+          : `${callLabel} on ${closestDef.player.name} contesting ${shooter.player.lastName} (${ftsCount} FTs).`;
+        const play = buildChallengePrompt({
+          kind: 'foul',
+          affectedSide: closestDef.side,
+          callLabel,
+          description: desc,
+          truth: foulTruth,
+          player: closestDef.player,
+          official: refShotEval.official,
+          quarter: this.session.quarter,
+          clock: Math.floor(this.liveQuarterClock),
+          scoreDiff: this.session.homeScore - this.session.awayScore,
+          meta: { fts: madeAndOne ? 1 : ftsCount, foulerPf: (defLine?.pf || 0) + 1 },
+        });
+        this.offerLiveChallenge(
+          play,
+          () => {
+            if (madeAndOne) {
+              // NBA Rule: On overturned And-1 foul, the made basket STILL COUNTS; foul & bonus FT wiped!
+              const pts = isThree ? 3 : 2;
+              if (line) {
+                line.fga += 1; line.fgm += 1; line.pts += pts;
+                line.zones[zone][0] += 1; line.zones[zone][1] += 1;
+                if (isThree) { line.tpa += 1; line.tpm += 1; }
+                if (shotType === 'dunk') line.dunks = (line.dunks || 0) + 1;
+              }
+              this.awardLivePoints(shooter.side, pts);
+              this.recordShotCoord(shooter, zone, true, pts);
+              this.addFloat(closestDef.x, closestDef.y - 2.4, 'OVERTURNED · NO FOUL (BASKET GOOD)', '#35c47a', 1.5);
+              const spot = this.computeNBAInboundSpot('made_basket', hx, hy, closestDef.side);
+              this.setupPossession(closestDef.side, false, spot);
+              this.inboundTimer = 0.45;
+            } else {
+              // Overturned shooting foul: no foul, no FTs, clean contest -> defense ball!
+              if (line) { line.fga += 1; line.zones[zone][1] += 1; if (isThree) line.tpa += 1; }
+              this.recordShotCoord(shooter, zone, false, 0);
+              this.addFloat(closestDef.x, closestDef.y - 2.4, 'OVERTURNED · CLEAN CONTEST!', '#35c47a', 1.45);
+              const spot = this.computeNBAInboundSpot('foul', closestDef.x, closestDef.y, closestDef.side);
+              this.setupPossession(closestDef.side, false, spot);
+              this.inboundTimer = 0.45;
+            }
+          },
+          commitShotFoul,
+        );
+        return;
+      }
+
+      commitShotFoul();
       return;
     }
 
@@ -1921,6 +2037,86 @@ export class CourtEngine {
     return ok;
   }
 
+  offerLiveChallenge(play, onOverturned, onStands) {
+    if (!play || this.pendingChallenge || !canTeamChallenge(this.session, play.affectedSide)) {
+      onStands?.();
+      return false;
+    }
+    // User's team can decide interactively via Coach's Challenge prompt
+    if (this.userSide !== 'spectate' && play.affectedSide === this.userSide) {
+      this.pendingChallenge = { play, onOverturned, onStands };
+      this.shotMeter.active = false;
+      this.shootHeld = false;
+      sfx.whistle();
+      this.showBanner('CLOSE CALL', "COACH'S CHALLENGE AVAILABLE", 2.4, '#e5a343');
+      this.emitHUD();
+      return true;
+    }
+    // AI opponent decides smartly using NBA challenge criteria
+    if (shouldAIChallenge(this.session, play.affectedSide, play)) {
+      const chTeam = play.affectedSide === 'home' ? this.session.homeTeam : this.session.awayTeam;
+      const res = resolveChallengeRules(this.session, play.affectedSide, play);
+      this.session.lastChallengeResult = {
+        ...res,
+        side: play.affectedSide,
+        teamAbbr: chTeam.abbr,
+        callLabel: play.callLabel,
+        description: play.description,
+        at: Date.now(),
+      };
+      this.logPlay(play.affectedSide, `COACH'S CHALLENGE (${chTeam.abbr}): Challenging ${play.callLabel} — ${play.description}`, 'coach');
+      if (res.overturned) {
+        const sub = res.earnedSecond ? 'KEEPS TO · 2ND CHALLENGE EARNED' : 'TIMEOUT DEDUCTED';
+        this.showBanner('CALL OVERTURNED!', sub, 2.5, '#35c47a');
+        this.logPlay(play.affectedSide, `REPLAY CENTER: OVERTURNED! ${res.reason}`, 'coach');
+        onOverturned?.(res);
+      } else {
+        this.showBanner('CALL STANDS', `${chTeam.abbr} LOSES TIMEOUT`, 2.3, '#e35d56');
+        this.logPlay(play.affectedSide, `REPLAY CENTER: CALL STANDS! ${res.reason}`, 'coach');
+        onStands?.(res);
+      }
+      this.emitHUD();
+      return true;
+    }
+    onStands?.();
+    return false;
+  }
+
+  resolveLiveChallenge(accept) {
+    const pending = this.pendingChallenge;
+    if (!pending) return null;
+    this.pendingChallenge = null;
+    const { play, onOverturned, onStands } = pending;
+    if (!accept) {
+      onStands?.();
+      this.emitHUD();
+      return { accepted: false };
+    }
+    const chTeam = play.affectedSide === 'home' ? this.session.homeTeam : this.session.awayTeam;
+    const res = resolveChallengeRules(this.session, play.affectedSide, play);
+    this.session.lastChallengeResult = {
+      ...res,
+      side: play.affectedSide,
+      teamAbbr: chTeam.abbr,
+      callLabel: play.callLabel,
+      description: play.description,
+      at: Date.now(),
+    };
+    this.logPlay(play.affectedSide, `COACH'S CHALLENGE (${chTeam.abbr}): Reviewing ${play.callLabel} — ${play.description}`, 'coach');
+    if (res.overturned) {
+      const sub = res.earnedSecond ? 'KEEP TIMEOUT + 2ND CHALLENGE!' : 'TIMEOUT DEDUCTED (2ND CHAL)';
+      this.showBanner('CALL OVERTURNED!', sub, 2.6, '#35c47a');
+      this.logPlay(play.affectedSide, `REPLAY CENTER: OVERTURNED! ${res.reason} (${res.earnedSecond ? 'Retains timeout & earns 2nd challenge!' : 'Timeout charged.'})`, 'coach');
+      onOverturned?.(res);
+    } else {
+      this.showBanner('CALL STANDS', `${chTeam.abbr} LOSES TIMEOUT`, 2.4, '#e35d56');
+      this.logPlay(play.affectedSide, `REPLAY CENTER: CALL STANDS! ${res.reason} (${chTeam.abbr} charged a timeout.)`, 'coach');
+      onStands?.(res);
+    }
+    this.emitHUD();
+    return res;
+  }
+
   maybeTriggerLiveEscalation(trigger, actorEnt, oppEnt) {
     if (!actorEnt || !oppEnt) return;
     const heat = getSessionHeat(this.session);
@@ -2034,6 +2230,31 @@ export class CourtEngine {
         : (!onTheRun && defSet ? clamp(0.07 + (defPower - offPower) * 0.004, 0.03, 0.20) : 0.02);
 
       if (Math.random() < chargeChance) {
+        const chTruth = Math.random() < 0.34 ? 'wrong' : Math.random() < 0.68 ? 'marginal' : 'correct';
+        if (canTeamChallenge(this.session, e.side) && (chTruth !== 'correct' || Math.random() < 0.30)) {
+          const play = buildChallengePrompt({
+            kind: 'block_charge',
+            affectedSide: e.side,
+            callLabel: 'Charging Foul (Block/Charge)',
+            description: `Offensive charge called on ${e.player.name} driving into ${nearest.player.lastName}.`,
+            truth: chTruth,
+            player: e.player,
+            official: this.session.crew?.members?.[0] || null,
+            quarter: this.session.quarter,
+            clock: Math.floor(this.liveQuarterClock),
+            scoreDiff: this.session.homeScore - this.session.awayScore,
+            meta: { foulerPf: (eLine?.pf || 0) + 1 },
+          });
+          this.offerLiveChallenge(
+            play,
+            () => {
+              this.addFloat(nearest.x, nearest.y - 2.6, 'OVERTURNED · BLOCKING FOUL!', '#35c47a', 1.45);
+              this.callFoul(nearest, e, 'blocking', { fts: 2 });
+            },
+            () => this.callFoul(e, nearest, 'charging'),
+          );
+          return;
+        }
         this.callFoul(e, nearest, 'charging');
         return;
       }
@@ -2050,6 +2271,31 @@ export class CourtEngine {
         this.addFloat(nearest.x, nearest.y - 2.2, onTheRun ? 'BULLY BUMP!' : 'BACK DOWN!', '#e5a343', 1.05);
         this.spawnBurst(nearest.x, nearest.y, '#e5a343', 8);
       } else if (!defSet && Math.random() < 0.24) {
+        const blkTruth = Math.random() < 0.32 ? 'wrong' : Math.random() < 0.65 ? 'marginal' : 'correct';
+        if (canTeamChallenge(this.session, nearest.side) && (blkTruth !== 'correct' || Math.random() < 0.28)) {
+          const play = buildChallengePrompt({
+            kind: 'block_charge',
+            affectedSide: nearest.side,
+            callLabel: 'Blocking Foul (Block/Charge)',
+            description: `Defensive blocking foul called on ${nearest.player.name} against ${e.player.lastName}.`,
+            truth: blkTruth,
+            player: nearest.player,
+            official: this.session.crew?.members?.[0] || null,
+            quarter: this.session.quarter,
+            clock: Math.floor(this.liveQuarterClock),
+            scoreDiff: this.session.homeScore - this.session.awayScore,
+            meta: { foulerPf: (dLine?.pf || 0) + 1 },
+          });
+          this.offerLiveChallenge(
+            play,
+            () => {
+              this.addFloat(e.x, e.y - 2.6, 'OVERTURNED · OFFENSIVE CHARGE!', '#35c47a', 1.45);
+              this.callFoul(e, nearest, 'charging');
+            },
+            () => this.callFoul(nearest, e, 'blocking'),
+          );
+          return;
+        }
         this.callFoul(nearest, e, 'blocking');
         return;
       } else {
@@ -2889,7 +3135,38 @@ export class CourtEngine {
       // Loose ball goes out of bounds -> stop play immediately & inbound at crossing spot!
       if (b.x < 0.9 || b.x > L - 0.9 || b.y < 0.9 || b.y > W - 0.9) {
         const outSide = b.lastTouchedSide || this.possession;
-        this.callViolation('OUT OF BOUNDS', outSide, null, 'Loose ball went out of bounds!', 'oob', { x: b.x, y: b.y });
+        const oobSpot = { x: b.x, y: b.y };
+        const nearPlayer = this.getTeamEntities(outSide)
+          .sort((a, c) => dist(a.x, a.y, b.x, b.y) - dist(c.x, c.y, b.x, b.y))[0];
+        const oppTeam = outSide === 'home' ? this.session.awayTeam : this.session.homeTeam;
+        const oobTruth = Math.random() < 0.36 ? 'wrong' : Math.random() < 0.72 ? 'marginal' : 'correct';
+        if (canTeamChallenge(this.session, outSide) && (this.session.quarter >= 3 || oobTruth === 'wrong' || Math.random() < 0.32)) {
+          const play = buildChallengePrompt({
+            kind: 'oob',
+            affectedSide: outSide,
+            callLabel: 'Out of Bounds Ruling',
+            description: `Loose ball deflected out of bounds — ruled off ${nearPlayer?.player?.lastName || 'offense'}, ${oppTeam.abbr} ball.`,
+            truth: oobTruth,
+            player: nearPlayer?.player || null,
+            official: this.session.crew?.members?.[1] || this.session.crew?.members?.[0] || null,
+            quarter: this.session.quarter,
+            clock: Math.floor(this.liveQuarterClock),
+            scoreDiff: this.session.homeScore - this.session.awayScore,
+          });
+          this.offerLiveChallenge(
+            play,
+            () => {
+              const keepTeam = outSide === 'home' ? this.session.homeTeam : this.session.awayTeam;
+              this.addFloat(clamp(oobSpot.x, 6, L - 6), clamp(oobSpot.y, 6, W - 6), `OVERTURNED · ${keepTeam.abbr} BALL!`, '#35c47a', 1.45);
+              const spot = this.computeNBAInboundSpot('oob', oobSpot.x, oobSpot.y, outSide);
+              this.setupPossession(outSide, false, spot);
+              this.inboundTimer = 0.45;
+            },
+            () => this.callViolation('OUT OF BOUNDS', outSide, null, 'Loose ball went out of bounds!', 'oob', oobSpot),
+          );
+          return;
+        }
+        this.callViolation('OUT OF BOUNDS', outSide, null, 'Loose ball went out of bounds!', 'oob', oobSpot);
         return;
       }
 
@@ -3040,6 +3317,7 @@ export class CourtEngine {
 
   emitHUD() {
     const controlled = this.getEntity(this.controlledId);
+    const uSide = this.userSide === 'away' ? 'away' : 'home';
     this.onHUD({
       homeScore: this.session.homeScore,
       awayScore: this.session.awayScore,
@@ -3056,8 +3334,11 @@ export class CourtEngine {
       iconPassMode: !!this.iconPassMode,
       iconPassMap: this.iconPassMode ? this.getIconPassMap().map(x => ({ btn: x.btn, label: x.label, color: x.color, name: x.entity.player.lastName })) : [],
       heat: getSessionHeat(this.session),
-      stance: this.session.stances?.[this.userSide === 'away' ? 'away' : 'home'] || 'normal',
-      timeoutsLeft: this.session.timeouts?.[this.userSide === 'away' ? 'away' : 'home'] ?? 7,
+      stance: this.session.stances?.[uSide] || 'normal',
+      timeoutsLeft: this.session.timeouts?.[uSide] ?? 7,
+      challengesLeft: this.session.challenges?.[uSide]?.left ?? 0,
+      pendingChallenge: this.pendingChallenge?.play || null,
+      lastChallengeResult: this.session.lastChallengeResult || null,
       lastPbp: this.session.pbp[0]?.text || '',
     });
   }
