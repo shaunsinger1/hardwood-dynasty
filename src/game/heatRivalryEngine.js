@@ -551,9 +551,9 @@ export function rollHeatEscalation({
   const tempFactor = Math.pow(clamp((temp - 18) / 81, 0.05, 1.0), 1.35);
   const heatFactor = clamp((heat - 30) / 70, 0.08, 1.0);
   const snapChance = clamp(
-    (heat >= 80 ? 0.11 : 0.052) * heatFactor * tempFactor * triggerWeight * leaderDamp * controlMult * stance.techRiskMult,
+    (heat >= 80 ? 0.28 : 0.056) * heatFactor * tempFactor * triggerWeight * leaderDamp * controlMult * stance.techRiskMult,
     0.001,
-    0.45
+    0.58
   );
 
   if (Math.random() >= snapChance) return null;
