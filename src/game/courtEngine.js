@@ -467,10 +467,10 @@ export class CourtEngine {
       if (this.paused || this.phase === 'ended' || this.userSide === 'spectate') return;
       const onOffense = this.possession === this.userSide;
       if (onOffense) {
-        if (act === 'shoot') {
+        if (act === 'shoot' || act === 'layupDunk') {
           const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
           if (this.ball.state === 'held' && holder && holder.side === this.userSide) {
-            this.beginUserShot(holder);
+            this.beginUserShot(holder, act === 'layupDunk');
           } else {
             this.triggerJumpOrContest();
           }
@@ -497,7 +497,7 @@ export class CourtEngine {
     };
 
     const handleActionUp = (act) => {
-      if (act === 'shoot' && this.shotMeter.active) {
+      if ((act === 'shoot' || act === 'layupDunk') && this.shotMeter.active) {
         this.releaseUserShot();
       }
     };
@@ -511,13 +511,14 @@ export class CourtEngine {
       const { bindings, rightStickMode } = this._gpConfig;
       const pressed = (i) => !!gp.buttons[i] && (gp.buttons[i].pressed || gp.buttons[i].value > 0.4);
 
-      // Sprint uses virtual ShiftLeft so courtEngine's existing sprinting check works seamlessly
+      // Sprint (ShiftLeft) & Post-Up (KeyZ) hold states
       setVirtualKey('ShiftLeft', bindings.sprint !== null && bindings.sprint !== undefined && pressed(bindings.sprint));
+      setVirtualKey('KeyZ', bindings.postUp !== null && bindings.postUp !== undefined && pressed(bindings.postUp));
 
       // Contextual actions (Offense vs Defense + Pause)
       const onOffense = this.possession === this.userSide;
       const activeActions = onOffense
-        ? ['pause', 'shoot', 'pass', 'crossover', 'screen', 'cyclePlay']
+        ? ['pause', 'shoot', 'layupDunk', 'pass', 'crossover', 'screen', 'cyclePlay']
         : ['pause', 'steal', 'block', 'switchDef'];
 
       // Track physical button edges so shared buttons (e.g., X = shoot on offense, steal on defense) fire cleanly
@@ -556,17 +557,21 @@ export class CourtEngine {
       setVirtualKey('KeyW', y < -DZ || dUp);
       setVirtualKey('KeyS', y > DZ || dDown);
 
-      // Right stick: Pro Stick (2K dribble/contest) OR Icon Pass 1..4
+      // Right stick: Pro Stick (2K dribble/post/contest) OR Icon Pass 1..4
       const rx = gp.axes[2] || 0, ry = gp.axes[3] || 0;
       if (rightStickMode === 'prostick') {
         const mag = Math.hypot(rx, ry);
         if (mag > 0.65 && !this._rsCooldown && !this.paused && this.phase !== 'ended' && this.userSide !== 'spectate') {
           this._rsCooldown = true;
           if (onOffense) {
+            const ctrl = this.getEntity(this.controlledId);
             const atkR = this.attackRight(this.userSide);
             const awayDir = atkR ? -1 : 1;
             let move = 'crossover';
-            if (Math.abs(rx) > Math.abs(ry)) {
+            if (ctrl?.isPosting) {
+              if (Math.abs(rx) > Math.abs(ry)) move = (rx * awayDir > 0.35) ? 'shimmy' : 'drop_step';
+              else move = 'post_spin';
+            } else if (Math.abs(rx) > Math.abs(ry)) {
               move = (rx * awayDir > 0.35) ? 'behind_back' : 'spin';
             }
             this.triggerCrossover(move);
@@ -652,12 +657,48 @@ export class CourtEngine {
     return 0.05;
   }
 
-  beginUserShot(shooter) {
+  classifyUserShotType(shooter, forceRimAttack = false) {
+    const atkRight = this.attackRight(shooter.side);
+    const hx = atkRight ? COURT_DIMS.HOOP_X_RIGHT : COURT_DIMS.HOOP_X_LEFT;
+    const hy = COURT_DIMS.HOOP_Y;
+    const dHoop = dist(shooter.x, shooter.y, hx, hy);
+    const isThree = isThreePointSpot(shooter.x, shooter.y, atkRight);
+    const spd = Math.hypot(shooter.vx, shooter.vy);
+    const turboHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const driving = (spd > 5.5 && (atkRight ? shooter.vx > 1.5 : shooter.vx < -1.5)) || forceRimAttack;
+    const movingAway = atkRight ? shooter.vx < -2.0 : shooter.vx > 2.0;
+    const onBaseline = Math.abs(shooter.y - hy) > 5.2 && (atkRight ? shooter.x > L - 13.5 : shooter.x < 13.5);
+
+    if (shooter.isPosting && !isThree) {
+      return dHoop < 11 ? 'post_hook' : 'fadeaway';
+    }
+    if ((turboHeld || forceRimAttack) && driving && dHoop < 12.2 && (shooter.player.attrs.dunk || 50) >= 60) {
+      return 'dunk';
+    }
+    if ((driving || turboHeld || forceRimAttack) && onBaseline && dHoop < 11.5) {
+      return 'reverse_layup';
+    }
+    if ((driving && dHoop < 13.5) || (!isThree && dHoop < 7.2)) {
+      return 'layup';
+    }
+    if (driving && dHoop >= 9 && dHoop <= 17 && !isThree) {
+      return 'floater';
+    }
+    if (movingAway && !isThree) {
+      return 'fadeaway';
+    }
+    return 'jumper';
+  }
+
+  beginUserShot(shooter, forceRimAttack = false) {
     this.shootHeld = true;
     const atkRight = this.attackRight(shooter.side);
+    const hx = atkRight ? COURT_DIMS.HOOP_X_RIGHT : COURT_DIMS.HOOP_X_LEFT;
+    const hy = COURT_DIMS.HOOP_Y;
     const isThree = isThreePointSpot(shooter.x, shooter.y, atkRight);
     const zone = classifyZone(shooter.x, shooter.y, atkRight);
     const contest = this.getContestLevel(shooter);
+    const shotType = this.classifyUserShotType(shooter, forceRimAttack);
     const rating = isThree ? shooter.player.attrs.three : zone === 'mid' ? shooter.player.attrs.mid : shooter.player.attrs.layup;
 
     // Green window scales with rating & openness!
@@ -674,13 +715,31 @@ export class CourtEngine {
       contest,
       isThree,
       zone,
+      shotType,
       releaseFlash: 0,
       releaseLabel: '',
       releaseColor: '#35c47a',
     };
-    // Small lift jump feel
-    shooter.z = 0.4;
-    shooter.vz = 9.5;
+
+    // Shot-type launch movement & jump lift
+    if (shotType === 'dunk' || shotType === 'layup' || shotType === 'reverse_layup') {
+      const ang = Math.atan2(hy - shooter.y, hx - shooter.x);
+      const leapSpd = shotType === 'dunk' ? 16 : 12;
+      shooter.vx = Math.cos(ang) * leapSpd;
+      shooter.vy = Math.sin(ang) * leapSpd;
+      shooter.z = 0.6;
+      shooter.vz = shotType === 'dunk' ? 14.5 : 11.2;
+      if (shotType === 'dunk') {
+        this.addFloat(shooter.x, shooter.y - 2.2, 'TAKEOFF!', '#e5a343', 0.75);
+      }
+    } else if (shotType === 'fadeaway') {
+      shooter.vx = (atkRight ? -1 : 1) * 7.5;
+      shooter.z = 0.5;
+      shooter.vz = 10.5;
+    } else {
+      shooter.z = 0.4;
+      shooter.vz = 9.5;
+    }
   }
 
   releaseUserShot() {
@@ -715,12 +774,13 @@ export class CourtEngine {
     m.releaseFlash = 1.0;
     m.releaseLabel = label;
     m.releaseColor = color;
-    this.addFloat(shooter.x, shooter.y - 2.6, label, color, 1.05);
+    const typeTag = m.shotType && m.shotType !== 'jumper' ? ` · ${m.shotType.replace('_', ' ').toUpperCase()}` : '';
+    this.addFloat(shooter.x, shooter.y - 2.6, `${label}${typeTag}`, color, 1.05);
 
-    this.launchShot(shooter, timingMod, inGreen);
+    this.launchShot(shooter, timingMod, inGreen, m.shotType || 'jumper');
   }
 
-  launchShot(shooter, timingMod = 0, guaranteedBoost = false) {
+  launchShot(shooter, timingMod = 0, guaranteedBoost = false, shotType = 'jumper') {
     const atkRight = this.attackRight(shooter.side);
     const hx = atkRight ? COURT_DIMS.HOOP_X_RIGHT : COURT_DIMS.HOOP_X_LEFT;
     const hy = COURT_DIMS.HOOP_Y;
@@ -739,17 +799,22 @@ export class CourtEngine {
     else if (zone === 'paint') baseProb = 0.35 + (attr / 100) * 0.28;
     else baseProb = 0.52 + (attr / 100) * 0.28;
 
-    const fatigueMod = line ? (line.stamina - 85) * 0.0014 : 0;
-    const contestPen = contest * 0.19;
-    const finalProb = clamp(baseProb + timingMod + userBoost + fatigueMod - contestPen + (guaranteedBoost ? 0.18 : 0), 0.06, guaranteedBoost && contest < 0.7 ? 0.96 : 0.89);
+    // Shot-type bonuses & contest resistance
+    const typeBonus = shotType === 'dunk' ? 0.14 : shotType === 'post_hook' ? 0.07 : shotType === 'floater' ? 0.04 : shotType === 'reverse_layup' ? 0.03 : 0;
+    const contestResist = (shotType === 'fadeaway' || shotType === 'post_hook' || shotType === 'floater') ? 0.68 : 1.0;
 
-    // Check close-range block
+    const fatigueMod = line ? (line.stamina - 85) * 0.0014 : 0;
+    const contestPen = contest * 0.19 * contestResist;
+    const finalProb = clamp(baseProb + typeBonus + timingMod + userBoost + fatigueMod - contestPen + (guaranteedBoost ? 0.18 : 0), 0.06, guaranteedBoost && contest < 0.7 ? 0.96 : 0.91);
+
+    // Check close-range block (hooks & floaters are harder to block)
     const defList = this.getTeamEntities(shooter.side === 'home' ? 'away' : 'home');
     let blockedBy = null;
-    if (!isThree && d < 14) {
+    if (!isThree && d < 14 && shotType !== 'floater') {
+      const blkMult = shotType === 'post_hook' ? 0.55 : 1.0;
       for (const def of defList) {
         if (dist(shooter.x, shooter.y, def.x, def.y) < 3.4 && def.z > 0.7) {
-          if (Math.random() < (0.24 + (def.player.attrs.block / 100) * 0.22)) {
+          if (Math.random() < (0.24 + (def.player.attrs.block / 100) * 0.22) * blkMult) {
             blockedBy = def;
             break;
           }
@@ -775,7 +840,7 @@ export class CourtEngine {
     }
 
     const made = Math.random() < finalProb;
-    const dur = clamp(0.45 + d * 0.024, 0.42, 1.08);
+    const dur = shotType === 'dunk' ? clamp(0.24 + d * 0.015, 0.22, 0.45) : clamp(0.45 + d * 0.024, 0.42, 1.08);
     this.ball.state = 'shot';
     this.ball.holderId = null;
     this.ball.shotInfo = {
@@ -791,11 +856,12 @@ export class CourtEngine {
       made,
       zone,
       isThree,
+      shotType,
       atkRight,
     };
     this.ball.trail = [];
     this.screenActive = null;
-    if (d < 4.8 && shooter.player.attrs.vert >= 74) {
+    if (d < 4.8 && shooter.player.attrs.vert >= 74 && shotType !== 'dunk') {
       shooter.z = 1.4; shooter.vz = 8;
     }
   }
@@ -862,14 +928,10 @@ export class CourtEngine {
         this.logPlay(info.side, `${shooter.player.name} ${info.isThree ? 'drains the three!' : 'scores!'}${info.passerId ? ` (ast ${this.session.pMap[info.passerId]?.lastName})` : ''}`, info.isThree ? 'make3' : 'make2');
       }
 
-      // Brief celebration then inbound to opponent
-      this.phase = 'deadball';
-      this.deadTimer = 0.85;
-      this.inboundTeam = oppSide;
-      this.ball.state = 'held';
-      this.ball.x = hx; this.ball.y = hy; this.ball.z = 1.5;
-      this.ball.holderId = null;
+      // Immediate baseline inbound with no cutscene pause
       this.ball.shotInfo = null;
+      this.setupPossession(oppSide, false);
+      this.inboundTimer = 0.42;
     } else {
       if (line) line.hotStreak = Math.min(-1, line.hotStreak - 1);
       sfx.rimClank();
@@ -950,9 +1012,50 @@ export class CourtEngine {
 
   triggerCrossover(moveType = null) {
     const e = this.getEntity(this.controlledId);
-    if (!e || e.turbo < 14 || (e.anim && e.anim.timer > 0.05)) return;
-    e.turbo = Math.max(0, e.turbo - 15);
+    if (!e || e.turbo < 12 || (e.anim && e.anim.timer > 0.05)) return;
+    e.turbo = Math.max(0, e.turbo - 13);
     const atkRight = this.attackRight(e.side);
+
+    // Post-up footwork & moves when holding Post-Up
+    if (e.isPosting && this.ball.holderId === e.id) {
+      const postMoves = ['drop_step', 'post_spin', 'shimmy'];
+      const pMove = (moveType && postMoves.includes(moveType))
+        ? moveType
+        : postMoves[(e.slot + Math.floor(performance.now() / 220)) % postMoves.length];
+      const latDir = e.y > 25 ? -1 : 1;
+      const dur = e.dribbleMoveDur || 0.28;
+      e.anim = { type: pMove === 'post_spin' ? 'spin' : pMove === 'drop_step' ? 'crossover' : 'behind_back', timer: dur, duration: dur, fromHand: e.dribbleHand || 'right', dir: latDir };
+
+      if (pMove === 'drop_step') {
+        e.vx += (atkRight ? 1 : -1) * 14;
+        e.vy += latDir * 9;
+        this.addFloat(e.x, e.y - 2.2, 'DROP STEP!', '#e5a343', 0.9);
+      } else if (pMove === 'post_spin') {
+        e.vx += (atkRight ? 1 : -1) * 15;
+        e.vy += latDir * 11;
+        this.addFloat(e.x, e.y - 2.2, 'POST SPIN!', '#4ea5d9', 0.9);
+      } else {
+        // Shimmy / pump fake baits defender into jumping!
+        this.addFloat(e.x, e.y - 2.2, 'SHIMMY!', '#35c47a', 0.85);
+      }
+
+      const opps = this.getTeamEntities(e.side === 'home' ? 'away' : 'home');
+      for (const d of opps) {
+        if (dist(e.x, e.y, d.x, d.y) < 4.4) {
+          if (pMove === 'shimmy' && Math.random() < 0.65) {
+            d.z = 0.5; d.vz = 9.5;
+            d.stunTimer = 0.65;
+            this.addFloat(d.x, d.y - 2, 'BIT ON FAKE!', '#35c47a', 0.85);
+          } else if (Math.random() < 0.45 + (e.player.attrs.strength - d.player.attrs.strength) * 0.008) {
+            d.stunTimer = 0.58;
+            this.addFloat(d.x, d.y - 2, 'SEALED!', '#4ea5d9', 0.8);
+          }
+        }
+      }
+      sfx.dribble();
+      return;
+    }
+
     const moves = ['crossover', 'behind_back', 'spin'];
     const move = moveType || moves[(e.slot + Math.floor(performance.now() / 200)) % moves.length];
     const fromHand = e.dribbleHand || 'right';
@@ -1237,7 +1340,11 @@ export class CourtEngine {
       e.x = clamp(e.x + e.vx * dt, minX, maxX);
       e.y = clamp(e.y + e.vy * dt, 1.8, W - 1.8);
       const spd = Math.hypot(e.vx, e.vy);
-      if (spd > 1.2) {
+      if (e.isPosting) {
+        // Back to the basket while posting up
+        e.facing = this.attackRight(e.side) ? Math.PI : 0;
+        e.runPhase = spd > 0.8 ? (e.runPhase || 0) + spd * dt * 0.35 : 0;
+      } else if (spd > 1.2) {
         e.facing = Math.atan2(e.vy, e.vx);
         e.runPhase = (e.runPhase || 0) + spd * dt * 0.42;
       } else {
@@ -1285,19 +1392,36 @@ export class CourtEngine {
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) ix -= 1;
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) ix += 1;
     const len = Math.hypot(ix, iy);
-    const sprinting = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && len > 0.1 && e.turbo > 4 && !this.shotMeter.active;
+    const hasBall = this.ball.holderId === e.id;
+    const postHeld = hasBall && (this.keys.has('KeyZ') || this.keys.has('ControlLeft')) && !this.shotMeter.active;
+    e.isPosting = postHeld;
+
+    const sprinting = !postHeld && (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && len > 0.1 && e.turbo > 4 && !this.shotMeter.active;
     if (sprinting) e.turbo = Math.max(0, e.turbo - dt * 28);
     else e.turbo = Math.min(100, e.turbo + dt * 19);
 
-    const hasBall = this.ball.holderId === e.id;
     const speedBase = 16.5 + (e.player.attrs.speed / 100) * 8.5;
-    const maxSpd = speedBase * (sprinting ? 1.34 : 1.0) * (hasBall ? 0.92 : 1.0) * (this.shotMeter.active ? 0.25 : 1.0);
+    const maxSpd = speedBase * (postHeld ? 0.58 : sprinting ? 1.34 : 1.0) * (hasBall ? 0.92 : 1.0) * (this.shotMeter.active ? 0.25 : 1.0);
 
     const tx = len > 0 ? (ix / len) * maxSpd : 0;
     const ty = len > 0 ? (iy / len) * maxSpd : 0;
     const accel = 11.5;
     e.vx += (tx - e.vx) * Math.min(1, accel * dt);
     e.vy += (ty - e.vy) * Math.min(1, accel * dt);
+
+    // Post-up bully back-down against nearby defender
+    if (postHeld && len > 0.1) {
+      const opps = this.getTeamEntities(e.side === 'home' ? 'away' : 'home');
+      for (const def of opps) {
+        const d = dist(e.x, e.y, def.x, def.y);
+        if (d < 3.6) {
+          const strDiff = (e.player.attrs.strength - def.player.attrs.strength) * 0.04;
+          const pushPower = clamp(2.2 + strDiff, 0.5, 5.0);
+          def.x += (ix / len) * pushPower * dt;
+          def.y += (iy / len) * pushPower * dt;
+        }
+      }
+    }
   }
 
   updateAIEntity(e, dt) {
@@ -1968,7 +2092,8 @@ export class CourtEngine {
     const spd = Math.hypot(e.vx, e.vy);
     const stride = spd > 1.2 ? Math.sin(e.runPhase || 0) : 0;
     const bob = spd > 1.2 ? Math.abs(Math.cos(e.runPhase || 0)) * (r * 0.12) : 0;
-    const dy = py - lift - bob;
+    const postCrouch = e.isPosting ? r * 0.14 : 0;
+    const dy = py - lift - bob + postCrouch;
     const faceRight = Math.cos(e.facing) >= 0;
     const faceDir = faceRight ? 1 : -1;
 

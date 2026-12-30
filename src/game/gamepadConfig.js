@@ -28,15 +28,17 @@ export function getButtonLabel(idx) {
 }
 
 export const GAMEPAD_ACTIONS = [
-  { id: 'shoot', label: 'Shoot (Hold & Release)', group: 'Offense', desc: 'Hold to fill shot meter, release at peak' },
-  { id: 'pass', label: 'Smart Pass', group: 'Offense', desc: 'Directional pass to open teammate' },
-  { id: 'crossover', label: 'Crossover / Drive', group: 'Offense', desc: 'Ankle-breaker dribble move & burst' },
+  { id: 'shoot', label: 'Shoot (Hold & Release)', group: 'Offense', desc: 'Hold to fill shot meter; hold Turbo + Drive for Layup/Dunk' },
+  { id: 'layupDunk', label: 'Dedicated Layup / Dunk', group: 'Offense', desc: 'Optional direct rim attack (or use Turbo + Shoot while driving)' },
+  { id: 'postUp', label: 'Post-Up (Hold)', group: 'Offense', desc: 'Back down defender, post moves & turnaround shots' },
+  { id: 'pass', label: 'Smart Pass', group: 'Offense', desc: 'Directional pass to open teammate (or kick out of post)' },
+  { id: 'crossover', label: 'Dribble / Post Move', group: 'Offense', desc: 'Crossover/spin, or Drop-Step/Shimmy in the post' },
   { id: 'screen', label: 'Call Screen / Pick & Roll', group: 'Offense', desc: 'Summon big man to set a screen' },
   { id: 'cyclePlay', label: 'Cycle Offensive Play', group: 'Offense', desc: 'Switch between 5-Out, PnR, Horns, etc.' },
   { id: 'steal', label: 'Steal / Poke Ball', group: 'Defense', desc: 'Reach in for a steal on the ball handler' },
   { id: 'block', label: 'Block / Rebound Jump', group: 'Defense', desc: 'Jump to contest shots or grab boards' },
   { id: 'switchDef', label: 'Switch Defender', group: 'Defense', desc: 'Swap to defender closest to the ball' },
-  { id: 'sprint', label: 'Sprint / Turbo', group: 'General', desc: 'Hold to sprint (drains turbo meter)' },
+  { id: 'sprint', label: 'Sprint / Turbo', group: 'General', desc: 'Hold to sprint (triggers dunks/layups when driving)' },
   { id: 'pause', label: 'Pause / Tactics', group: 'General', desc: 'Open pause, subs & timeout menu' },
 ];
 
@@ -45,6 +47,8 @@ export const PRESET_2K = {
   rightStickMode: 'prostick', // 'prostick' | 'iconpass'
   bindings: {
     shoot: 2,      // X / Square
+    layupDunk: null, // Optional; Turbo + Shoot while driving triggers layup/dunk
+    postUp: 6,     // LT / L2
     pass: 0,       // A / Cross
     crossover: 1,  // B / Circle
     screen: 4,     // LB / L1
@@ -62,6 +66,8 @@ export const PRESET_CLASSIC = {
   rightStickMode: 'iconpass',
   bindings: {
     shoot: 0,      // A / Cross
+    layupDunk: null,
+    postUp: 6,     // LT / L2
     pass: 1,       // B / Circle
     crossover: 2,  // X / Square
     screen: 4,     // LB / L1
