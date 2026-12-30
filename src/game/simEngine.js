@@ -241,14 +241,17 @@ function maybeSubPlayers(session, side, elapsedMin) {
     const pid = onIds[i];
     const line = box[pid];
     const p = session.pMap[pid];
-    const foulOut = line.pf >= 6;
+    const foulOut = line.pf >= 6 || line.ejected;
     const foulTrouble = !crunch && ((session.quarter === 1 && line.pf >= 2) || (session.quarter === 2 && line.pf >= 3) || (session.quarter === 3 && line.pf >= 4));
     const tired = line.stamina < fatigueFloor && Math.random() < 0.38;
     const overMinutes = !crunch && p.rotation?.targetMin && line.min > p.rotation.targetMin + 3.5 && Math.random() < 0.25;
 
     if (foulOut || foulTrouble || tired || overMinutes) {
       // Find best bench replacement matching pos or versatile
-      const candidates = roster.filter(c => !onSet.has(c.id) && box[c.id].pf < 6 && box[c.id].stamina > 70);
+      let candidates = roster.filter(c => !onSet.has(c.id) && box[c.id].pf < 6 && !box[c.id].ejected && box[c.id].stamina > 70);
+      if (candidates.length === 0 && foulOut) {
+        candidates = roster.filter(c => !onSet.has(c.id) && box[c.id].pf < 6 && !box[c.id].ejected);
+      }
       if (candidates.length === 0) continue;
       candidates.sort((a, b) => {
         const aPosBonus = a.pos === p.pos ? 10 : a.secondaryPos === p.pos ? 5 : 0;
@@ -385,6 +388,27 @@ export function simPossession(session) {
     return session;
   }
 
+  // Transition Take Foul & Clear Path Foul (~2.2% of early/fast possessions)
+  if (possSec < 11.5 && Math.random() < 0.032) {
+    const isClearPath = Math.random() < 0.22;
+    dLine.pf += 1;
+    session.teamFouls[defSide] += 1;
+    if (dLine.pf >= 6) logPbp(session, defSide, `${defender.name} fouls out (6 PF)!`, 'foul');
+    const shooterFT = isClearPath ? handler : offPlayers.reduce((b, o) => (o.attrs.ft > b.attrs.ft ? o : b), handler);
+    const ftLine = offBox[shooterFT.id];
+    const ftPct = clamp(0.42 + (shooterFT.attrs.ft - 35) * 0.0088, 0.38, 0.95);
+    const fts = isClearPath ? 2 : 1;
+    let made = 0;
+    for (let i = 0; i < fts; i++) {
+      ftLine.fta += 1;
+      if (Math.random() < ftPct) { ftLine.ftm += 1; made++; }
+    }
+    if (made > 0) addPoints(session, offSide, made, ftLine);
+    logPbp(session, defSide, `${isClearPath ? 'CLEAR PATH FOUL' : 'TRANSITION TAKE FOUL'} on ${defender.lastName} — ${shooterFT.lastName} hits ${made}/${fts} FT & retains possession!`, 'ft');
+    advanceClock(session, possSec * 0.45, false);
+    return session;
+  }
+
   // Turnover check (~13.2% NBA league avg, widened by handle/steal/gambleSteal)
   const teamDefPress = (defGP.defPressure ?? 55) / 100;
   const offMove = (offGP.ballMovement ?? 58) / 100;
@@ -412,6 +436,36 @@ export function simPossession(session) {
       logPbp(session, offSide, `${culprit.name} turns it over.`, 'tov');
     }
     advanceClock(session, possSec, true);
+    return session;
+  }
+
+  // Non-shooting Reaching / Holding / Blocking Foul (~7.5% of possessions, scaled by aggression vs discipline)
+  const reachDisc = defender.attrs.defDiscipline ?? defender.attrs.defIQ;
+  const nonShootFoulProb = clamp(
+    0.072 + (teamDefPress - 0.55) * 0.045 + ((defender.tendencies?.gambleSteal ?? 45) - 45) * 0.0007 - (reachDisc - 60) * 0.0008,
+    0.035, 0.14
+  );
+  if (Math.random() < nonShootFoulProb) {
+    dLine.pf += 1;
+    session.teamFouls[defSide] += 1;
+    const isReach = Math.random() < 0.62;
+    const foulLabel = isReach ? 'Reaching foul' : 'Blocking foul';
+    const inBonus = session.teamFouls[defSide] >= 5;
+    if (dLine.pf >= 6) logPbp(session, defSide, `${defender.name} fouls out (6 PF)!`, 'foul');
+    if (inBonus) {
+      const ftPct = clamp(0.42 + (handler.attrs.ft - 35) * 0.0088, 0.38, 0.95);
+      let made = 0;
+      for (let i = 0; i < 2; i++) {
+        hLine.fta += 1;
+        if (Math.random() < ftPct) { hLine.ftm += 1; made++; }
+      }
+      if (made > 0) addPoints(session, offSide, made, hLine);
+      logPbp(session, offSide, `${foulLabel} on ${defender.lastName} (BONUS) — ${handler.lastName} hits ${made}/2 FT.`, 'ft');
+      advanceClock(session, possSec * 0.7, true);
+    } else {
+      logPbp(session, defSide, `${foulLabel} on ${defender.lastName} — side out.`, 'foul');
+      advanceClock(session, possSec * 0.55, false);
+    }
     return session;
   }
 
@@ -448,6 +502,19 @@ export function simPossession(session) {
   const isThree = zone === 'c3' || zone === 'ab3';
   const isRim = zone === 'ra' || zone === 'paint';
   const coords = sampleShotCoords(zone);
+
+  // Offensive Foul / Charge check on drives & post-ups (~2.4% of interior actions)
+  if (isRim) {
+    const chargeProb = clamp(0.022 + ((defender.attrs.defIQ ?? 65) - (shooter.attrs.offIQ ?? 65)) * 0.0005, 0.01, 0.055);
+    if (Math.random() < chargeProb) {
+      sLine.pf += 1;
+      sLine.tov += 1;
+      if (sLine.pf >= 6) logPbp(session, offSide, `${shooter.name} fouls out (6 PF)!`, 'foul');
+      logPbp(session, defSide, `CHARGE! ${defender.name} takes the charge on ${shooter.lastName} — offensive foul!`, 'tov');
+      advanceClock(session, possSec * 0.8, true);
+      return session;
+    }
+  }
 
   // Track Drives, POA Matchups, and Blow-By % using firstStep, handle, speed vs poaD, lateral, hipFluidity, defDiscipline, gambleSteal
   const driveFreq = (shooter.tendencies?.drive ?? 32) / 100;
@@ -519,17 +586,37 @@ export function simPossession(session) {
   }
   makeProb = clamp(makeProb + fatigueMod + streakMod + clutchMod + assistMod, isThree ? 0.12 : 0.24, isThree ? 0.52 : 0.82);
 
-  // Shooting foul check (drawFoul + foulDraw tendency vs defDiscipline + gambleSteal)
-  const foulBase = isThree ? 0.022 : zone === 'mid' ? 0.060 : zone === 'paint' ? 0.130 : 0.185;
+  // Shooting / Blocking / Flagrant foul check
+  const foulBase = isThree ? 0.024 : zone === 'mid' ? 0.068 : zone === 'paint' ? 0.145 : 0.205;
   const drawMod = ((shooter.attrs.drawFoul ?? 60) - 60) * 0.0012 + ((shooter.tendencies?.foulDraw ?? 45) - 45) * 0.0008;
   const defFoulMod = -((disc - 60) * 0.0010) + ((defender.tendencies?.gambleSteal ?? 45) - 45) * 0.0006;
-  const foulProb = clamp(foulBase + drawMod + defFoulMod + (teamDefPress - 0.55) * 0.055 + (hasBadge(shooter, 'Posterizer') && !isThree ? 0.032 : 0), 0.012, 0.36);
+  const foulProb = clamp(foulBase + drawMod + defFoulMod + (teamDefPress - 0.55) * 0.055 + (hasBadge(shooter, 'Posterizer') && !isThree ? 0.032 : 0), 0.015, 0.38);
 
   if (Math.random() < foulProb) {
     dLine.pf += 1;
     session.teamFouls[defSide] += 1;
-    const madeAndOne = Math.random() < (makeProb * 0.62);
+    const isFlagrant = isRim && Math.random() < 0.014;
+    const isFlagrant2 = isFlagrant && Math.random() < 0.14;
+    const madeAndOne = !isFlagrant && Math.random() < (makeProb * 0.62);
     const ftPct = clamp(0.42 + (shooter.attrs.ft - 35) * 0.0088, 0.38, 0.95);
+    if (dLine.pf >= 6) logPbp(session, defSide, `${defender.name} fouls out (6 PF)!`, 'foul');
+
+    if (isFlagrant) {
+      let made = 0;
+      for (let i = 0; i < 2; i++) {
+        sLine.fta += 1;
+        if (Math.random() < ftPct) { sLine.ftm += 1; made++; }
+      }
+      if (made > 0) addPoints(session, offSide, made, sLine);
+      if (isFlagrant2) {
+        dLine.ejected = true;
+        logPbp(session, defSide, `FLAGRANT 2! ${defender.name} is EJECTED! ${shooter.lastName} hits ${made}/2 FT & retains ball.`, 'foul');
+      } else {
+        logPbp(session, defSide, `FLAGRANT 1 on ${defender.lastName}! ${shooter.lastName} hits ${made}/2 FT & retains ball.`, 'foul');
+      }
+      advanceClock(session, possSec * 0.65, false);
+      return session;
+    }
 
     if (madeAndOne) {
       sLine.fga += 1; sLine.fgm += 1;
@@ -553,7 +640,8 @@ export function simPossession(session) {
         if (Math.random() < ftPct) { sLine.ftm += 1; made++; }
       }
       if (made > 0) addPoints(session, offSide, made, sLine);
-      logPbp(session, offSide, `${defender.lastName} fouls ${shooter.name} (${made}/${fts} FT).`, 'ft');
+      const foulTag = isRim && Math.random() < 0.35 ? 'Blocking foul' : 'Shooting foul';
+      logPbp(session, offSide, `${foulTag} on ${defender.lastName} — ${shooter.name} (${made}/${fts} FT).`, 'ft');
     }
     advanceClock(session, possSec, true);
     return session;

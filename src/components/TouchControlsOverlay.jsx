@@ -244,14 +244,23 @@ export function TouchControlsOverlay({ engineRef, hud, userSide }) {
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
           <div style={{ display: 'flex', gap: 8 }}>
             {onOffense && (
-              <TouchBtn
-                label="ICON"
-                sub={hud.iconPassMode ? 'CANCEL' : 'PASS'}
-                color="#e5a343"
-                size={44}
-                active={hud.iconPassMode}
-                onDown={() => engineRef.current?.touchIconPass()}
-              />
+              <>
+                <TouchBtn
+                  label="BUMP"
+                  sub="SHLDR"
+                  color="#e35d56"
+                  size={44}
+                  onDown={() => engineRef.current?.touchShoulder()}
+                />
+                <TouchBtn
+                  label="ICON"
+                  sub={hud.iconPassMode ? 'CANCEL' : 'PASS'}
+                  color="#e5a343"
+                  size={44}
+                  active={hud.iconPassMode}
+                  onDown={() => engineRef.current?.touchIconPass()}
+                />
+              </>
             )}
             <TouchBtn
               label={onOffense ? 'PLAY' : 'TURBO'}

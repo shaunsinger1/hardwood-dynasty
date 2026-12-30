@@ -34,6 +34,7 @@ export const GAMEPAD_ACTIONS = [
   { id: 'pass', label: 'Smart Pass', group: 'Offense', desc: 'Directional pass to open teammate (or kick out of post)' },
   { id: 'iconPass', label: 'Icon Pass (Toggle 2K Icons)', group: 'Offense', desc: 'Pull up A/B/X/Y icons above teammates, then tap button to pass' },
   { id: 'crossover', label: 'Dribble / Post Move', group: 'Offense', desc: 'Crossover/spin, or Drop-Step/Shimmy in the post' },
+  { id: 'shoulder', label: 'Lower Shoulder / Bully', group: 'Offense', desc: 'Use Strength+Handle on the run, or Strength+Post stationary/post-up' },
   { id: 'screen', label: 'Call Screen / Pick & Roll', group: 'Offense', desc: 'Summon big man to set a screen' },
   { id: 'cyclePlay', label: 'Cycle Offensive Play', group: 'Offense', desc: 'Switch between 5-Out, PnR, Horns, etc.' },
   { id: 'defStance', label: 'Defensive Stance (Hold)', group: 'Defense', desc: 'Crouch & slide laterally (uses Stamina, Lateral & Hip Fluidity)' },
@@ -55,6 +56,7 @@ export const PRESET_2K = {
     pass: 0,       // A / Cross
     iconPass: 5,   // RB / R1
     crossover: 1,  // B / Circle
+    shoulder: 11,  // R3 / Right Stick Click
     screen: 4,     // LB / L1
     cyclePlay: 8,  // Select / Share
     steal: 2,      // X / Square
@@ -76,6 +78,7 @@ export const PRESET_CLASSIC = {
     pass: 1,       // B / Circle
     iconPass: 5,   // RB / R1
     crossover: 2,  // X / Square
+    shoulder: 11,  // R3 / Right Stick Click
     screen: 4,     // LB / L1
     cyclePlay: 8,  // Select / Share
     steal: 2,      // X / Square

@@ -255,6 +255,7 @@ export function LiveGameView({
               <span><span className="keycap">E</span> Pass</span>
               <span><span className="keycap">Q</span> Screen</span>
               <span><span className="keycap">F</span> {hud.possession === mySide ? 'Crossover' : 'Steal'}</span>
+              {hud.possession === mySide && <span><span className="keycap">B</span> Lower Shoulder</span>}
               <span><span className="keycap">Tab</span> {hud.possession === mySide ? 'Play' : 'Switch'}</span>
             </div>
 
