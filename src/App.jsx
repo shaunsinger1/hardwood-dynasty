@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import {
   LayoutDashboard, Users, Sliders, Calendar, BarChart3, ArrowLeftRight, Sparkles, History,
-  Menu, X, FastForward, Gamepad2, Save, CheckCircle2,
+  Menu, X, FastForward, Gamepad2, Save, CheckCircle2, ArrowLeft,
 } from 'lucide-react';
 import { createNewLeague, autoAssignRotation, calcOverall, detectArchetype, deriveBadges, deriveTendencies, emptyStatsLine } from './game/playerGen.js';
 import { createGameSession, simulateGameInstant, commitGameResult } from './game/simEngine.js';
@@ -21,6 +21,45 @@ import { AnalyticsView } from './components/AnalyticsView.jsx';
 import { TradeView } from './components/TradeView.jsx';
 import { OffseasonView } from './components/OffseasonView.jsx';
 import { HistorySettingsView } from './components/HistorySettingsView.jsx';
+
+class FranchiseErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  componentDidUpdate(prevProps) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="panel panel-pad stack-md" style={{ maxWidth: 560, margin: '40px auto' }}>
+          <div className="panel-title text-loss">Display Error Recovered</div>
+          <p className="text-secondary" style={{ fontSize: 13 }}>
+            Something went wrong rendering this screen ({this.state.error?.message || 'unexpected data'}). Your franchise save is safe.
+          </p>
+          <div className="row" style={{ gap: 10 }}>
+            <button
+              className="btn btn-primary"
+              onClick={() => {
+                this.setState({ error: null });
+                this.props.onRecover?.();
+              }}
+            >
+              <ArrowLeft size={15} /> Back to Franchise Hub
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export default function App() {
   const [league, setLeague] = useState(null);
@@ -54,6 +93,22 @@ export default function App() {
   useEffect(() => {
     refreshSaves();
   }, [refreshSaves]);
+
+  // Dynamic orientation: free portrait <-> landscape in Franchise/Menus/Simcast, sensor-landscape during live 5v5 gameplay
+  const isInLiveGameplay = Boolean(liveSession && liveSession.mode === 'play');
+  useEffect(() => {
+    try {
+      if (isInLiveGameplay) {
+        window.HardwoodNative?.setOrientation?.('landscape');
+        window.screen?.orientation?.lock?.('landscape').catch?.(() => {});
+      } else {
+        window.HardwoodNative?.setOrientation?.('any');
+        window.screen?.orientation?.unlock?.();
+      }
+    } catch {
+      // ignore unsupported orientation API
+    }
+  }, [isInLiveGameplay]);
 
   const leagueRef = React.useRef(null);
   leagueRef.current = league;
@@ -349,7 +404,16 @@ export default function App() {
       <div className="main-column">
         <header className="topbar">
           <div className="topbar-left">
-            <button className="btn btn-ghost btn-sm mobile-nav-toggle" onClick={() => setMobileNavOpen(true)}><Menu size={18} /></button>
+            <button className="btn btn-ghost btn-sm mobile-nav-toggle" onClick={() => setMobileNavOpen(true)} aria-label="Menu"><Menu size={18} /></button>
+            {nav !== 'hub' && (
+              <button
+                className="btn btn-sm"
+                onClick={() => { setSelectedPlayer(null); setSelectedGame(null); setNav('hub'); }}
+                title="Back to Main Franchise Screen"
+              >
+                <ArrowLeft size={15} /> Franchise
+              </button>
+            )}
             <h1 className="topbar-title">{pageTitle}</h1>
             <div className="topbar-meta">
               <span className="tag tag-gold">{league.phase.toUpperCase()}</span>
@@ -371,6 +435,10 @@ export default function App() {
         </header>
 
         <main className="page-body">
+          <FranchiseErrorBoundary
+            resetKey={`${nav}_${selectedPlayer?.id || ''}_${selectedGame?.id || ''}`}
+            onRecover={() => { setSelectedPlayer(null); setSelectedGame(null); setNav('hub'); }}
+          >
           {nav === 'hub' && (
             <FrontOfficeHub
               league={league}
@@ -498,45 +566,56 @@ export default function App() {
               onNotify={notify}
             />
           )}
+          </FranchiseErrorBoundary>
         </main>
       </div>
 
       {/* Global Player Modal */}
       {selectedPlayer && (
-        <PlayerModal
-          player={league.players.find(p => p.id === selectedPlayer.id) || selectedPlayer}
-          league={league}
-          onClose={() => setSelectedPlayer(null)}
-          onUpdateFocus={(pid, focus) => {
-            mutateLeague(lg => {
-              const p = lg.players.find(x => x.id === pid);
-              if (p) p.trainingFocus = focus;
-            });
-            notify('Training focus updated.');
-          }}
-          onExtend={(pid, sal, yrs) => {
-            const res = extendPlayerContract(league, pid, sal, yrs);
-            notify(res.msg);
-            if (res.ok) mutateLeague();
-          }}
-          onWaive={(pid) => {
-            if (waivePlayer(league, pid)) {
-              notify('Player waived to free agency.');
-              mutateLeague();
-            } else {
-              notify('Cannot waive — minimum roster size reached.');
-            }
-          }}
-          onShop={(pid) => {
-            setShopPreselect(pid);
-            setNav('trades');
-          }}
-        />
+        <FranchiseErrorBoundary
+          resetKey={`player_${selectedPlayer.id}`}
+          onRecover={() => setSelectedPlayer(null)}
+        >
+          <PlayerModal
+            player={league.players.find(p => p.id === selectedPlayer.id) || selectedPlayer}
+            league={league}
+            onClose={() => setSelectedPlayer(null)}
+            onUpdateFocus={(pid, focus) => {
+              mutateLeague(lg => {
+                const p = lg.players.find(x => x.id === pid);
+                if (p) p.trainingFocus = focus;
+              });
+              notify('Training focus updated.');
+            }}
+            onExtend={(pid, sal, yrs) => {
+              const res = extendPlayerContract(league, pid, sal, yrs);
+              notify(res.msg);
+              if (res.ok) mutateLeague();
+            }}
+            onWaive={(pid) => {
+              if (waivePlayer(league, pid)) {
+                notify('Player waived to free agency.');
+                mutateLeague();
+              } else {
+                notify('Cannot waive — minimum roster size reached.');
+              }
+            }}
+            onShop={(pid) => {
+              setShopPreselect(pid);
+              setNav('trades');
+            }}
+          />
+        </FranchiseErrorBoundary>
       )}
 
       {/* Global Box Score Modal */}
       {selectedGame && (
-        <BoxScoreModal game={selectedGame} league={league} onClose={() => setSelectedGame(null)} />
+        <FranchiseErrorBoundary
+          resetKey={`box_${selectedGame.id}`}
+          onRecover={() => setSelectedGame(null)}
+        >
+          <BoxScoreModal game={selectedGame} league={league} onClose={() => setSelectedGame(null)} />
+        </FranchiseErrorBoundary>
       )}
 
       {/* Offseason Progression Modal */}

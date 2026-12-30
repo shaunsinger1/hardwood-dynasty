@@ -327,16 +327,16 @@ export function LiveGameView({
                 title="Open In-Game Settings & Camera (Esc / P / Enter)"
                 style={{
                   position: 'absolute',
-                  top: 10,
-                  right: 12,
+                  bottom: 14,
+                  right: 14,
                   zIndex: 13,
                   display: 'flex',
                   alignItems: 'center',
                   gap: 6,
-                  padding: '5px 13px',
+                  padding: '6px 14px',
                   borderRadius: 999,
-                  background: 'rgba(12, 16, 22, 0.72)',
-                  border: '1.5px solid rgba(229, 163, 67, 0.62)',
+                  background: 'rgba(12, 16, 22, 0.78)',
+                  border: '1.5px solid rgba(229, 163, 67, 0.65)',
                   color: '#f3f1ed',
                   fontFamily: '"Barlow Condensed", sans-serif',
                   fontSize: 12,
@@ -344,7 +344,7 @@ export function LiveGameView({
                   letterSpacing: 1.0,
                   backdropFilter: 'blur(6px)',
                   cursor: 'pointer',
-                  boxShadow: '0 3px 12px rgba(0,0,0,0.4)',
+                  boxShadow: '0 3px 12px rgba(0,0,0,0.45)',
                 }}
               >
                 <span style={{ color: '#e5a343' }}>▶</span>

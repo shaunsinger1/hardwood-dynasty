@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Award, TrendingUp, Activity, ShieldAlert, ArrowLeftRight, UserMinus } from 'lucide-react';
+import { X, ArrowLeft, Award, TrendingUp, Activity, ShieldAlert, ArrowLeftRight, UserMinus } from 'lucide-react';
 import { BADGE_DEFS, TRAINING_FOCUS } from '../game/constants.js';
 import {
   fmtPct, fmtNum, fmtMoney, fmtHeight, ovrClass, calcSeasonDerived, calcGameScore, calcGameAdvancedLine, safeDiv,
@@ -214,12 +214,15 @@ export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, 
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card wide" onClick={e => e.stopPropagation()}>
-        <div className="panel-header" style={{ padding: '18px 22px' }}>
-          <div className="row" style={{ gap: 14 }}>
+        <div className="panel-header" style={{ padding: '16px 20px' }}>
+          <div className="row" style={{ gap: 12, minWidth: 0 }}>
+            <button className="btn btn-sm" onClick={onClose} title="Back to Franchise" style={{ flexShrink: 0 }}>
+              <ArrowLeft size={15} /> Back
+            </button>
             <TeamSwatch team={team} size="lg" />
-            <div>
-              <div className="row" style={{ gap: 8 }}>
-                <h2 className="font-display" style={{ fontSize: 30, fontWeight: 800, lineHeight: 1 }}>
+            <div style={{ minWidth: 0 }}>
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <h2 className="font-display" style={{ fontSize: 28, fontWeight: 800, lineHeight: 1 }}>
                   #{player.jersey} {player.name}
                 </h2>
                 <OvrPill ovr={player.ovr} />
@@ -402,19 +405,19 @@ export function PlayerModal({ player, league, onClose, onUpdateFocus, onExtend, 
                             <td className={l.won ? 'text-win' : 'text-loss'} style={{ fontWeight: 600 }}>
                               {l.won ? 'W' : 'L'} {l.teamScore}-{l.oppScore}
                             </td>
-                            <td className="num">{l.min.toFixed(0)}</td>
-                            <td className="num" style={{ fontWeight: 700 }}>{l.pts}</td>
-                            <td className="num">{l.reb}</td>
-                            <td className="num">{l.ast}</td>
-                            <td className="num">{l.stl}</td>
-                            <td className="num">{l.blk}</td>
-                            <td className="num">{l.fgm}-{l.fga}</td>
-                            <td className="num">{l.tpm}-{l.tpa}</td>
-                            <td className={`num ${l.plusMinus > 0 ? 'text-win' : l.plusMinus < 0 ? 'text-loss' : ''}`}>{l.plusMinus > 0 ? '+' : ''}{l.plusMinus}</td>
-                            <td className="num text-gold">{calcGameScore(l).toFixed(1)}</td>
-                            <td className="num">{adv ? `${adv.obpm >= 0 ? '+' : ''}${adv.obpm.toFixed(1)}` : '—'}</td>
-                            <td className="num">{adv ? `${adv.dbpm >= 0 ? '+' : ''}${adv.dbpm.toFixed(1)}` : '—'}</td>
-                            <td className="num" style={{ fontWeight: 600 }}>{adv ? `${adv.bpm >= 0 ? '+' : ''}${adv.bpm.toFixed(1)}` : '—'}</td>
+                            <td className="num">{fmtNum(l.min, 0)}</td>
+                            <td className="num" style={{ fontWeight: 700 }}>{l.pts ?? 0}</td>
+                            <td className="num">{l.reb ?? 0}</td>
+                            <td className="num">{l.ast ?? 0}</td>
+                            <td className="num">{l.stl ?? 0}</td>
+                            <td className="num">{l.blk ?? 0}</td>
+                            <td className="num">{l.fgm ?? 0}-{l.fga ?? 0}</td>
+                            <td className="num">{l.tpm ?? 0}-{l.tpa ?? 0}</td>
+                            <td className={`num ${(l.plusMinus || 0) > 0 ? 'text-win' : (l.plusMinus || 0) < 0 ? 'text-loss' : ''}`}>{(l.plusMinus || 0) > 0 ? '+' : ''}{l.plusMinus ?? 0}</td>
+                            <td className="num text-gold">{fmtNum(calcGameScore(l), 1)}</td>
+                            <td className="num">{adv ? `${adv.obpm >= 0 ? '+' : ''}${fmtNum(adv.obpm, 1)}` : '—'}</td>
+                            <td className="num">{adv ? `${adv.dbpm >= 0 ? '+' : ''}${fmtNum(adv.dbpm, 1)}` : '—'}</td>
+                            <td className="num" style={{ fontWeight: 600 }}>{adv ? `${adv.bpm >= 0 ? '+' : ''}${fmtNum(adv.bpm, 1)}` : '—'}</td>
                           </tr>
                         );
                       })}
@@ -612,11 +615,11 @@ export function BoxScoreModal({ game, league, onClose }) {
                       <span style={{ fontWeight: l.started ? 600 : 400 }}>{l.name}</span>
                       <span className="text-muted" style={{ fontSize: 11, marginLeft: 5 }}>{l.pos}</span>
                     </td>
-                    <td className="num">{l.min.toFixed(0)}</td>
+                    <td className="num">{fmtNum(l.min, 0)}</td>
                     <td className="num">{fmtPct(a.tsPct)}%</td>
                     <td className="num">{fmtPct(a.efgPct)}%</td>
-                    <td className="num">{a.tpar.toFixed(2)}</td>
-                    <td className="num">{a.ftr.toFixed(2)}</td>
+                    <td className="num">{fmtNum(a.tpar, 2)}</td>
+                    <td className="num">{fmtNum(a.ftr, 2)}</td>
                     <td className="num">{fmtPct(a.orbPct)}%</td>
                     <td className="num">{fmtPct(a.drbPct)}%</td>
                     <td className="num">{fmtPct(a.trbPct)}%</td>
@@ -627,9 +630,9 @@ export function BoxScoreModal({ game, league, onClose }) {
                     <td className="num">{fmtPct(a.usgPct)}%</td>
                     <td className="num">{a.ortg}</td>
                     <td className="num">{a.drtg}</td>
-                    <td className={`num ${a.obpm >= 0 ? 'text-win' : 'text-loss'}`}>{a.obpm >= 0 ? '+' : ''}{a.obpm.toFixed(1)}</td>
-                    <td className={`num ${a.dbpm >= 0 ? 'text-win' : 'text-loss'}`}>{a.dbpm >= 0 ? '+' : ''}{a.dbpm.toFixed(1)}</td>
-                    <td className={`num ${a.bpm >= 0 ? 'text-win' : 'text-loss'}`} style={{ fontWeight: 700 }}>{a.bpm >= 0 ? '+' : ''}{a.bpm.toFixed(1)}</td>
+                    <td className={`num ${a.obpm >= 0 ? 'text-win' : 'text-loss'}`}>{a.obpm >= 0 ? '+' : ''}{fmtNum(a.obpm, 1)}</td>
+                    <td className={`num ${a.dbpm >= 0 ? 'text-win' : 'text-loss'}`}>{a.dbpm >= 0 ? '+' : ''}{fmtNum(a.dbpm, 1)}</td>
+                    <td className={`num ${a.bpm >= 0 ? 'text-win' : 'text-loss'}`} style={{ fontWeight: 700 }}>{a.bpm >= 0 ? '+' : ''}{fmtNum(a.bpm, 1)}</td>
                   </tr>
                 );
               })}
@@ -663,17 +666,17 @@ export function BoxScoreModal({ game, league, onClose }) {
                   <span className="text-muted" style={{ fontSize: 11, marginLeft: 5 }}>{l.pos}</span>
                   {l.playerId === game.mvpId && <span className="tag tag-gold" style={{ marginLeft: 6, padding: '1px 5px', fontSize: 9 }}>MVP</span>}
                 </td>
-                <td className="num">{l.min.toFixed(0)}</td>
-                <td className="num">{l.fgm}</td><td className="num">{l.fga}</td><td className="num">{fmtSlashPct(l.fgm, l.fga)}</td>
-                <td className="num">{l.tpm}</td><td className="num">{l.tpa}</td><td className="num">{fmtSlashPct(l.tpm, l.tpa)}</td>
-                <td className="num">{l.ftm}</td><td className="num">{l.fta}</td><td className="num">{fmtSlashPct(l.ftm, l.fta)}</td>
-                <td className="num">{l.oreb}</td><td className="num">{l.dreb}</td><td className="num">{l.reb}</td>
-                <td className="num">{l.ast}</td><td className="num">{l.stl}</td><td className="num">{l.blk}</td>
-                <td className="num">{l.tov}</td><td className="num">{l.pf}</td>
-                <td className="num" style={{ fontWeight: 700 }}>{l.pts}</td>
-                <td className="num text-gold">{calcGameScore(l).toFixed(1)}</td>
-                <td className={`num ${l.plusMinus > 0 ? 'text-win' : l.plusMinus < 0 ? 'text-loss' : ''}`}>
-                  {l.plusMinus > 0 ? '+' : ''}{l.plusMinus}
+                <td className="num">{fmtNum(l.min, 0)}</td>
+                <td className="num">{l.fgm ?? 0}</td><td className="num">{l.fga ?? 0}</td><td className="num">{fmtSlashPct(l.fgm || 0, l.fga || 0)}</td>
+                <td className="num">{l.tpm ?? 0}</td><td className="num">{l.tpa ?? 0}</td><td className="num">{fmtSlashPct(l.tpm || 0, l.tpa || 0)}</td>
+                <td className="num">{l.ftm ?? 0}</td><td className="num">{l.fta ?? 0}</td><td className="num">{fmtSlashPct(l.ftm || 0, l.fta || 0)}</td>
+                <td className="num">{l.oreb ?? 0}</td><td className="num">{l.dreb ?? 0}</td><td className="num">{l.reb ?? 0}</td>
+                <td className="num">{l.ast ?? 0}</td><td className="num">{l.stl ?? 0}</td><td className="num">{l.blk ?? 0}</td>
+                <td className="num">{l.tov ?? 0}</td><td className="num">{l.pf ?? 0}</td>
+                <td className="num" style={{ fontWeight: 700 }}>{l.pts ?? 0}</td>
+                <td className="num text-gold">{fmtNum(calcGameScore(l), 1)}</td>
+                <td className={`num ${(l.plusMinus || 0) > 0 ? 'text-win' : (l.plusMinus || 0) < 0 ? 'text-loss' : ''}`}>
+                  {(l.plusMinus || 0) > 0 ? '+' : ''}{l.plusMinus ?? 0}
                 </td>
               </tr>
             ))}
@@ -698,21 +701,24 @@ export function BoxScoreModal({ game, league, onClose }) {
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card wide" onClick={e => e.stopPropagation()}>
-        <div className="panel-header" style={{ padding: '18px 22px' }}>
-          <div className="row" style={{ gap: 18, flexWrap: 'wrap' }}>
+        <div className="panel-header" style={{ padding: '16px 20px' }}>
+          <div className="row" style={{ gap: 14, flexWrap: 'wrap' }}>
+            <button className="btn btn-sm" onClick={onClose} title="Back">
+              <ArrowLeft size={15} /> Back
+            </button>
             <div className="row" style={{ gap: 10 }}>
               <TeamSwatch team={away} size="lg" />
               <div>
                 <div className="eyebrow">{away?.city}</div>
                 <div className="font-display" style={{ fontSize: 22, fontWeight: 800 }}>{away?.name}</div>
               </div>
-              <div className="font-display tabular" style={{ fontSize: 40, fontWeight: 800, marginLeft: 8, color: game.awayScore > game.homeScore ? 'var(--accent-gold)' : 'var(--text-primary)' }}>
+              <div className="font-display tabular" style={{ fontSize: 38, fontWeight: 800, marginLeft: 8, color: game.awayScore > game.homeScore ? 'var(--accent-gold)' : 'var(--text-primary)' }}>
                 {game.awayScore}
               </div>
             </div>
             <div className="eyebrow" style={{ color: 'var(--text-muted)' }}>FINAL{game.ot ? ` / ${game.ot}OT` : ''}</div>
             <div className="row" style={{ gap: 10 }}>
-              <div className="font-display tabular" style={{ fontSize: 40, fontWeight: 800, marginRight: 8, color: game.homeScore > game.awayScore ? 'var(--accent-gold)' : 'var(--text-primary)' }}>
+              <div className="font-display tabular" style={{ fontSize: 38, fontWeight: 800, marginRight: 8, color: game.homeScore > game.awayScore ? 'var(--accent-gold)' : 'var(--text-primary)' }}>
                 {game.homeScore}
               </div>
               <div style={{ textAlign: 'right' }}>

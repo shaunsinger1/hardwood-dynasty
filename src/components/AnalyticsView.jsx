@@ -24,7 +24,7 @@ export function AnalyticsView({ league, onOpenPlayer }) {
   }, [league, teamMap]);
 
   const qualified = useMemo(() => {
-    const maxGp = Math.max(1, ...league.teams.map(t => t.stats.gp || 0));
+    const maxGp = Math.max(1, ...league.teams.map(t => t.stats?.gp || 0));
     const minGp = maxGp >= 20 ? Math.floor(maxGp * 0.45) : Math.min(2, maxGp);
     return rows.filter(r => r.d.gp >= minGp && r.d.mpg >= 12);
   }, [rows, league.teams]);
@@ -224,7 +224,13 @@ export function AnalyticsView({ league, onOpenPlayer }) {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map(({ p, team, d }) => (
+                {filtered.length === 0 ? (
+                  <tr>
+                    <td colSpan={20} className="text-center text-muted" style={{ padding: 28 }}>
+                      No player stats recorded yet — play or simulate games in Franchise mode to populate Traditional, Advanced, and Defensive Tracking stats.
+                    </td>
+                  </tr>
+                ) : filtered.map(({ p, team, d }) => (
                   <tr key={p.id} className={`clickable ${p.teamId === league.userTeamId ? 'user-row' : ''}`} onClick={() => onOpenPlayer(p)}>
                     <td style={{ fontWeight: 600 }}>{p.name}</td>
                     <td className="text-secondary">{team?.abbr || 'FA'}</td>

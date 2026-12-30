@@ -2,6 +2,11 @@
 
 import { CAP } from './constants.js';
 
+function clamp(v, lo, hi) {
+  const n = Number.isFinite(v) ? v : lo;
+  return Math.max(lo, Math.min(hi, n));
+}
+
 export function safeDiv(a, b, fallback = 0) {
   return b > 0 ? a / b : fallback;
 }
@@ -23,8 +28,9 @@ export function fmtMoney(millions) {
 }
 
 export function fmtHeight(inches) {
-  const ft = Math.floor(inches / 12);
-  const rem = inches % 12;
+  const v = Number(inches) || 78;
+  const ft = Math.floor(v / 12);
+  const rem = v % 12;
   return `${ft}'${rem}"`;
 }
 
@@ -65,56 +71,74 @@ export function getTeamOverall(players, teamId) {
 export function calcGameScore(s) {
   if (!s) return 0;
   return (
-    s.pts +
-    0.4 * s.fgm -
-    0.7 * s.fga -
-    0.4 * (s.fta - s.ftm) +
-    0.7 * s.oreb +
-    0.3 * s.dreb +
-    s.stl +
-    0.7 * s.ast +
-    0.7 * s.blk -
-    0.4 * s.pf -
-    s.tov
+    (s.pts || 0) +
+    0.4 * (s.fgm || 0) -
+    0.7 * (s.fga || 0) -
+    0.4 * ((s.fta || 0) - (s.ftm || 0)) +
+    0.7 * (s.oreb || 0) +
+    0.3 * (s.dreb || 0) +
+    (s.stl || 0) +
+    0.7 * (s.ast || 0) +
+    0.7 * (s.blk || 0) -
+    0.4 * (s.pf || 0) -
+    (s.tov || 0)
   );
 }
 
-export function calcSeasonDerived(s, teamStats = null) {
+export function calcSeasonDerived(rawStats, teamStats = null) {
+  const s = rawStats || {};
   const gp = Math.max(0, s.gp || 0);
   const min = s.min || 0;
-  const fgPct = safeDiv(s.fgm, s.fga);
-  const tpPct = safeDiv(s.tpm, s.tpa);
-  const ftPct = safeDiv(s.ftm, s.fta);
-  const tsa = s.fga + 0.44 * s.fta;
-  const tsPct = safeDiv(s.pts, 2 * tsa);
-  const efgPct = safeDiv(s.fgm + 0.5 * s.tpm, s.fga);
-  const tpar = safeDiv(s.tpa, s.fga);
-  const ftr = safeDiv(s.fta, s.fga);
-  const tovPct = safeDiv(s.tov, s.fga + 0.44 * s.fta + s.tov);
-  const astTo = safeDiv(s.ast, Math.max(0.5, s.tov));
+  const pts = s.pts || 0;
+  const fgm = s.fgm || 0;
+  const fga = s.fga || 0;
+  const tpm = s.tpm || 0;
+  const tpa = s.tpa || 0;
+  const ftm = s.ftm || 0;
+  const fta = s.fta || 0;
+  const oreb = s.oreb || 0;
+  const dreb = s.dreb || 0;
+  const reb = s.reb ?? (oreb + dreb);
+  const ast = s.ast || 0;
+  const stl = s.stl || 0;
+  const blk = s.blk || 0;
+  const tov = s.tov || 0;
+  const pf = s.pf || 0;
+  const plusMinus = s.plusMinus || 0;
 
-  const teamMin = teamStats ? Math.max(1, teamStats.gp * 240) : Math.max(min * 5, 1);
-  const teamPlays = teamStats ? (teamStats.fga + 0.44 * teamStats.fta + teamStats.tov) : Math.max(1, (s.fga + 0.44 * s.fta + s.tov) * 5);
-  const teamFgm = teamStats ? teamStats.fgm : Math.max(1, s.fgm * 5);
-  const teamReb = teamStats ? (teamStats.oreb + teamStats.dreb) : Math.max(1, s.reb * 5);
-  const oppReb = teamStats ? (teamStats.oppOreb + teamStats.oppDreb) : teamReb;
-  const oppFga = teamStats ? Math.max(1, teamStats.oppFga - teamStats.oppTpa) : Math.max(1, teamPlays * 0.55);
-  const oppPoss = teamStats ? Math.max(1, teamStats.poss) : Math.max(1, teamPlays);
+  const fgPct = safeDiv(fgm, fga);
+  const tpPct = safeDiv(tpm, tpa);
+  const ftPct = safeDiv(ftm, fta);
+  const tsa = fga + 0.44 * fta;
+  const tsPct = safeDiv(pts, 2 * tsa);
+  const efgPct = safeDiv(fgm + 0.5 * tpm, fga);
+  const tpar = safeDiv(tpa, fga);
+  const ftr = safeDiv(fta, fga);
+  const tovPct = safeDiv(tov, fga + 0.44 * fta + tov);
+  const astTo = safeDiv(ast, Math.max(0.5, tov));
+
+  const teamMin = teamStats ? Math.max(1, (teamStats.gp || 0) * 240) : Math.max(min * 5, 1);
+  const teamPlays = teamStats ? Math.max(1, (teamStats.fga || 0) + 0.44 * (teamStats.fta || 0) + (teamStats.tov || 0)) : Math.max(1, (fga + 0.44 * fta + tov) * 5);
+  const teamFgm = teamStats ? (teamStats.fgm || 0) : Math.max(1, fgm * 5);
+  const teamReb = teamStats ? ((teamStats.oreb || 0) + (teamStats.dreb || 0)) : Math.max(1, reb * 5);
+  const oppReb = teamStats ? ((teamStats.oppOreb || 0) + (teamStats.oppDreb || 0)) : teamReb;
+  const oppFga = teamStats ? Math.max(1, (teamStats.oppFga || 0) - (teamStats.oppTpa || 0)) : Math.max(1, teamPlays * 0.55);
+  const oppPoss = teamStats ? Math.max(1, teamStats.poss || 0) : Math.max(1, teamPlays);
 
   // Usage %
   const usgPct = min > 0
-    ? safeDiv(100 * (s.fga + 0.44 * s.fta + s.tov) * (teamMin / 5), min * teamPlays) / 100
+    ? safeDiv(100 * (fga + 0.44 * fta + tov) * (teamMin / 5), min * teamPlays) / 100
     : 0;
   // Assist %
-  const astDenom = (min / (teamMin / 5)) * teamFgm - s.fgm;
-  const astPct = astDenom > 0.5 ? Math.min(0.65, Math.max(0, safeDiv(s.ast, astDenom))) : 0;
+  const astDenom = (min / (teamMin / 5)) * teamFgm - fgm;
+  const astPct = astDenom > 0.5 ? Math.min(0.65, Math.max(0, safeDiv(ast, astDenom))) : 0;
   // Rebound percentages
-  const orbPct = min > 0 && teamStats ? Math.min(0.32, safeDiv(s.oreb * (teamMin / 5), min * (teamStats.oreb + teamStats.oppDreb))) : 0;
-  const drbPct = min > 0 && teamStats ? Math.min(0.45, safeDiv(s.dreb * (teamMin / 5), min * (teamStats.dreb + teamStats.oppOreb))) : 0;
-  const trbPct = min > 0 ? Math.min(0.35, safeDiv(s.reb * (teamMin / 5), min * (teamReb + oppReb))) : 0;
+  const orbPct = min > 0 && teamStats ? Math.min(0.32, safeDiv(oreb * (teamMin / 5), min * Math.max(1, (teamStats.oreb || 0) + (teamStats.oppDreb || 0)))) : 0;
+  const drbPct = min > 0 && teamStats ? Math.min(0.45, safeDiv(dreb * (teamMin / 5), min * Math.max(1, (teamStats.dreb || 0) + (teamStats.oppOreb || 0)))) : 0;
+  const trbPct = min > 0 ? Math.min(0.35, safeDiv(reb * (teamMin / 5), min * Math.max(1, teamReb + oppReb))) : 0;
   // Block % & Steal %
-  const blkPct = min > 0 ? Math.min(0.18, safeDiv(s.blk * (teamMin / 5), min * oppFga)) : 0;
-  const stlPct = min > 0 ? Math.min(0.08, safeDiv(s.stl * (teamMin / 5), min * oppPoss)) : 0;
+  const blkPct = min > 0 ? Math.min(0.18, safeDiv(blk * (teamMin / 5), min * oppFga)) : 0;
+  const stlPct = min > 0 ? Math.min(0.08, safeDiv(stl * (teamMin / 5), min * oppPoss)) : 0;
 
   // Hollinger Game Score per game -> scaled PER approximation (league avg = 15.0)
   const gmSc = gp > 0 ? calcGameScore(s) / gp : 0;
@@ -133,26 +157,26 @@ export function calcSeasonDerived(s, teamStats = null) {
     ? (stlPct - 0.015) * 135 +
       (blkPct - 0.018) * 65 +
       (drbPct - 0.15) * 10 -
-      safeDiv(s.pf, Math.max(1, min)) * 12 +
+      safeDiv(pf, Math.max(1, min)) * 12 +
       0.2
     : 0;
   const bpm = obpm + dbpm;
 
   // VORP & Win Shares estimate
   const possPlayed = min * safeDiv(oppPoss, teamMin, 100 / 240);
-  const vorp = gp > 0 ? ((bpm - (-2.0)) * (min / Math.max(1, teamMin))) * (teamStats ? teamStats.gp / 82 : gp / 82) : 0;
+  const vorp = gp > 0 ? ((bpm - (-2.0)) * (min / Math.max(1, teamMin))) * (teamStats ? (teamStats.gp || 0) / 82 : gp / 82) : 0;
   const ws = gp > 0 ? Math.max(-2, ((bpm + 3.2) * (min / 2400)) * 2.2) : 0;
   const ortgInd = possPlayed > 0 ? 108 + obpm * 1.65 + (tsPct - 0.56) * 30 : 0;
 
   // Per game averages
-  const ppg = safeDiv(s.pts, gp);
-  const rpg = safeDiv(s.reb, gp);
-  const apg = safeDiv(s.ast, gp);
-  const spg = safeDiv(s.stl, gp);
-  const bpg = safeDiv(s.blk, gp);
-  const tpg = safeDiv(s.tov, gp);
-  const fpg = safeDiv(s.pf, gp);
-  const pmPg = safeDiv(s.plusMinus, gp);
+  const ppg = safeDiv(pts, gp);
+  const rpg = safeDiv(reb, gp);
+  const apg = safeDiv(ast, gp);
+  const spg = safeDiv(stl, gp);
+  const bpg = safeDiv(blk, gp);
+  const tpg = safeDiv(tov, gp);
+  const fpg = safeDiv(pf, gp);
+  const pmPg = safeDiv(plusMinus, gp);
 
   // Defensive & Hustle Tracking derived stats (season-long)
   const defFgPct = safeDiv(s.defFgm || 0, s.defFga || 0);
@@ -179,39 +203,59 @@ export function calcSeasonDerived(s, teamStats = null) {
 }
 
 // Single-game Basketball-Reference Advanced Box Score line (including OBPM & DBPM)
-export function calcGameAdvancedLine(line, teamTot, oppTot, teamMin = 240, poss = 98) {
-  const min = Math.max(0.1, line.min || 0);
-  const fgPct = safeDiv(line.fgm, line.fga);
-  const tpPct = safeDiv(line.tpm, line.tpa);
-  const ftPct = safeDiv(line.ftm, line.fta);
-  const tsa = line.fga + 0.44 * line.fta;
-  const tsPct = safeDiv(line.pts, 2 * tsa);
-  const efgPct = safeDiv(line.fgm + 0.5 * line.tpm, line.fga);
-  const tpar = safeDiv(line.tpa, line.fga);
-  const ftr = safeDiv(line.fta, line.fga);
-  const tovPct = safeDiv(line.tov, line.fga + 0.44 * line.fta + line.tov);
+export function calcGameAdvancedLine(rawLine, rawTeamTot, rawOppTot, teamMin = 240, poss = 98) {
+  const line = rawLine || {};
+  const teamTot = rawTeamTot || {};
+  const oppTot = rawOppTot || {};
 
-  const tmMin5 = Math.max(48, teamMin / 5);
-  const teamPlays = Math.max(1, teamTot.fga + 0.44 * teamTot.fta + teamTot.tov);
-  const usgPct = Math.min(0.65, safeDiv((line.fga + 0.44 * line.fta + line.tov) * tmMin5, min * teamPlays));
-  const astDen = (min / tmMin5) * Math.max(1, teamTot.fgm) - line.fgm;
-  const astPct = astDen > 0.4 ? Math.min(0.75, Math.max(0, safeDiv(line.ast, astDen))) : 0;
-  const orbPct = Math.min(0.45, safeDiv(line.oreb * tmMin5, min * Math.max(1, teamTot.oreb + oppTot.dreb)));
-  const drbPct = Math.min(0.55, safeDiv(line.dreb * tmMin5, min * Math.max(1, teamTot.dreb + oppTot.oreb)));
-  const trbPct = Math.min(0.45, safeDiv(line.reb * tmMin5, min * Math.max(1, teamTot.reb + oppTot.reb)));
-  const stlPct = Math.min(0.15, safeDiv(line.stl * tmMin5, min * Math.max(1, poss)));
-  const blkPct = Math.min(0.25, safeDiv(line.blk * tmMin5, min * Math.max(1, oppTot.fga - oppTot.tpa)));
+  const min = Math.max(0.1, line.min || 0);
+  const pts = line.pts || 0;
+  const fgm = line.fgm || 0;
+  const fga = line.fga || 0;
+  const tpm = line.tpm || 0;
+  const tpa = line.tpa || 0;
+  const ftm = line.ftm || 0;
+  const fta = line.fta || 0;
+  const oreb = line.oreb || 0;
+  const dreb = line.dreb || 0;
+  const reb = line.reb ?? (oreb + dreb);
+  const ast = line.ast || 0;
+  const stl = line.stl || 0;
+  const blk = line.blk || 0;
+  const tov = line.tov || 0;
+  const pf = line.pf || 0;
+
+  const fgPct = safeDiv(fgm, fga);
+  const tpPct = safeDiv(tpm, tpa);
+  const ftPct = safeDiv(ftm, fta);
+  const tsa = fga + 0.44 * fta;
+  const tsPct = safeDiv(pts, 2 * tsa);
+  const efgPct = safeDiv(fgm + 0.5 * tpm, fga);
+  const tpar = safeDiv(tpa, fga);
+  const ftr = safeDiv(fta, fga);
+  const tovPct = safeDiv(tov, fga + 0.44 * fta + tov);
+
+  const tmMin5 = Math.max(48, (teamMin || 240) / 5);
+  const teamPlays = Math.max(1, (teamTot.fga || 0) + 0.44 * (teamTot.fta || 0) + (teamTot.tov || 0));
+  const usgPct = Math.min(0.65, safeDiv((fga + 0.44 * fta + tov) * tmMin5, min * teamPlays));
+  const astDen = (min / tmMin5) * Math.max(1, teamTot.fgm || 0) - fgm;
+  const astPct = astDen > 0.4 ? Math.min(0.75, Math.max(0, safeDiv(ast, astDen))) : 0;
+  const orbPct = Math.min(0.45, safeDiv(oreb * tmMin5, min * Math.max(1, (teamTot.oreb || 0) + (oppTot.dreb || 0))));
+  const drbPct = Math.min(0.55, safeDiv(dreb * tmMin5, min * Math.max(1, (teamTot.dreb || 0) + (oppTot.oreb || 0))));
+  const trbPct = Math.min(0.45, safeDiv(reb * tmMin5, min * Math.max(1, (teamTot.reb || 0) + (oppTot.reb || 0))));
+  const stlPct = Math.min(0.15, safeDiv(stl * tmMin5, min * Math.max(1, poss || 98)));
+  const blkPct = Math.min(0.25, safeDiv(blk * tmMin5, min * Math.max(1, (oppTot.fga || 0) - (oppTot.tpa || 0))));
 
   const obpm = min >= 2
     ? (tsPct - 0.565) * 26 + (astPct - 0.14) * 14 + (orbPct - 0.05) * 20 - (tovPct - 0.13) * 22 + (usgPct - 0.20) * 6.5
     : 0;
   const dbpm = min >= 2
-    ? (stlPct - 0.015) * 135 + (blkPct - 0.018) * 65 + (drbPct - 0.15) * 10 - safeDiv(line.pf, min) * 12 + 0.2
+    ? (stlPct - 0.015) * 135 + (blkPct - 0.018) * 65 + (drbPct - 0.15) * 10 - safeDiv(pf, min) * 12 + 0.2
     : 0;
   const bpm = obpm + dbpm;
 
-  const teamOrtg = safeDiv(teamTot.pts * 100, Math.max(1, poss));
-  const teamDrtg = safeDiv(oppTot.pts * 100, Math.max(1, poss));
+  const teamOrtg = safeDiv((teamTot.pts || 0) * 100, Math.max(1, poss || 98));
+  const teamDrtg = safeDiv((oppTot.pts || 0) * 100, Math.max(1, poss || 98));
   const ortg = Math.round(clamp(teamOrtg + obpm * 1.45 + (tsPct - 0.56) * 25, 45, 185));
   const drtg = Math.round(clamp(teamDrtg - dbpm * 1.45, 55, 165));
 

@@ -203,11 +203,11 @@ export function TouchControlsOverlay({ engineRef, hud, userSide }) {
         display: 'flex',
         justifyContent: 'space-between',
         alignItems: 'flex-end',
-        padding: '10px 14px',
+        padding: '10px 14px max(10px, env(safe-area-inset-bottom))',
         zIndex: 12,
       }}
     >
-      {/* Top-Center On-Screen START Button for In-Game Settings & Camera */}
+      {/* Bottom-Center On-Screen START Button (lowered away from top bezel) */}
       <button
         type="button"
         onPointerDown={(e) => {
@@ -217,17 +217,17 @@ export function TouchControlsOverlay({ engineRef, hud, userSide }) {
         }}
         style={{
           position: 'absolute',
-          top: 10,
+          bottom: 'max(10px, env(safe-area-inset-bottom))',
           left: '50%',
           transform: 'translateX(-50%)',
           pointerEvents: 'auto',
           display: 'flex',
           alignItems: 'center',
           gap: 6,
-          padding: '5px 14px',
+          padding: '6px 16px',
           borderRadius: 999,
-          background: 'rgba(12, 16, 22, 0.72)',
-          border: '1.5px solid rgba(229, 163, 67, 0.65)',
+          background: 'rgba(12, 16, 22, 0.78)',
+          border: '1.5px solid rgba(229, 163, 67, 0.68)',
           color: '#f3f1ed',
           fontFamily: '"Barlow Condensed", sans-serif',
           fontSize: 12,
@@ -246,13 +246,13 @@ export function TouchControlsOverlay({ engineRef, hud, userSide }) {
       </button>
 
       {/* Left Side: Hold triggers + Left Move Stick */}
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, pointerEvents: 'auto' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, pointerEvents: 'auto' }}>
         <div style={{ display: 'flex', gap: 8 }}>
           <TouchBtn
             label={onOffense ? 'POST' : 'STANCE'}
             sub="HOLD"
             color="#e5a343"
-            size={48}
+            size={46}
             active={stanceHeld}
             onDown={() => { setStanceHeld(true); engineRef.current?.setTouchStance(true); }}
             onUp={() => { setStanceHeld(false); engineRef.current?.setTouchStance(false); }}
@@ -261,15 +261,15 @@ export function TouchControlsOverlay({ engineRef, hud, userSide }) {
             label="TURBO"
             sub="SPRINT"
             color="#35c47a"
-            size={48}
+            size={46}
             active={sprintHeld}
             onDown={() => { setSprintHeld(true); engineRef.current?.setTouchSprint(true); }}
             onUp={() => { setSprintHeld(false); engineRef.current?.setTouchSprint(false); }}
           />
         </div>
         <VirtualStick
-          size={112}
-          knobSize={44}
+          size={108}
+          knobSize={42}
           label="MOVE"
           accent="#e5a343"
           onMove={(x, y) => engineRef.current?.setTouchMove(x, y)}
