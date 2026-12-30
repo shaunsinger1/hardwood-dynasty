@@ -889,7 +889,7 @@ export function runProgressionAndStartNextSeason(league) {
       '3-Point Shooting': ['three', 'ft', 'mid'],
       'Slash & Finish': ['layup', 'close', 'vert'],
       'Playmaking': ['pass', 'handle', 'offIQ'],
-      'Perimeter Defense': ['perimD', 'steal', 'defIQ'],
+      'Perimeter Defense': ['perimD', 'poaD', 'lateral', 'hipFluidity', 'steal', 'defIQ'],
       'Rim Protection': ['intD', 'block', 'drb'],
       'Physical Conditioning': ['speed', 'stamina', 'strength'],
     }[focus] || [];

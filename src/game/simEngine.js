@@ -424,7 +424,9 @@ export function simPossession(session) {
   const clutchMod = crunch && hasBadge(shooter, 'Clutch Gene') ? 0.042 : 0;
   const assistMod = assisted ? 0.028 + (hasBadge(handler, 'Floor General') ? 0.018 : 0) : 0;
   const rimDef = defPlayers.reduce((m, d) => Math.max(m, d.attrs.intD * 0.6 + d.attrs.block * 0.4), 60);
-  const perimDef = defender.attrs.perimD * 0.65 + defender.attrs.defIQ * 0.35;
+  const poa = defender.attrs.poaD ?? defender.attrs.perimD;
+  const lat = defender.attrs.lateral ?? defender.attrs.speed;
+  const perimDef = defender.attrs.perimD * 0.45 + poa * 0.25 + lat * 0.1 + defender.attrs.defIQ * 0.20;
 
   let makeProb;
   if (isThree) {

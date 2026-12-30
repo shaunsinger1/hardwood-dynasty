@@ -564,12 +564,13 @@ export class CourtEngine {
         this.iconPassMode = false;
       }
 
-      // Sprint (ShiftLeft) & Post-Up (KeyZ) hold states
+      const onOffense = this.possession === this.userSide;
+      // Sprint (ShiftLeft), Post-Up (offense KeyZ) & Defensive Stance (defense KeyZ)
       setVirtualKey('ShiftLeft', bindings.sprint !== null && bindings.sprint !== undefined && pressed(bindings.sprint));
-      setVirtualKey('KeyZ', bindings.postUp !== null && bindings.postUp !== undefined && pressed(bindings.postUp));
+      const stanceBtn = onOffense ? bindings.postUp : bindings.defStance;
+      setVirtualKey('KeyZ', stanceBtn !== null && stanceBtn !== undefined && pressed(stanceBtn));
 
       // Contextual actions (Offense vs Defense + Pause)
-      const onOffense = this.possession === this.userSide;
       const activeActions = onOffense
         ? ['pause', 'iconPass', 'shoot', 'layupDunk', 'pass', 'crossover', 'screen', 'cyclePlay']
         : ['pause', 'steal', 'block', 'switchDef'];
@@ -753,13 +754,12 @@ export class CourtEngine {
   beginUserShot(shooter, forceRimAttack = false) {
     this.shootHeld = true;
     const atkRight = this.attackRight(shooter.side);
-    const hx = atkRight ? COURT_DIMS.HOOP_X_RIGHT : COURT_DIMS.HOOP_X_LEFT;
-    const hy = COURT_DIMS.HOOP_Y;
     const isThree = isThreePointSpot(shooter.x, shooter.y, atkRight);
     const zone = classifyZone(shooter.x, shooter.y, atkRight);
     const contest = this.getContestLevel(shooter);
     const shotType = this.classifyUserShotType(shooter, forceRimAttack);
     const rating = isThree ? shooter.player.attrs.three : zone === 'mid' ? shooter.player.attrs.mid : shooter.player.attrs.layup;
+    const wasDriving = Math.hypot(shooter.vx, shooter.vy) > 5.5;
 
     // Green window scales with rating & openness!
     const winWidth = clamp(0.11 + (rating - 60) * 0.0028 - contest * 0.075 + (shooter.player.badges?.includes('Deep Range') && isThree ? 0.03 : 0), 0.06, 0.24);
@@ -776,23 +776,32 @@ export class CourtEngine {
       isThree,
       zone,
       shotType,
+      pressTime: performance.now(),
+      wasDriving,
+      committedJump: false,
       releaseFlash: 0,
       releaseLabel: '',
       releaseColor: '#35c47a',
     };
+  }
 
-    // Shot-type launch movement & jump lift
-    if (shotType === 'dunk' || shotType === 'layup' || shotType === 'reverse_layup') {
+  commitShotJump(shooter, m) {
+    if (m.committedJump) return;
+    m.committedJump = true;
+    const atkRight = this.attackRight(shooter.side);
+    const hx = atkRight ? COURT_DIMS.HOOP_X_RIGHT : COURT_DIMS.HOOP_X_LEFT;
+    const hy = COURT_DIMS.HOOP_Y;
+    if (m.shotType === 'dunk' || m.shotType === 'layup' || m.shotType === 'reverse_layup') {
       const ang = Math.atan2(hy - shooter.y, hx - shooter.x);
-      const leapSpd = shotType === 'dunk' ? 16 : 12;
+      const leapSpd = m.shotType === 'dunk' ? 16 : 12;
       shooter.vx = Math.cos(ang) * leapSpd;
       shooter.vy = Math.sin(ang) * leapSpd;
       shooter.z = 0.6;
-      shooter.vz = shotType === 'dunk' ? 14.5 : 11.2;
-      if (shotType === 'dunk') {
+      shooter.vz = m.shotType === 'dunk' ? 14.5 : 11.2;
+      if (m.shotType === 'dunk') {
         this.addFloat(shooter.x, shooter.y - 2.2, 'TAKEOFF!', '#e5a343', 0.75);
       }
-    } else if (shotType === 'fadeaway') {
+    } else if (m.shotType === 'fadeaway') {
       shooter.vx = (atkRight ? -1 : 1) * 7.5;
       shooter.z = 0.5;
       shooter.vz = 10.5;
@@ -802,13 +811,50 @@ export class CourtEngine {
     }
   }
 
+  triggerShotFakeOrPivotDrag(shooter, wasDriving) {
+    if (wasDriving) {
+      // Pivot Drag / Gather step on a drive
+      shooter.vx *= 0.42;
+      shooter.vy *= 0.42;
+      shooter.anim = { type: 'pivot_drag', timer: 0.34, duration: 0.34, fromHand: shooter.dribbleHand || 'right', dir: 1 };
+      this.addFloat(shooter.x, shooter.y - 2.2, 'PIVOT DRAG!', '#4ea5d9', 0.9);
+    } else {
+      // Pump Fake / Shot Fake
+      shooter.anim = { type: 'pump_fake', timer: 0.28, duration: 0.28, fromHand: shooter.dribbleHand || 'right', dir: 1 };
+      this.addFloat(shooter.x, shooter.y - 2.2, 'SHOT FAKE!', '#e5a343', 0.85);
+    }
+
+    // Bait nearby defenders into jumping!
+    const opps = this.getTeamEntities(shooter.side === 'home' ? 'away' : 'home');
+    for (const def of opps) {
+      if (dist(shooter.x, shooter.y, def.x, def.y) < 5.0) {
+        const iq = def.player.attrs.defIQ ?? 65;
+        const baitChance = clamp(0.62 - (iq - 65) * 0.007 + (wasDriving ? 0.10 : 0), 0.22, 0.82);
+        if (Math.random() < baitChance) {
+          def.z = 0.5;
+          def.vz = 10.5;
+          def.stunTimer = 0.68;
+          this.addFloat(def.x, def.y - 2.2, 'BIT ON FAKE!', '#35c47a', 0.9);
+        }
+      }
+    }
+    sfx.dribble();
+  }
+
   releaseUserShot() {
     if (!this.shotMeter.active) return;
     const shooter = this.getEntity(this.shotMeter.playerId);
     const m = this.shotMeter;
+    const heldMs = performance.now() - (m.pressTime || 0);
     m.active = false;
     this.shootHeld = false;
     if (!shooter || this.ball.holderId !== shooter.id) return;
+
+    // Quick tap (<155ms) = Shot Fake or Pivot Drag on a drive!
+    if (heldMs < 155 && !m.committedJump) {
+      this.triggerShotFakeOrPivotDrag(shooter, m.wasDriving);
+      return;
+    }
 
     const val = m.value;
     let timingMod = 0;
@@ -1270,6 +1316,8 @@ export class CourtEngine {
     // Update timers
     this.stealCooldown = Math.max(0, this.stealCooldown - dt);
     this.assistTimer = Math.max(0, this.assistTimer - dt);
+    this.bumpCooldown = Math.max(0, (this.bumpCooldown || 0) - dt);
+    this.ball.pickupLock = Math.max(0, (this.ball.pickupLock || 0) - dt);
     this.netWave.left = Math.max(0, this.netWave.left - dt * 2.2);
     this.netWave.right = Math.max(0, this.netWave.right - dt * 2.2);
     if (this.banner.timer > 0) this.banner.timer -= dt;
@@ -1329,8 +1377,12 @@ export class CourtEngine {
       }
     });
 
-    // Shot meter progression
+    // Shot meter progression (commit jump after 155ms hold so quick taps stay Shot Fake / Pivot Drag)
     if (this.shotMeter.active) {
+      const shooter = this.getEntity(this.shotMeter.playerId);
+      if (shooter && !this.shotMeter.committedJump && performance.now() - (this.shotMeter.pressTime || 0) >= 155) {
+        this.commitShotJump(shooter, this.shotMeter);
+      }
       const speed = this.shotMeter.isThree ? 1.08 : 1.28;
       this.shotMeter.value += dt * speed * this.shotMeter.dir;
       if (this.shotMeter.value >= 1.0) {
@@ -1392,6 +1444,8 @@ export class CourtEngine {
       } else if (e.id === this.controlledId && this.userSide !== 'spectate') {
         this.updateUserEntity(e, dt);
       } else {
+        e.isPosting = false;
+        e.isDefStance = false;
         this.updateAIEntity(e, dt);
       }
       // Integrate position (allow inbounder to stand out-of-bounds behind baseline)
@@ -1401,9 +1455,11 @@ export class CourtEngine {
       e.y = clamp(e.y + e.vy * dt, 1.8, W - 1.8);
       const spd = Math.hypot(e.vx, e.vy);
       if (e.isPosting) {
-        // Back to the basket while posting up
         e.facing = this.attackRight(e.side) ? Math.PI : 0;
         e.runPhase = spd > 0.8 ? (e.runPhase || 0) + spd * dt * 0.35 : 0;
+      } else if (e.isDefStance) {
+        e.facing = Math.atan2(this.ball.y - e.y, this.ball.x - e.x);
+        e.runPhase = spd > 0.8 ? (e.runPhase || 0) + spd * dt * 0.48 : 0;
       } else if (spd > 1.2) {
         e.facing = Math.atan2(e.vy, e.vx);
         e.runPhase = (e.runPhase || 0) + spd * dt * 0.42;
@@ -1412,7 +1468,7 @@ export class CourtEngine {
       }
     }
 
-    // Soft collision separation so players feel solid on court
+    // Meaningful body contact & collision separation
     for (let i = 0; i < this.entities.length; i++) {
       for (let j = i + 1; j < this.entities.length; j++) {
         const a = this.entities[i], b = this.entities[j];
@@ -1426,6 +1482,47 @@ export class CourtEngine {
           if (screenerLock && a.side !== b.side) {
             if (a.id === this.screenActive.screenerId) { b.x += nx * push * 1.9; b.y += ny * push * 1.9; }
             else { a.x -= nx * push * 1.9; a.y -= ny * push * 1.9; }
+          } else if (a.side !== b.side && (a.id === this.ball.holderId || b.id === this.ball.holderId)) {
+            // Physical body contact between ball handler and defender!
+            const off = a.id === this.ball.holderId ? a : b;
+            const def = off === a ? b : a;
+            const offSpd = Math.hypot(off.vx, off.vy);
+            const poa = def.player.attrs.poaD ?? def.player.attrs.perimD;
+            const hip = def.player.attrs.hipFluidity ?? def.player.attrs.speed;
+            const defPower = poa * 0.45 + def.player.attrs.strength * 0.35 + hip * 0.2 + (def.isDefStance ? 14 : 0) - (def.turbo < 20 ? 12 : 0);
+            const offPower = off.player.attrs.strength * 0.5 + off.player.attrs.handle * 0.3 + off.player.attrs.speed * 0.2;
+
+            if (def.isDefStance && defPower >= offPower && offSpd > 5.5) {
+              // Defender walls up & cuts off the drive!
+              off.vx *= 0.38; off.vy *= 0.38;
+              off.x += (off === a ? -1 : 1) * nx * push * 1.4;
+              off.y += (off === a ? -1 : 1) * ny * push * 1.4;
+              if (this.bumpCooldown <= 0) {
+                this.bumpCooldown = 0.65;
+                this.addFloat(off.x, off.y - 2, 'WALL UP!', '#e5a343', 0.8);
+                // Hard body bump can jar the ball loose on low handle or tired legs
+                const bobbleRisk = (off.player.attrs.handle < 68 || off.turbo < 18) ? 0.22 : 0.06;
+                if (Math.random() < bobbleRisk && this.ball.state === 'held') {
+                  this.ball.state = 'loose';
+                  this.ball.holderId = null;
+                  this.ball.pickupLock = 0.24;
+                  this.ball.lastLooseFromSide = off.side;
+                  this.ball.lastTouchedBy = def.id;
+                  this.ball.vx = (Math.random() - 0.5) * 16;
+                  this.ball.vy = (Math.random() - 0.5) * 16;
+                  this.ball.vz = 6;
+                  this.addFloat(off.x, off.y - 2.6, 'BOBBLE!', '#e35d56', 1.0);
+                }
+              }
+            } else if (offPower > defPower + 8 && offSpd > 7) {
+              // Strong/fast driver bumps defender off balance
+              def.x += (def === b ? 1 : -1) * nx * push * 1.8;
+              def.y += (def === b ? 1 : -1) * ny * push * 1.8;
+              def.stunTimer = Math.max(def.stunTimer, 0.22);
+            } else {
+              a.x -= nx * push; a.y -= ny * push;
+              b.x += nx * push; b.y += ny * push;
+            }
           } else {
             a.x -= nx * push; a.y -= ny * push;
             b.x += nx * push; b.y += ny * push;
@@ -1453,19 +1550,33 @@ export class CourtEngine {
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) ix += 1;
     const len = Math.hypot(ix, iy);
     const hasBall = this.ball.holderId === e.id;
-    const postHeld = hasBall && (this.keys.has('KeyZ') || this.keys.has('ControlLeft')) && !this.shotMeter.active;
+    const zHeld = this.keys.has('KeyZ') || this.keys.has('ControlLeft');
+    const postHeld = hasBall && zHeld && !this.shotMeter.active;
+    const defStanceHeld = !hasBall && e.side !== this.possession && zHeld;
     e.isPosting = postHeld;
+    e.isDefStance = defStanceHeld;
 
-    const sprinting = !postHeld && (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && len > 0.1 && e.turbo > 4 && !this.shotMeter.active;
+    const sprinting = !postHeld && !defStanceHeld && (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && len > 0.1 && e.turbo > 4 && !this.shotMeter.active;
     if (sprinting) e.turbo = Math.max(0, e.turbo - dt * 28);
+    else if (defStanceHeld && len > 0.1) e.turbo = Math.max(0, e.turbo - dt * 12);
     else e.turbo = Math.min(100, e.turbo + dt * 19);
 
+    const latAttr = e.player.attrs.lateral ?? e.player.attrs.speed;
+    const hipAttr = e.player.attrs.hipFluidity ?? e.player.attrs.speed;
     const speedBase = 16.5 + (e.player.attrs.speed / 100) * 8.5;
-    const maxSpd = speedBase * (postHeld ? 0.58 : sprinting ? 1.34 : 1.0) * (hasBall ? 0.92 : 1.0) * (this.shotMeter.active ? 0.25 : 1.0);
+    let maxSpd = speedBase * (postHeld ? 0.58 : sprinting ? 1.34 : 1.0) * (hasBall ? 0.92 : 1.0) * (this.shotMeter.active ? 0.25 : 1.0);
+    let accel = 11.5;
+
+    if (defStanceHeld) {
+      // Defensive slide speed & snap scale with lateral ability, hip fluidity, speed & stamina
+      const staminaMult = e.turbo < 20 ? 0.62 : 1.0;
+      const latSpd = 12.5 + (latAttr / 100) * 7.5 + (e.player.attrs.speed / 100) * 3.0;
+      maxSpd = latSpd * staminaMult;
+      accel = (11.0 + (hipAttr / 100) * 8.5) * staminaMult;
+    }
 
     const tx = len > 0 ? (ix / len) * maxSpd : 0;
     const ty = len > 0 ? (iy / len) * maxSpd : 0;
-    const accel = 11.5;
     e.vx += (tx - e.vx) * Math.min(1, accel * dt);
     e.vy += (ty - e.vy) * Math.min(1, accel * dt);
 
@@ -1610,7 +1721,16 @@ export class CourtEngine {
       const handSign = h.dribbleHand === 'left' ? -1 : 1;
       const sideOffset = h.radius + 0.42;
 
-      if (h.anim && ['crossover', 'behind_back', 'spin'].includes(h.anim.type) && !this.shotMeter.active) {
+      if (h.anim && h.anim.type === 'pump_fake') {
+        const t = clamp(1 - h.anim.timer / h.anim.duration, 0, 1);
+        b.x = h.x + Math.cos(h.facing) * (h.radius + 0.35);
+        b.y = h.y + Math.sin(h.facing) * (h.radius + 0.35);
+        b.z = 3.2 + Math.sin(t * Math.PI) * 2.6;
+      } else if (h.anim && h.anim.type === 'pivot_drag') {
+        b.x = h.x + Math.cos(h.facing + handSign * 0.65) * (h.radius + 0.3);
+        b.y = h.y + Math.sin(h.facing + handSign * 0.65) * (h.radius + 0.3);
+        b.z = 2.6;
+      } else if (h.anim && ['crossover', 'behind_back', 'spin'].includes(h.anim.type) && !this.shotMeter.active) {
         const t = clamp(1 - h.anim.timer / h.anim.duration, 0, 1);
         const fromSign = h.anim.fromHand === 'left' ? -1 : 1;
         const toSign = -fromSign;
@@ -1690,6 +1810,7 @@ export class CourtEngine {
               const defSpd = 16 + Math.random() * 14;
               b.state = 'loose';
               b.holderId = null;
+              b.pickupLock = 0.22;
               b.trail = [];
               b.lastShooterSide = null;
               b.lastLooseFromSide = to.side;
@@ -1750,9 +1871,11 @@ export class CourtEngine {
       if (b.x < 1.5 || b.x > L - 1.5) { b.vx *= -0.6; b.x = clamp(b.x, 1.6, L - 1.6); }
       if (b.y < 1.5 || b.y > W - 1.5) { b.vy *= -0.6; b.y = clamp(b.y, 1.6, W - 1.6); }
 
-      // Pickup / Rebound / Scramble recovery check
-      for (const e of this.entities) {
-        if (dist(e.x, e.y, b.x, b.y) < e.radius + 1.55 && b.z < 6.5) {
+      // De-magnetized Pickup / Rebound / Scramble recovery check
+      const ballSpd = Math.hypot(b.vx, b.vy);
+      if ((b.pickupLock || 0) <= 0 && ballSpd < 25) {
+        for (const e of this.entities) {
+          if (dist(e.x, e.y, b.x, b.y) < e.radius + 1.15 && b.z < 5.4) {
           const isOreb = b.lastShooterSide === e.side;
           const line = this.session.box[e.side]?.[e.id];
           if (line && b.lastShooterSide) {
@@ -1787,6 +1910,7 @@ export class CourtEngine {
           this.session.possession = e.side;
           this.pickBestControlled();
           break;
+          }
         }
       }
     }
@@ -2191,7 +2315,7 @@ export class CourtEngine {
     const spd = Math.hypot(e.vx, e.vy);
     const stride = spd > 1.2 ? Math.sin(e.runPhase || 0) : 0;
     const bob = spd > 1.2 ? Math.abs(Math.cos(e.runPhase || 0)) * (r * 0.12) : 0;
-    const postCrouch = e.isPosting ? r * 0.14 : 0;
+    const postCrouch = (e.isPosting || e.isDefStance) ? r * 0.16 : 0;
     const dy = py - lift - bob + postCrouch;
     const faceRight = Math.cos(e.facing) >= 0;
     const faceDir = faceRight ? 1 : -1;
@@ -2209,27 +2333,28 @@ export class CourtEngine {
     ctx.save();
     ctx.translate(px + leanX, dy);
 
-    // 1. Animated Legs & Sneakers
+    // 1. Animated Legs & Sneakers (wider base in defensive stance / post-up)
+    const stanceSpread = (e.isDefStance || e.isPosting) ? r * 0.18 : 0;
     const legSwing = stride * r * 0.45;
     ctx.lineCap = 'round';
     ctx.strokeStyle = e.skinTone || '#d99b6c';
     ctx.lineWidth = Math.max(2.2, r * 0.26);
     // Back leg
     ctx.beginPath();
-    ctx.moveTo(-r * 0.22, r * 0.35);
-    ctx.lineTo(-r * 0.25 - legSwing * 0.5, r * 0.88 - Math.max(0, -stride) * r * 0.18);
+    ctx.moveTo(-r * 0.22 - stanceSpread, r * 0.35);
+    ctx.lineTo(-r * 0.25 - stanceSpread - legSwing * 0.5, r * 0.88 - Math.max(0, -stride) * r * 0.18);
     ctx.stroke();
     // Front leg
     ctx.beginPath();
-    ctx.moveTo(r * 0.22, r * 0.35);
-    ctx.lineTo(r * 0.25 + legSwing * 0.5, r * 0.88 - Math.max(0, stride) * r * 0.18);
+    ctx.moveTo(r * 0.22 + stanceSpread, r * 0.35);
+    ctx.lineTo(r * 0.25 + stanceSpread + legSwing * 0.5, r * 0.88 - Math.max(0, stride) * r * 0.18);
     ctx.stroke();
 
     // Sneakers
     ctx.fillStyle = '#f3f1ed';
     ctx.beginPath();
-    ctx.ellipse(-r * 0.25 - legSwing * 0.5 + faceDir * r * 0.08, r * 0.92, r * 0.19, r * 0.1, 0, 0, Math.PI * 2);
-    ctx.ellipse(r * 0.25 + legSwing * 0.5 + faceDir * r * 0.08, r * 0.92, r * 0.19, r * 0.1, 0, 0, Math.PI * 2);
+    ctx.ellipse(-r * 0.25 - stanceSpread - legSwing * 0.5 + faceDir * r * 0.08, r * 0.92, r * 0.19, r * 0.1, 0, 0, Math.PI * 2);
+    ctx.ellipse(r * 0.25 + stanceSpread + legSwing * 0.5 + faceDir * r * 0.08, r * 0.92, r * 0.19, r * 0.1, 0, 0, Math.PI * 2);
     ctx.fill();
 
     // 2. Shorts
@@ -2257,20 +2382,29 @@ export class CourtEngine {
     ctx.fillText(String(e.player.jersey), 0, -r * 0.16);
     ctx.restore();
 
-    // 4. Animated Arms (dribbling, shooting, crossover/behind-back, steal reach, or running)
+    // 4. Animated Arms (dribbling, shooting, pump fake, defensive stance, steal reach, or running)
     ctx.strokeStyle = e.skinTone || '#d99b6c';
     ctx.lineWidth = Math.max(2, r * 0.22);
     const armSwing = stride * r * 0.38;
     const isStealing = e.anim && e.anim.type === 'steal';
+    const isPumpFake = e.anim && e.anim.type === 'pump_fake';
     const isJumping = e.z > 0.8;
 
-    if (isShooting || isJumping) {
-      // Both arms raised for jump shot / contest / block
+    if (isShooting || isJumping || isPumpFake) {
+      // Both arms raised for jump shot / contest / pump fake
       ctx.beginPath();
       ctx.moveTo(-r * 0.56, -r * 0.36);
       ctx.lineTo(-r * 0.68, -r * 1.05);
       ctx.moveTo(r * 0.56, -r * 0.36);
       ctx.lineTo(r * 0.65, -r * 1.12);
+      ctx.stroke();
+    } else if (e.isDefStance) {
+      // Wide defensive stance arms out!
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.56, -r * 0.36);
+      ctx.lineTo(-r * 1.08, -r * 0.28);
+      ctx.moveTo(r * 0.56, -r * 0.36);
+      ctx.lineTo(r * 1.08, -r * 0.28);
       ctx.stroke();
     } else if (isStealing) {
       // Steal lunge reach-in arm

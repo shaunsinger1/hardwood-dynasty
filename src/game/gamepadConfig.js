@@ -36,6 +36,7 @@ export const GAMEPAD_ACTIONS = [
   { id: 'crossover', label: 'Dribble / Post Move', group: 'Offense', desc: 'Crossover/spin, or Drop-Step/Shimmy in the post' },
   { id: 'screen', label: 'Call Screen / Pick & Roll', group: 'Offense', desc: 'Summon big man to set a screen' },
   { id: 'cyclePlay', label: 'Cycle Offensive Play', group: 'Offense', desc: 'Switch between 5-Out, PnR, Horns, etc.' },
+  { id: 'defStance', label: 'Defensive Stance (Hold)', group: 'Defense', desc: 'Crouch & slide laterally (uses Stamina, Lateral & Hip Fluidity)' },
   { id: 'steal', label: 'Steal / Poke Ball', group: 'Defense', desc: 'Reach in for a steal on the ball handler' },
   { id: 'block', label: 'Block / Rebound Jump', group: 'Defense', desc: 'Jump to contest shots or grab boards' },
   { id: 'switchDef', label: 'Switch Defender', group: 'Defense', desc: 'Swap to defender closest to the ball' },
@@ -50,6 +51,7 @@ export const PRESET_2K = {
     shoot: 2,      // X / Square
     layupDunk: null, // Optional; Turbo + Shoot while driving triggers layup/dunk
     postUp: 6,     // LT / L2
+    defStance: 6,  // LT / L2
     pass: 0,       // A / Cross
     iconPass: 5,   // RB / R1
     crossover: 1,  // B / Circle
@@ -70,6 +72,7 @@ export const PRESET_CLASSIC = {
     shoot: 0,      // A / Cross
     layupDunk: null,
     postUp: 6,     // LT / L2
+    defStance: 6,  // LT / L2
     pass: 1,       // B / Circle
     iconPass: 5,   // RB / R1
     crossover: 2,  // X / Square

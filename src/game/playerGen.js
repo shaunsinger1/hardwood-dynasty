@@ -65,11 +65,11 @@ export function gauss(mean = 0, std = 1) {
 // Compute overall rating weighted by position
 export function calcOverall(attrs, pos) {
   const weights = {
-    PG: { three: 0.12, mid: 0.08, layup: 0.11, close: 0.04, ft: 0.04, pass: 0.16, handle: 0.14, post: 0.01, offIQ: 0.09, orb: 0.01, drb: 0.02, perimD: 0.06, intD: 0.01, steal: 0.03, block: 0.005, defIQ: 0.03, speed: 0.025, vert: 0.01, strength: 0.005, stamina: 0.005 },
-    SG: { three: 0.16, mid: 0.11, layup: 0.12, close: 0.04, ft: 0.05, pass: 0.07, handle: 0.09, post: 0.02, offIQ: 0.07, orb: 0.01, drb: 0.03, perimD: 0.08, intD: 0.015, steal: 0.03, block: 0.01, defIQ: 0.04, speed: 0.025, vert: 0.015, strength: 0.01, stamina: 0.005 },
-    SF: { three: 0.13, mid: 0.09, layup: 0.11, close: 0.06, ft: 0.04, pass: 0.06, handle: 0.06, post: 0.04, offIQ: 0.07, orb: 0.025, drb: 0.05, perimD: 0.08, intD: 0.04, steal: 0.025, block: 0.02, defIQ: 0.045, speed: 0.02, vert: 0.015, strength: 0.015, stamina: 0.005 },
-    PF: { three: 0.09, mid: 0.08, layup: 0.09, close: 0.10, ft: 0.03, pass: 0.04, handle: 0.035, post: 0.09, offIQ: 0.06, orb: 0.05, drb: 0.08, perimD: 0.04, intD: 0.075, steal: 0.01, block: 0.04, defIQ: 0.045, speed: 0.01, vert: 0.01, strength: 0.02, stamina: 0.005 },
-    C:  { three: 0.05, mid: 0.05, layup: 0.08, close: 0.13, ft: 0.03, pass: 0.045, handle: 0.02, post: 0.11, offIQ: 0.05, orb: 0.08, drb: 0.10, perimD: 0.02, intD: 0.10, steal: 0.005, block: 0.07, defIQ: 0.04, speed: 0.005, vert: 0.005, strength: 0.01, stamina: 0.005 },
+    PG: { three: 0.12, mid: 0.08, layup: 0.11, close: 0.04, ft: 0.04, pass: 0.16, handle: 0.14, post: 0.01, offIQ: 0.09, orb: 0.01, drb: 0.02, perimD: 0.05, poaD: 0.02, lateral: 0.015, hipFluidity: 0.01, intD: 0.01, steal: 0.03, block: 0.005, defIQ: 0.03, speed: 0.025, vert: 0.01, strength: 0.005, stamina: 0.005 },
+    SG: { three: 0.16, mid: 0.11, layup: 0.12, close: 0.04, ft: 0.05, pass: 0.07, handle: 0.09, post: 0.02, offIQ: 0.07, orb: 0.01, drb: 0.03, perimD: 0.06, poaD: 0.025, lateral: 0.015, hipFluidity: 0.01, intD: 0.015, steal: 0.03, block: 0.01, defIQ: 0.04, speed: 0.025, vert: 0.015, strength: 0.01, stamina: 0.005 },
+    SF: { three: 0.13, mid: 0.09, layup: 0.11, close: 0.06, ft: 0.04, pass: 0.06, handle: 0.06, post: 0.04, offIQ: 0.07, orb: 0.025, drb: 0.05, perimD: 0.06, poaD: 0.025, lateral: 0.015, hipFluidity: 0.01, intD: 0.04, steal: 0.025, block: 0.02, defIQ: 0.045, speed: 0.02, vert: 0.015, strength: 0.015, stamina: 0.005 },
+    PF: { three: 0.09, mid: 0.08, layup: 0.09, close: 0.10, ft: 0.03, pass: 0.04, handle: 0.035, post: 0.09, offIQ: 0.06, orb: 0.05, drb: 0.08, perimD: 0.035, poaD: 0.01, lateral: 0.01, hipFluidity: 0.005, intD: 0.075, steal: 0.01, block: 0.04, defIQ: 0.045, speed: 0.01, vert: 0.01, strength: 0.02, stamina: 0.005 },
+    C:  { three: 0.05, mid: 0.05, layup: 0.08, close: 0.13, ft: 0.03, pass: 0.045, handle: 0.02, post: 0.11, offIQ: 0.05, orb: 0.08, drb: 0.10, perimD: 0.02, poaD: 0.005, lateral: 0.005, hipFluidity: 0.005, intD: 0.10, steal: 0.005, block: 0.07, defIQ: 0.04, speed: 0.005, vert: 0.005, strength: 0.01, stamina: 0.005 },
   };
   const w = weights[pos] || weights.SF;
   let sum = 0;
@@ -207,24 +207,24 @@ export function generatePlayer({
 
   // Base skill profile bias by position
   const bias = {
-    PG: { three: 8, mid: 6, layup: 5, close: -8, ft: 8, pass: 18, handle: 18, post: -20, offIQ: 8, orb: -18, drb: -12, perimD: 2, intD: -20, steal: 8, block: -24, defIQ: 2, speed: 14, vert: 2, strength: -14, stamina: 6 },
-    SG: { three: 11, mid: 8, layup: 6, close: -4, ft: 7, pass: 2, handle: 8, post: -12, offIQ: 4, orb: -14, drb: -8, perimD: 4, intD: -14, steal: 5, block: -16, defIQ: 2, speed: 10, vert: 8, strength: -8, stamina: 6 },
-    SF: { three: 5, mid: 4, layup: 5, close: 2, ft: 2, pass: 0, handle: 2, post: -2, offIQ: 2, orb: -2, drb: 0, perimD: 5, intD: -2, steal: 2, block: -4, defIQ: 4, speed: 4, vert: 6, strength: 2, stamina: 4 },
-    PF: { three: -3, mid: 0, layup: 2, close: 8, ft: -4, pass: -6, handle: -8, post: 10, offIQ: 0, orb: 10, drb: 10, perimD: -5, intD: 8, steal: -6, block: 8, defIQ: 2, speed: -5, vert: 1, strength: 10, stamina: 1 },
-    C:  { three: -12, mid: -8, layup: 0, close: 14, ft: -10, pass: -10, handle: -16, post: 16, offIQ: -2, orb: 16, drb: 16, perimD: -14, intD: 16, steal: -12, block: 18, defIQ: 2, speed: -14, vert: -4, strength: 16, stamina: -2 },
+    PG: { three: 8, mid: 6, layup: 5, close: -8, ft: 8, pass: 18, handle: 18, post: -20, offIQ: 8, orb: -18, drb: -12, perimD: 2, poaD: 4, lateral: 12, hipFluidity: 14, intD: -20, steal: 8, block: -24, defIQ: 2, speed: 14, vert: 2, strength: -14, stamina: 6 },
+    SG: { three: 11, mid: 8, layup: 6, close: -4, ft: 7, pass: 2, handle: 8, post: -12, offIQ: 4, orb: -14, drb: -8, perimD: 4, poaD: 6, lateral: 9, hipFluidity: 10, intD: -14, steal: 5, block: -16, defIQ: 2, speed: 10, vert: 8, strength: -8, stamina: 6 },
+    SF: { three: 5, mid: 4, layup: 5, close: 2, ft: 2, pass: 0, handle: 2, post: -2, offIQ: 2, orb: -2, drb: 0, perimD: 5, poaD: 6, lateral: 5, hipFluidity: 6, intD: -2, steal: 2, block: -4, defIQ: 4, speed: 4, vert: 6, strength: 2, stamina: 4 },
+    PF: { three: -3, mid: 0, layup: 2, close: 8, ft: -4, pass: -6, handle: -8, post: 10, offIQ: 0, orb: 10, drb: 10, perimD: -5, poaD: -4, lateral: -4, hipFluidity: -5, intD: 8, steal: -6, block: 8, defIQ: 2, speed: -5, vert: 1, strength: 10, stamina: 1 },
+    C:  { three: -12, mid: -8, layup: 0, close: 14, ft: -10, pass: -10, handle: -16, post: 16, offIQ: -2, orb: 16, drb: 16, perimD: -14, poaD: -12, lateral: -14, hipFluidity: -16, intD: 16, steal: -12, block: 18, defIQ: 2, speed: -14, vert: -4, strength: 16, stamina: -2 },
   }[pos];
 
   // Signature archetype boosts for parody stars (e.g. S. Curvy = lethal 3PT, V. Wemby = elite rim protector)
   const styleBoost = {
     '3pt':   { three: 14, ft: 8, offIQ: 5 },
     'big3':  { three: 18, ft: 8, mid: 6 },
-    'slash': { layup: 11, vert: 12, speed: 8, close: 6 },
+    'slash': { layup: 11, vert: 12, speed: 8, close: 6, hipFluidity: 8, lateral: 6 },
     'play':  { pass: 14, handle: 11, offIQ: 8 },
     'post':  { post: 12, close: 10, mid: 5, strength: 8 },
-    'def':   { perimD: 12, steal: 9, defIQ: 9 },
+    'def':   { perimD: 12, poaD: 16, lateral: 14, hipFluidity: 12, steal: 9, defIQ: 9 },
     'rim':   { block: 16, intD: 13, drb: 7, orb: 6 },
     'reb':   { drb: 14, orb: 12, strength: 8 },
-    'all':   { three: 6, mid: 6, layup: 6, pass: 6, perimD: 6, offIQ: 7 },
+    'all':   { three: 6, mid: 6, layup: 6, pass: 6, perimD: 6, poaD: 6, lateral: 6, hipFluidity: 6, offIQ: 7 },
   }[styleTag] || {};
 
   // Add subtle player archetype variance
@@ -239,13 +239,15 @@ export function generatePlayer({
   for (const k of keys) {
     let val = rawCenter + bias[k] + (styleBoost[k] || 0) + gauss(0, styleTag ? 4.5 : 7.5);
     if (k === 'three') val += wildThree;
-    if (k === 'perimD' || k === 'intD' || k === 'block') val += wildDef * 0.7;
+    if (k === 'perimD' || k === 'poaD' || k === 'lateral' || k === 'hipFluidity' || k === 'intD' || k === 'block') val += wildDef * 0.7;
     if (k === 'pass' || k === 'handle') val += wildPlay * 0.7;
     attrs[k] = clamp(Math.round(val), 32, 99);
   }
   // Keep physicals grounded with age
   if (finalAge >= 32) {
     attrs.speed = clamp(attrs.speed - (finalAge - 31) * (styleTag === 'all' ? 1.5 : 3), 38, 92);
+    attrs.lateral = clamp(attrs.lateral - (finalAge - 31) * (styleTag === 'all' ? 1.2 : 2.5), 38, 92);
+    attrs.hipFluidity = clamp(attrs.hipFluidity - (finalAge - 31) * (styleTag === 'all' ? 1.2 : 2.5), 38, 92);
     attrs.vert = clamp(attrs.vert - (finalAge - 31) * (styleTag === 'all' ? 1.5 : 3), 38, 92);
     attrs.offIQ = clamp(attrs.offIQ + 5, 50, 99);
     attrs.defIQ = clamp(attrs.defIQ + 4, 50, 99);
@@ -257,7 +259,7 @@ export function generatePlayer({
   let guard = 0;
   while (Math.abs(diff) > 1 && guard < 12) {
     const nudge = Math.sign(diff) * Math.min(Math.abs(diff), 4);
-    for (const k of ['three', 'mid', 'layup', 'close', 'pass', 'handle', 'post', 'perimD', 'intD', 'drb', 'offIQ', 'defIQ']) {
+    for (const k of ['three', 'mid', 'layup', 'close', 'pass', 'handle', 'post', 'perimD', 'poaD', 'lateral', 'hipFluidity', 'intD', 'drb', 'offIQ', 'defIQ']) {
       attrs[k] = clamp(attrs[k] + nudge, 32, 99);
     }
     curOvr = calcOverall(attrs, pos);
