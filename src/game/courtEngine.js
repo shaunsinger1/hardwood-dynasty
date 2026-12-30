@@ -194,6 +194,12 @@ export class CourtEngine {
       ids.forEach((pid, slot) => {
         const p = this.session.pMap[pid];
         if (!p) return;
+        const heightNorm = clamp((p.heightIn - 72) / 14, 0, 1);
+        const skillNorm = clamp((p.attrs.handle - 35) / 62, 0, 1);
+        const dribbleMoveDur = 0.21 + heightNorm * 0.085 + (1 - skillNorm) * 0.085; // ~0.22s small guard -> ~0.37s tall big
+        const dribbleHeightFactor = 0.68 + heightNorm * 0.42 + (1 - skillNorm) * 0.38;
+        const skins = ['#f1c29b', '#d99b6c', '#b47449', '#7d4a2b', '#52301c'];
+        const hash = String(pid).split('').reduce((a, c) => a + c.charCodeAt(0), 0);
         this.entities.push({
           id: pid,
           player: p,
@@ -202,6 +208,7 @@ export class CourtEngine {
           teamColor: team.primary,
           accentColor: team.secondary,
           textColor: team.text || '#FFFFFF',
+          skinTone: skins[hash % skins.length],
           x: L / 2 + (side === 'home' ? -10 : 10),
           y: 12 + slot * 6.5,
           vx: 0, vy: 0, z: 0, vz: 0,
@@ -210,6 +217,11 @@ export class CourtEngine {
           turbo: 100,
           stunTimer: 0,
           actionTimer: 0,
+          dribbleMoveDur,
+          dribbleHeightFactor,
+          dribbleHand: 'right',
+          runPhase: 0,
+          anim: null,
           aiTargetX: L / 2,
           aiTargetY: W / 2,
           aiWait: 0,
@@ -298,29 +310,49 @@ export class CourtEngine {
         e.vx = 0; e.vy = 0; e.z = 0;
       });
     } else {
-      // Backcourt inbound placement after basket
+      // Out-of-bounds baseline inbound after made basket
+      const inbounder = offList[4] || offList[0];
       const pg = offList[0];
-      const baseX = atkRight ? 3.5 : L - 3.5;
-      pg.x = atkRight ? 10 : L - 10;
+      const baseX = atkRight ? 0.5 : L - 0.5;
+      pg.x = atkRight ? 10.5 : L - 10.5;
       pg.y = 25;
+      pg.vx = 0; pg.vy = 0; pg.z = 0;
       offList.forEach((e, i) => {
-        if (i === 0) return;
-        e.x = mapX(24 + i * 7);
+        if (i === 0 || e.id === inbounder.id) return;
+        e.x = mapX(22 + i * 7);
         e.y = [25, 10, 40, 18, 32][i] ?? 25;
         e.vx = 0; e.vy = 0; e.z = 0;
       });
       defList.forEach((e, i) => {
-        e.x = mapX(62 + (i >= 3 ? 12 : 0));
-        e.y = [25, 10, 40, 18, 32][i] ?? 25;
+        e.x = mapX(46 + (i >= 3 ? 14 : 0));
+        e.y = [25, 11, 39, 18, 32][i] ?? 25;
         e.vx = 0; e.vy = 0; e.z = 0;
       });
-      if (offList[4]) {
-        offList[4].x = baseX;
-        offList[4].y = 28;
-      }
+      inbounder.x = baseX;
+      inbounder.y = 21;
+      inbounder.vx = 0; inbounder.vy = 0; inbounder.z = 0;
+      inbounder.facing = atkRight ? 0 : Math.PI;
+
+      this.inbounderId = inbounder.id;
+      this.inboundTargetId = pg.id;
+      this.inboundTimer = 0.65;
+      this.ball.state = 'held';
+      this.ball.holderId = inbounder.id;
+      this.ball.x = inbounder.x;
+      this.ball.y = inbounder.y;
+      this.ball.z = 3.6;
+      this.ball.trail = [];
+      this.ball.shotInfo = null;
+      this.ball.lastLooseFromSide = null;
+      this.ball.lastTouchedBy = null;
+      this.ball.behindPlayerId = null;
+      this.phase = 'inbound';
+      this.pickBestControlled();
+      return;
     }
 
     const pg = offList[0];
+    this.inbounderId = null;
     this.ball.state = 'held';
     this.ball.holderId = pg.id;
     this.ball.x = pg.x;
@@ -328,6 +360,9 @@ export class CourtEngine {
     this.ball.z = 3.2;
     this.ball.trail = [];
     this.ball.shotInfo = null;
+    this.ball.lastLooseFromSide = null;
+    this.ball.lastTouchedBy = null;
+    this.ball.behindPlayerId = null;
     this.phase = 'play';
     this.pickBestControlled();
   }
@@ -527,8 +562,17 @@ export class CourtEngine {
         const mag = Math.hypot(rx, ry);
         if (mag > 0.65 && !this._rsCooldown && !this.paused && this.phase !== 'ended' && this.userSide !== 'spectate') {
           this._rsCooldown = true;
-          if (onOffense) this.triggerCrossover();
-          else this.triggerJumpOrContest();
+          if (onOffense) {
+            const atkR = this.attackRight(this.userSide);
+            const awayDir = atkR ? -1 : 1;
+            let move = 'crossover';
+            if (Math.abs(rx) > Math.abs(ry)) {
+              move = (rx * awayDir > 0.35) ? 'behind_back' : 'spin';
+            }
+            this.triggerCrossover(move);
+          } else {
+            this.triggerJumpOrContest();
+          }
         } else if (mag < 0.3) {
           this._rsCooldown = false;
         }
@@ -904,19 +948,42 @@ export class CourtEngine {
     this.addFloat(screener.x, screener.y - 2, 'SCREEN!', '#e5a343', 0.95);
   }
 
-  triggerCrossover() {
+  triggerCrossover(moveType = null) {
     const e = this.getEntity(this.controlledId);
-    if (!e || e.turbo < 15) return;
-    e.turbo = Math.max(0, e.turbo - 16);
+    if (!e || e.turbo < 14 || (e.anim && e.anim.timer > 0.05)) return;
+    e.turbo = Math.max(0, e.turbo - 15);
     const atkRight = this.attackRight(e.side);
-    e.vx += (atkRight ? 1 : -1) * 14;
-    e.vy += (Math.random() < 0.5 ? -1 : 1) * 12;
-    // Shake nearby defender briefly
+    const moves = ['crossover', 'behind_back', 'spin'];
+    const move = moveType || moves[(e.slot + Math.floor(performance.now() / 200)) % moves.length];
+    const fromHand = e.dribbleHand || 'right';
+    e.dribbleHand = fromHand === 'right' ? 'left' : 'right';
+    const dur = e.dribbleMoveDur || 0.27;
+    const latDir = e.dribbleHand === 'left' ? -1 : 1;
+    e.anim = { type: move, timer: dur, duration: dur, fromHand, dir: latDir };
+
+    // Burst speed scales with handle & tighter dribble (smaller/higher-handle guards burst quicker)
+    const burst = 11.5 + (1 - clamp((e.dribbleHeightFactor || 1) - 0.7, 0, 0.8)) * 5.5;
+    if (move === 'behind_back') {
+      e.vx += (atkRight ? 1 : -1) * (burst * 0.75);
+      e.vy += latDir * (burst * 1.05);
+    } else if (move === 'spin') {
+      e.vx += (atkRight ? 1 : -1) * (burst * 1.15);
+      e.vy += latDir * (burst * 0.55);
+    } else {
+      e.vx += (atkRight ? 1 : -1) * burst;
+      e.vy += latDir * (burst * 0.95);
+    }
+
+    // Shake nearby defender briefly (tighter, faster dribbles break ankles more reliably)
     const opps = this.getTeamEntities(e.side === 'home' ? 'away' : 'home');
     for (const d of opps) {
-      if (dist(e.x, e.y, d.x, d.y) < 4.5 && Math.random() < (0.35 + (e.player.attrs.handle - d.player.attrs.perimD) * 0.008)) {
-        d.stunTimer = 0.55;
-        this.addFloat(d.x, d.y - 2, 'ANKLES!', '#4ea5d9', 0.85);
+      if (dist(e.x, e.y, d.x, d.y) < 4.8) {
+        const tightenBonus = (1.1 - (e.dribbleHeightFactor || 1)) * 0.16;
+        const stunChance = 0.34 + (e.player.attrs.handle - d.player.attrs.perimD) * 0.008 + tightenBonus;
+        if (Math.random() < stunChance) {
+          d.stunTimer = 0.55;
+          this.addFloat(d.x, d.y - 2, move === 'behind_back' ? 'SAUCE!' : 'ANKLES!', '#4ea5d9', 0.9);
+        }
       }
     }
     sfx.dribble();
@@ -927,11 +994,35 @@ export class CourtEngine {
     const e = this.getEntity(this.controlledId);
     const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
     if (!e || !holder || holder.side === e.side) return;
-    this.stealCooldown = 0.8;
-    const d = dist(e.x, e.y, holder.x, holder.y);
-    if (d < 4.4) {
-      const chance = clamp(0.28 + (e.player.attrs.steal - holder.player.attrs.handle) * 0.009, 0.12, 0.62);
-      if (Math.random() < chance) {
+    this.stealCooldown = 0.75;
+    e.anim = { type: 'steal', timer: 0.24, duration: 0.24, dir: 1 };
+
+    const dx = holder.x - e.x;
+    const dy = holder.y - e.y;
+    const d = Math.hypot(dx, dy);
+    if (d >= 4.35) return;
+
+    // Facing / positioning check: reaching from behind increases foul risk and cuts clean steal odds
+    const toHolderAngle = Math.atan2(dy, dx);
+    const angleDiff = Math.abs(Math.atan2(Math.sin(toHolderAngle - e.facing), Math.cos(toHolderAngle - e.facing)));
+    const goodAngle = angleDiff < 1.35;
+    const behindHandler = Math.cos(holder.facing - toHolderAngle) > 0.35; // defender is behind ball handler
+
+    // Height & dribble skill factor: smaller high-handle players have tighter dribbles (harder to steal)
+    // taller low-handle players have higher, slower dribbles (easier to poke loose)
+    const dhf = holder.dribbleHeightFactor || 1.0;
+    const midMoveExposure = holder.anim && ['crossover', 'behind_back', 'spin'].includes(holder.anim.type)
+      ? (holder.player.attrs.handle < 72 ? 1.32 : 0.78)
+      : 1.0;
+
+    const baseChance = 0.22 + (e.player.attrs.steal - holder.player.attrs.handle) * 0.0085;
+    const angleMult = goodAngle ? 1.0 : 0.55;
+    const behindMult = behindHandler ? 0.65 : 1.08;
+    const chance = clamp(baseChance * dhf * midMoveExposure * angleMult * behindMult, 0.07, 0.64);
+
+    if (Math.random() < chance) {
+      // Realistic steal outcome: 35% clean pick-pocket, 65% poke loose into scramble!
+      if (Math.random() < 0.35 && d < 3.1) {
         const sLine = this.session.box[e.side][e.id];
         const tLine = this.session.box[holder.side][holder.id];
         if (sLine) sLine.stl += 1;
@@ -945,7 +1036,27 @@ export class CourtEngine {
         sfx.crowdCheer(0.4);
         this.logPlay(e.side, `${e.player.name} picks ${holder.player.lastName}'s pocket!`, 'steal');
         this.pickBestControlled();
-      } else if (Math.random() < 0.24) {
+      } else {
+        // Knock ball loose for a scramble!
+        const pokeAng = toHolderAngle + (Math.random() - 0.5) * 1.4;
+        const pokeSpd = 14 + Math.random() * 10;
+        this.ball.state = 'loose';
+        this.ball.holderId = null;
+        this.ball.trail = [];
+        this.ball.lastShooterSide = null;
+        this.ball.lastLooseFromSide = holder.side;
+        this.ball.lastTouchedBy = e.id;
+        this.ball.vx = Math.cos(pokeAng) * pokeSpd;
+        this.ball.vy = Math.sin(pokeAng) * pokeSpd;
+        this.ball.vz = 5.5 + Math.random() * 4.5;
+        holder.stunTimer = 0.38;
+        this.addFloat(holder.x, holder.y - 2.2, 'POKE LOOSE!', '#e5a343', 1.1);
+        sfx.dribble();
+      }
+    } else {
+      // Reach-in foul check (higher if reaching from behind or low steal rating)
+      const foulChance = clamp(0.16 + (behindHandler ? 0.16 : 0) + (holder.player.attrs.handle - e.player.attrs.steal) * 0.004, 0.10, 0.42);
+      if (Math.random() < foulChance) {
         const fLine = this.session.box[e.side][e.id];
         if (fLine) fLine.pf += 1;
         this.session.teamFouls[e.side] += 1;
@@ -1024,10 +1135,24 @@ export class CourtEngine {
     }
     if (this.phase === 'ended') return;
 
-    // Clocks
+    // Baseline inbound pass execution
+    if (this.phase === 'inbound') {
+      this.inboundTimer -= dt;
+      if (this.inboundTimer <= 0) {
+        const inb = this.getEntity(this.inbounderId);
+        const tgt = this.getEntity(this.inboundTargetId) || this.getTeamEntities(this.possession).find(x => x.id !== this.inbounderId);
+        this.phase = 'play';
+        this.inbounderId = null;
+        if (inb && tgt) {
+          this.passBall(inb, tgt);
+        }
+      }
+    }
+
+    // Clocks (shot clock paused during baseline inbound throw)
     this.liveQuarterClock -= dt;
     this.session.clock = (this.liveQuarterClock / this.quarterSec) * 720;
-    if (this.ball.state === 'held' || this.ball.state === 'pass') {
+    if (this.phase === 'play' && (this.ball.state === 'held' || this.ball.state === 'pass')) {
       this.shotClock -= dt;
     }
 
@@ -1090,21 +1215,33 @@ export class CourtEngine {
     // Update entities
     for (const e of this.entities) {
       e.stunTimer = Math.max(0, e.stunTimer - dt);
+      if (e.anim) {
+        e.anim.timer -= dt;
+        if (e.anim.timer <= 0) e.anim = null;
+      }
       if (e.z > 0 || e.vz > 0) {
         e.z += e.vz * dt;
         e.vz -= 28 * dt;
         if (e.z <= 0) { e.z = 0; e.vz = 0; }
       }
-      if (e.id === this.controlledId && this.userSide !== 'spectate') {
+      if (e.id === this.inbounderId) {
+        e.vx = 0; e.vy = 0;
+      } else if (e.id === this.controlledId && this.userSide !== 'spectate') {
         this.updateUserEntity(e, dt);
       } else {
         this.updateAIEntity(e, dt);
       }
-      // Integrate position
-      e.x = clamp(e.x + e.vx * dt, 1.8, L - 1.8);
+      // Integrate position (allow inbounder to stand out-of-bounds behind baseline)
+      const minX = e.id === this.inbounderId ? 0.4 : 1.8;
+      const maxX = e.id === this.inbounderId ? L - 0.4 : L - 1.8;
+      e.x = clamp(e.x + e.vx * dt, minX, maxX);
       e.y = clamp(e.y + e.vy * dt, 1.8, W - 1.8);
-      if (Math.hypot(e.vx, e.vy) > 1.2) {
+      const spd = Math.hypot(e.vx, e.vy);
+      if (spd > 1.2) {
         e.facing = Math.atan2(e.vy, e.vx);
+        e.runPhase = (e.runPhase || 0) + spd * dt * 0.42;
+      } else {
+        e.runPhase = 0;
       }
     }
 
@@ -1277,19 +1414,56 @@ export class CourtEngine {
 
   updateBall(dt) {
     const b = this.ball;
+    b.behindPlayerId = null;
+
     if (b.state === 'held' && b.holderId) {
       const h = this.getEntity(b.holderId);
       if (!h) { b.state = 'loose'; return; }
-      b.dribblePhase += dt * (Math.hypot(h.vx, h.vy) > 2 ? 12 : 7);
-      const sideOffset = h.radius + 0.35;
-      b.x = h.x + Math.cos(h.facing + 0.45) * sideOffset;
-      b.y = h.y + Math.sin(h.facing + 0.45) * sideOffset;
-      b.z = this.shotMeter.active ? 5.2 : 1.0 + Math.abs(Math.sin(b.dribblePhase)) * 2.5;
-      if (!this.shotMeter.active && b.z < 1.15 && Math.hypot(h.vx, h.vy) > 5 && performance.now() - b.lastDribbleSound > 340) {
+      const dhf = h.dribbleHeightFactor || 1.0;
+      const dribbleRate = (Math.hypot(h.vx, h.vy) > 2 ? 13.5 : 8.0) / Math.sqrt(dhf);
+      b.dribblePhase += dt * dribbleRate;
+
+      const handSign = h.dribbleHand === 'left' ? -1 : 1;
+      const sideOffset = h.radius + 0.42;
+
+      if (h.anim && ['crossover', 'behind_back', 'spin'].includes(h.anim.type) && !this.shotMeter.active) {
+        const t = clamp(1 - h.anim.timer / h.anim.duration, 0, 1);
+        const fromSign = h.anim.fromHand === 'left' ? -1 : 1;
+        const toSign = -fromSign;
+        const lat = fromSign + (toSign - fromSign) * t;
+        const perp = h.facing + Math.PI / 2;
+
+        if (h.anim.type === 'behind_back') {
+          // Ball arcs behind the player's back from one hip to the other
+          const backArc = Math.sin(t * Math.PI) * (h.radius + 0.75);
+          b.x = h.x - Math.cos(h.facing) * backArc + Math.cos(perp) * lat * (h.radius + 0.35);
+          b.y = h.y - Math.sin(h.facing) * backArc + Math.sin(perp) * lat * (h.radius + 0.35);
+          b.z = 0.55 + Math.abs(t - 0.5) * 3.8 * dhf;
+          if (t > 0.16 && t < 0.84) b.behindPlayerId = h.id;
+        } else if (h.anim.type === 'spin') {
+          const spinAng = h.facing + t * Math.PI * 2 * fromSign;
+          b.x = h.x + Math.cos(spinAng) * (h.radius + 0.5);
+          b.y = h.y + Math.sin(spinAng) * (h.radius + 0.5);
+          b.z = 1.1 + Math.abs(Math.sin(t * Math.PI)) * 1.6 * dhf;
+        } else {
+          // Front V-crossover
+          const fwdArc = Math.sin(t * Math.PI) * (h.radius + 0.85);
+          b.x = h.x + Math.cos(h.facing) * fwdArc + Math.cos(perp) * lat * (h.radius + 0.45);
+          b.y = h.y + Math.sin(h.facing) * fwdArc + Math.sin(perp) * lat * (h.radius + 0.45);
+          b.z = 0.5 + Math.abs(t - 0.5) * 4.2 * dhf;
+        }
+      } else {
+        const handAngle = h.facing + handSign * 0.52;
+        b.x = h.x + Math.cos(handAngle) * sideOffset;
+        b.y = h.y + Math.sin(handAngle) * sideOffset;
+        const bounceAmp = 2.15 * dhf;
+        b.z = this.shotMeter.active ? 5.2 : 0.85 + Math.abs(Math.sin(b.dribblePhase)) * bounceAmp;
+      }
+
+      if (!this.shotMeter.active && b.z < 1.1 && Math.hypot(h.vx, h.vy) > 5 && performance.now() - b.lastDribbleSound > 320) {
         b.lastDribbleSound = performance.now();
         if (h.side === this.userSide) sfx.dribble();
       }
-      // Check passive CPU turnover if double teamed? Keep minimal for fun flow.
       return;
     }
 
@@ -1302,23 +1476,49 @@ export class CourtEngine {
       b.trail.push({ x: b.x, y: b.y, z: b.z });
       if (b.trail.length > 8) b.trail.shift();
 
-      // Passing lane steal check!
-      const opps = this.getTeamEntities(to.side === 'home' ? 'away' : 'home');
-      for (const opp of opps) {
-        if (dist(b.x, b.y, opp.x, opp.y) < 1.75 && Math.random() < (opp.player.attrs.steal / 100) * 0.14) {
-          b.state = 'held'; b.holderId = opp.id;
-          const prevSide = this.possession;
-          this.possession = opp.side; this.session.possession = opp.side;
-          this.shotClock = 24;
-          const sl = this.session.box[opp.side][opp.id];
-          if (sl) sl.stl += 1;
-          if (this.ball.passFromId && this.session.box[prevSide]?.[this.ball.passFromId]) {
-            this.session.box[prevSide][this.ball.passFromId].tov += 1;
+      // Passing lane deflection & steal check! (higher deflection rate -> scrambles)
+      const fromEnt = b.passFromId ? this.getEntity(b.passFromId) : null;
+      const isInboundPass = fromEnt && (fromEnt.x < 1.5 || fromEnt.x > L - 1.5);
+      if (!isInboundPass) {
+        const opps = this.getTeamEntities(to.side === 'home' ? 'away' : 'home');
+        for (const opp of opps) {
+          const dOpp = dist(b.x, b.y, opp.x, opp.y);
+          const touchChance = (opp.player.attrs.steal / 100) * 0.28 + 0.08;
+          if (dOpp < 2.35 && Math.random() < touchChance) {
+            if (Math.random() < 0.34 && dOpp < 1.65) {
+              // Clean interception
+              b.state = 'held'; b.holderId = opp.id;
+              const prevSide = this.possession;
+              this.possession = opp.side; this.session.possession = opp.side;
+              this.shotClock = 24;
+              const sl = this.session.box[opp.side][opp.id];
+              if (sl) sl.stl += 1;
+              if (b.passFromId && this.session.box[prevSide]?.[b.passFromId]) {
+                this.session.box[prevSide][b.passFromId].tov += 1;
+              }
+              this.addFloat(opp.x, opp.y - 2, 'INTERCEPTED!', '#e35d56', 1.15);
+              this.logPlay(opp.side, `${opp.player.name} jumps the passing lane for the steal!`, 'steal');
+              this.pickBestControlled();
+              return;
+            } else {
+              // Deflection -> loose ball scramble!
+              const defAng = Math.atan2(b.y - opp.y, b.x - opp.x) + (Math.random() - 0.5) * 1.8;
+              const defSpd = 16 + Math.random() * 14;
+              b.state = 'loose';
+              b.holderId = null;
+              b.trail = [];
+              b.lastShooterSide = null;
+              b.lastLooseFromSide = to.side;
+              b.lastTouchedBy = opp.id;
+              b.vx = Math.cos(defAng) * defSpd;
+              b.vy = Math.sin(defAng) * defSpd;
+              b.vz = 7 + Math.random() * 5;
+              opp.anim = { type: 'steal', timer: 0.22, duration: 0.22, dir: 1 };
+              this.addFloat(opp.x, opp.y - 2, 'DEFLECTED!', '#e5a343', 1.05);
+              sfx.dribble();
+              return;
+            }
           }
-          this.addFloat(opp.x, opp.y - 2, 'INTERCEPTED!', '#e35d56', 1.15);
-          this.logPlay(opp.side, `${opp.player.name} jumps the passing lane for the steal!`, 'steal');
-          this.pickBestControlled();
-          return;
         }
       }
 
@@ -1359,25 +1559,45 @@ export class CourtEngine {
       b.vz -= 26 * dt;
       if (b.z <= 0.6) {
         b.z = 0.6;
-        b.vz = Math.abs(b.vz) * 0.56;
-        b.vx *= 0.82; b.vy *= 0.82;
+        b.vz = Math.abs(b.vz) * 0.58;
+        b.vx *= 0.84; b.vy *= 0.84;
       }
       // Keep inside court
       if (b.x < 1.5 || b.x > L - 1.5) { b.vx *= -0.6; b.x = clamp(b.x, 1.6, L - 1.6); }
       if (b.y < 1.5 || b.y > W - 1.5) { b.vy *= -0.6; b.y = clamp(b.y, 1.6, W - 1.6); }
 
-      // Pickup / Rebound check
+      // Pickup / Rebound / Scramble recovery check
       for (const e of this.entities) {
-        if (dist(e.x, e.y, b.x, b.y) < e.radius + 1.5 && b.z < 6.5) {
+        if (dist(e.x, e.y, b.x, b.y) < e.radius + 1.55 && b.z < 6.5) {
           const isOreb = b.lastShooterSide === e.side;
           const line = this.session.box[e.side]?.[e.id];
           if (line && b.lastShooterSide) {
             if (isOreb) { line.oreb += 1; line.reb += 1; this.shotClock = Math.max(14, this.shotClock); this.addFloat(e.x, e.y - 2, 'OFF REB', '#e5a343', 0.9); }
             else { line.dreb += 1; line.reb += 1; this.shotClock = 24; this.addFloat(e.x, e.y - 2, 'REBOUND', '#4ea5d9', 0.85); }
+          } else if (b.lastLooseFromSide && b.lastLooseFromSide !== e.side) {
+            // Scramble recovery turnover & steal credit
+            const stealer = b.lastTouchedBy ? this.getEntity(b.lastTouchedBy) : e;
+            const sSide = stealer ? stealer.side : e.side;
+            if (stealer && this.session.box[sSide]?.[stealer.id]) {
+              this.session.box[sSide][stealer.id].stl += 1;
+            }
+            const lostList = this.getTeamEntities(b.lastLooseFromSide);
+            const victim = lostList[0];
+            if (victim && this.session.box[b.lastLooseFromSide]?.[victim.id]) {
+              this.session.box[b.lastLooseFromSide][victim.id].tov += 1;
+            }
+            this.shotClock = 24;
+            this.addFloat(e.x, e.y - 2, 'LOOSE BALL!', '#35c47a', 1.0);
+            this.logPlay(e.side, `${e.player.name} wins the loose-ball scramble!`, 'steal');
+          } else if (b.lastLooseFromSide) {
+            this.addFloat(e.x, e.y - 2, 'RECOVERED', '#4ea5d9', 0.85);
           }
+
           b.state = 'held';
           b.holderId = e.id;
           b.lastShooterSide = null;
+          b.lastLooseFromSide = null;
+          b.lastTouchedBy = null;
           b.trail = [];
           this.possession = e.side;
           this.session.possession = e.side;
@@ -1629,9 +1849,14 @@ export class CourtEngine {
       ctx.restore();
     }
 
-    // Sort players by y for clean pseudo-2.5D overlap
+    // Sort players by y for clean pseudo-2.5D overlap (draw ball before player during behind-the-back)
     const sorted = [...this.entities].sort((a, b) => a.y - b.y);
+    let ballDrawn = false;
     for (const e of sorted) {
+      if (this.ball.behindPlayerId === e.id && !ballDrawn) {
+        this.drawBall(ctx, sx, sy);
+        ballDrawn = true;
+      }
       this.drawPlayer(ctx, e, sx, sy);
     }
 
@@ -1640,7 +1865,7 @@ export class CourtEngine {
     this.drawHoop(ctx, false, sx, sy);
 
     // Draw ball & trail
-    this.drawBall(ctx, sx, sy);
+    if (!ballDrawn) this.drawBall(ctx, sx, sy);
 
     // Draw shot timing meter next to shooter
     if (this.shotMeter.active) {
@@ -1706,6 +1931,8 @@ export class CourtEngine {
     const isCtrl = e.id === this.controlledId;
     const line = this.session.box[e.side]?.[e.id];
     const isHot = (line?.hotStreak ?? 0) >= 3;
+    const hasBall = this.ball.state === 'held' && this.ball.holderId === e.id;
+    const isShooting = hasBall && this.shotMeter.active;
 
     // Ground shadow
     ctx.fillStyle = 'rgba(0,0,0,0.34)';
@@ -1730,7 +1957,6 @@ export class CourtEngine {
       ctx.ellipse(px, py + 1, r * 1.35, r * 0.88, 0, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Turbo arc
       const pct = clamp(e.turbo / 100, 0, 1);
       ctx.strokeStyle = pct > 0.35 ? '#35c47a' : '#e35d56';
       ctx.lineWidth = 3;
@@ -1739,33 +1965,142 @@ export class CourtEngine {
       ctx.stroke();
     }
 
-    // Jersey body disc
-    const dy = py - lift;
-    ctx.fillStyle = e.teamColor;
-    ctx.beginPath();
-    ctx.arc(px, dy, r, 0, Math.PI * 2);
-    ctx.fill();
+    const spd = Math.hypot(e.vx, e.vy);
+    const stride = spd > 1.2 ? Math.sin(e.runPhase || 0) : 0;
+    const bob = spd > 1.2 ? Math.abs(Math.cos(e.runPhase || 0)) * (r * 0.12) : 0;
+    const dy = py - lift - bob;
+    const faceRight = Math.cos(e.facing) >= 0;
+    const faceDir = faceRight ? 1 : -1;
 
-    // Subtle crisp jersey border + direction tick
-    ctx.strokeStyle = isCtrl ? '#f7d188' : e.accentColor;
-    ctx.lineWidth = isCtrl ? 2.4 : 1.7;
+    // Spin visual lean/rotation
+    let spinScaleX = 1;
+    if (e.anim && e.anim.type === 'spin') {
+      const t = clamp(1 - e.anim.timer / e.anim.duration, 0, 1);
+      spinScaleX = Math.cos(t * Math.PI * 2);
+    }
+    const leanX = (e.anim && (e.anim.type === 'crossover' || e.anim.type === 'behind_back'))
+      ? Math.sin((1 - e.anim.timer / e.anim.duration) * Math.PI) * e.anim.dir * (r * 0.25)
+      : 0;
+
+    ctx.save();
+    ctx.translate(px + leanX, dy);
+
+    // 1. Animated Legs & Sneakers
+    const legSwing = stride * r * 0.45;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = e.skinTone || '#d99b6c';
+    ctx.lineWidth = Math.max(2.2, r * 0.26);
+    // Back leg
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.22, r * 0.35);
+    ctx.lineTo(-r * 0.25 - legSwing * 0.5, r * 0.88 - Math.max(0, -stride) * r * 0.18);
+    ctx.stroke();
+    // Front leg
+    ctx.beginPath();
+    ctx.moveTo(r * 0.22, r * 0.35);
+    ctx.lineTo(r * 0.25 + legSwing * 0.5, r * 0.88 - Math.max(0, stride) * r * 0.18);
     ctx.stroke();
 
-    // Jersey number
+    // Sneakers
+    ctx.fillStyle = '#f3f1ed';
+    ctx.beginPath();
+    ctx.ellipse(-r * 0.25 - legSwing * 0.5 + faceDir * r * 0.08, r * 0.92, r * 0.19, r * 0.1, 0, 0, Math.PI * 2);
+    ctx.ellipse(r * 0.25 + legSwing * 0.5 + faceDir * r * 0.08, r * 0.92, r * 0.19, r * 0.1, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. Shorts
+    ctx.fillStyle = e.accentColor || '#1f232a';
+    ctx.beginPath();
+    ctx.roundRect(-r * 0.56, r * 0.12, r * 1.12, r * 0.38, r * 0.14);
+    ctx.fill();
+
+    // 3. Jersey Torso
+    ctx.save();
+    ctx.scale(Math.abs(spinScaleX) < 0.25 ? 0.25 : spinScaleX, 1);
+    ctx.fillStyle = e.teamColor;
+    ctx.strokeStyle = isCtrl ? '#f7d188' : e.accentColor;
+    ctx.lineWidth = isCtrl ? 2.1 : 1.4;
+    ctx.beginPath();
+    ctx.roundRect(-r * 0.62, -r * 0.55, r * 1.24, r * 0.78, r * 0.28);
+    ctx.fill();
+    ctx.stroke();
+
+    // Jersey Number
     ctx.fillStyle = e.textColor;
-    ctx.font = `800 ${Math.round(r * 1.02)}px "Barlow Condensed", sans-serif`;
+    ctx.font = `800 ${Math.round(r * 0.72)}px "Barlow Condensed", sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(String(e.player.jersey), px, dy + 0.5);
+    ctx.fillText(String(e.player.jersey), 0, -r * 0.16);
+    ctx.restore();
+
+    // 4. Animated Arms (dribbling, shooting, crossover/behind-back, steal reach, or running)
+    ctx.strokeStyle = e.skinTone || '#d99b6c';
+    ctx.lineWidth = Math.max(2, r * 0.22);
+    const armSwing = stride * r * 0.38;
+    const isStealing = e.anim && e.anim.type === 'steal';
+    const isJumping = e.z > 0.8;
+
+    if (isShooting || isJumping) {
+      // Both arms raised for jump shot / contest / block
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.56, -r * 0.36);
+      ctx.lineTo(-r * 0.68, -r * 1.05);
+      ctx.moveTo(r * 0.56, -r * 0.36);
+      ctx.lineTo(r * 0.65, -r * 1.12);
+      ctx.stroke();
+    } else if (isStealing) {
+      // Steal lunge reach-in arm
+      const reach = Math.sin((1 - e.anim.timer / e.anim.duration) * Math.PI) * r * 0.9;
+      ctx.beginPath();
+      ctx.moveTo(faceDir * r * 0.5, -r * 0.32);
+      ctx.lineTo(faceDir * (r * 0.7 + reach), -r * 0.12);
+      ctx.moveTo(-faceDir * r * 0.52, -r * 0.32);
+      ctx.lineTo(-faceDir * r * 0.72, r * 0.1);
+      ctx.stroke();
+    } else {
+      // Left & right arms (dribbling hand pumps toward ball)
+      const handSign = e.dribbleHand === 'left' ? -1 : 1;
+      const dribblePump = hasBall ? Math.abs(Math.sin(this.ball.dribblePhase)) * r * 0.26 : 0;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.56, -r * 0.35);
+      ctx.lineTo(-r * 0.74, r * 0.08 - (hasBall && handSign < 0 ? dribblePump : armSwing * 0.5));
+      ctx.moveTo(r * 0.56, -r * 0.35);
+      ctx.lineTo(r * 0.74, r * 0.08 - (hasBall && handSign > 0 ? dribblePump : -armSwing * 0.5));
+      ctx.stroke();
+    }
+
+    // 5. Head & Hair/Headband
+    ctx.fillStyle = e.skinTone || '#d99b6c';
+    ctx.beginPath();
+    ctx.arc(0, -r * 0.86, r * 0.36, 0, Math.PI * 2);
+    ctx.fill();
+    // Hair cap
+    ctx.fillStyle = '#1b1613';
+    ctx.beginPath();
+    ctx.arc(0, -r * 0.94, r * 0.35, Math.PI * 1.05, Math.PI * 1.95);
+    ctx.fill();
+    // Team headband on some players
+    if (e.slot % 2 === 0) {
+      ctx.strokeStyle = e.accentColor || '#e5a343';
+      ctx.lineWidth = Math.max(1.5, r * 0.14);
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.33, -r * 0.92);
+      ctx.lineTo(r * 0.33, -r * 0.92);
+      ctx.stroke();
+    }
+
+    ctx.restore();
 
     // Compact surname label beneath controlled or ball handler
-    if (isCtrl || this.ball.holderId === e.id) {
+    if (isCtrl || hasBall) {
       ctx.font = `600 ${Math.round(sx * 0.95)}px "Inter", sans-serif`;
       ctx.fillStyle = 'rgba(10,12,16,0.72)';
       const w = ctx.measureText(e.player.lastName).width + 8;
-      ctx.fillRect(px - w / 2, py + r * 0.95, w, sx * 1.35);
+      ctx.fillRect(px - w / 2, py + r * 1.02, w, sx * 1.35);
       ctx.fillStyle = isCtrl ? '#f6c46a' : '#f3f1ed';
-      ctx.fillText(e.player.lastName, px, py + r * 0.95 + sx * 0.68);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(e.player.lastName, px, py + r * 1.02 + sx * 0.68);
     }
   }
 
