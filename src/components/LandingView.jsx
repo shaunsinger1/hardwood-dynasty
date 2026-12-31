@@ -1,11 +1,18 @@
 import React, { useState, useRef } from 'react';
-import { Play, Trophy, Upload, Trash2, ArrowRight, Gamepad2, BookOpen, GraduationCap, ArrowLeft } from 'lucide-react';
+import { Play, Trophy, Upload, Trash2, ArrowRight, Gamepad2, BookOpen, GraduationCap, ArrowLeft, Shuffle } from 'lucide-react';
 import arenaHero from '../assets/arena_hero.jpg';
 import { TEAM_TEMPLATES } from '../game/constants.js';
 import { TeamSwatch } from './Shared.jsx';
 import { ControlsGuideModal } from './ControlsGuideModal.jsx';
 import { importJSONFile } from '../game/storage.js';
 import { useBackHandler } from '../game/backNavigation.js';
+
+function pickRandomTeam(pool, excludeIds = []) {
+  const excluded = new Set(excludeIds);
+  const filtered = pool.filter(t => !excluded.has(t.id));
+  const candidates = filtered.length > 0 ? filtered : pool;
+  return candidates[Math.floor(Math.random() * candidates.length)];
+}
 
 export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, onQuickPlay, onStartTutorial, onImportLeague }) {
   const [mode, setMode] = useState('home'); // 'home' | 'new' | 'quick'
@@ -21,6 +28,21 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
   useBackHandler(mode !== 'home', () => { setMode('home'); return true; }, 220);
 
   const visibleTeams = TEAM_TEMPLATES.filter(t => confFilter === 'All' || t.conf === confFilter);
+
+  const randomizeFranchiseTeam = () => {
+    const picked = pickRandomTeam(visibleTeams, selectedTeams);
+    if (picked) setSelectedTeams([picked.id]);
+  };
+
+  const randomizeHomeTeam = () => {
+    const picked = pickRandomTeam(TEAM_TEMPLATES, [selectedTeam, oppTeam]);
+    if (picked) setSelectedTeam(picked.id);
+  };
+
+  const randomizeAwayTeam = () => {
+    const picked = pickRandomTeam(TEAM_TEMPLATES, [oppTeam, selectedTeam]);
+    if (picked) setOppTeam(picked.id);
+  };
 
   const toggleFranchiseTeam = (teamId) => {
     setSelectedTeams(prev => {
@@ -160,12 +182,20 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
                   Click one team—or click multiple teams to run 2+ franchises at once and toggle between them anytime.
                 </p>
               </div>
-              <div className="row" style={{ gap: 10 }}>
+              <div className="row-wrap" style={{ gap: 10 }}>
                 <div className="seg-tabs">
                   {['All', 'East', 'West'].map(c => (
                     <button key={c} className={`seg-tab ${confFilter === c ? 'active' : ''}`} onClick={() => setConfFilter(c)}>{c}</button>
                   ))}
                 </div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={randomizeFranchiseTeam}
+                  title={`Pick a random ${confFilter === 'All' ? '' : `${confFilter} `}team for your franchise`}
+                >
+                  <Shuffle size={13} /> Random Team
+                </button>
                 <button className="btn btn-sm btn-ghost" onClick={() => setMode('home')}><ArrowLeft size={13} /> Back</button>
               </div>
             </div>
@@ -264,13 +294,35 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
             </div>
             <div className="grid-2">
               <div className="stack-sm">
-                <span className="eyebrow">Your Team (Home)</span>
+                <div className="row-between" style={{ gap: 8 }}>
+                  <span className="eyebrow">Your Team (Home)</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ padding: '2px 8px', fontSize: 11 }}
+                    onClick={randomizeHomeTeam}
+                    title="Pick a random Home team"
+                  >
+                    <Shuffle size={11} /> Random
+                  </button>
+                </div>
                 <select className="select" value={selectedTeam} onChange={e => setSelectedTeam(e.target.value)}>
                   {TEAM_TEMPLATES.map(t => <option key={t.id} value={t.id}>{t.city} {t.name} ({t.abbr})</option>)}
                 </select>
               </div>
               <div className="stack-sm">
-                <span className="eyebrow">Opponent (Away)</span>
+                <div className="row-between" style={{ gap: 8 }}>
+                  <span className="eyebrow">Opponent (Away)</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ padding: '2px 8px', fontSize: 11 }}
+                    onClick={randomizeAwayTeam}
+                    title="Pick a random Away team"
+                  >
+                    <Shuffle size={11} /> Random
+                  </button>
+                </div>
                 <select className="select" value={oppTeam} onChange={e => setOppTeam(e.target.value)}>
                   {TEAM_TEMPLATES.map(t => <option key={t.id} value={t.id}>{t.city} {t.name} ({t.abbr})</option>)}
                 </select>
