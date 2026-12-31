@@ -189,9 +189,12 @@ export function TouchControlsOverlay({ engineRef, hud, userSide }) {
       : { label: fallbackLabel, sub: '', color: 'rgba(255,255,255,0.35)' };
   };
 
+  const isUserFT = Boolean(hud.freeThrow?.active && hud.freeThrow?.isUserShooter);
   const slotA = getIconSlot(0, onOffense ? 'PASS' : 'SWITCH', onOffense ? 'A' : 'DEF', '#35c47a');
   const slotB = getIconSlot(1, onOffense ? 'MOVE' : 'STEAL', onOffense ? 'CROSS' : 'POKE', '#e35d56');
-  const slotX = getIconSlot(2, onOffense ? 'SHOOT' : 'BLOCK', onOffense ? 'TAP=FAKE' : 'JUMP', '#4ea5d9');
+  const slotX = isUserFT
+    ? { label: 'FT SHOT', sub: 'HOLD', color: '#e5a343' }
+    : getIconSlot(2, onOffense ? 'SHOOT' : 'BLOCK', onOffense ? 'TAP=FAKE' : 'JUMP', '#4ea5d9');
   const slotY = getIconSlot(3, onOffense ? 'SCREEN' : 'CONTEST', onOffense ? 'P&R' : 'JUMP', '#e5a343');
 
   return (

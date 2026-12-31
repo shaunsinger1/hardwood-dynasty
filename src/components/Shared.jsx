@@ -18,6 +18,12 @@ import {
 } from '../game/personalityEngine.js';
 import { getMatchupHeatIntel, getHeatTier } from '../game/heatRivalryEngine.js';
 import { buildCrewScoutingReport } from '../game/refereeEngine.js';
+import { BODY_PARTS, BODY_PART_KEYS, RECOVERY_CONFIG } from '../game/injuryConfig.js';
+import {
+  ensurePlayerInjuryData, getPlayerInjuryAttrPenalties,
+  setInjuryRecoveryMode, getPlayerBodyHealthReport,
+} from '../game/injuryEngine.js';
+import BodyHealthDiagram from './BodyHealthDiagram.jsx';
 
 export function TeamSwatch({ team, size = '' }) {
   if (!team) return null;
@@ -357,6 +363,7 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
   const [extYears, setExtYears] = useState(3);
   const [logSeason, setLogSeason] = useState('all');
   const [boxGame, setBoxGame] = useState(null);
+  const [, setInjTick] = useState(0);
 
   useEffect(() => {
     const pers = ensurePlayerPersonality(player, league.seasonYear);
@@ -590,6 +597,7 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
             <div className="seg-tabs">
               {[
                 ['overview', 'Overview'],
+                ['medical', 'Body / Medical'],
                 ['personality', 'Personality (15)'],
                 ['gamelog', `Game Logs (${player.gameLogs?.length || 0})`],
                 ['attributes', 'Attributes'],
@@ -688,9 +696,10 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
                 </div>
               </div>
 
-              {/* Health, Durability, Fatigue, Recovery Controls & Body-Part Injury History */}
+              {/* Health, Durability, Fatigue, Dual Wear & Tear Summary & Body Map Link */}
               {(() => {
                 ensurePlayerInjuryData(player);
+                const bodyReport = getPlayerBodyHealthReport(player, league.currentDay || 0);
                 const penInfo = getPlayerInjuryAttrPenalties(player);
                 const inj = player.injury;
                 const isHeadInj = inj && (inj.bodyPart === 'head' || BODY_PARTS[inj.bodyPart]?.mustSitUntilCleared);
@@ -699,22 +708,43 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
                 const durCol = dur >= 82 ? 'var(--accent-win)' : dur >= 65 ? 'var(--accent-gold)' : 'var(--accent-loss)';
                 const fatCol = fat >= 65 ? 'var(--accent-loss)' : fat >= 40 ? 'var(--accent-gold)' : 'var(--accent-win)';
                 return (
-                  <div className="panel panel-pad stack-sm" style={{ borderColor: inj ? 'rgba(227,93,86,0.45)' : penInfo.active ? 'rgba(229,163,67,0.38)' : 'var(--border-subtle)' }}>
+                  <div className="panel panel-pad stack-sm" style={{ borderColor: inj ? 'rgba(227,93,86,0.45)' : bodyReport.overallTier.border }}>
                     <div className="row-between row-wrap" style={{ gap: 8 }}>
                       <div className="row" style={{ gap: 7, alignItems: 'center' }}>
-                        <Activity size={14} style={{ color: inj ? 'var(--accent-loss)' : 'var(--accent-win)' }} />
-                        <div className="eyebrow">Health, Durability &amp; Injury History</div>
+                        <Activity size={14} style={{ color: inj ? 'var(--accent-loss)' : bodyReport.overallTier.color }} />
+                        <div className="eyebrow">Health, Wear &amp; Tear &amp; Injury Risk</div>
                       </div>
-                      <div className="row-wrap" style={{ gap: 6 }}>
+                      <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+                        <span
+                          className="tag"
+                          style={{ borderColor: bodyReport.overallTier.border, color: bodyReport.overallTier.color, background: bodyReport.overallTier.bg, fontSize: 10.5, fontWeight: 700 }}
+                          title="Combined Risk blends Short-Term acute strain + Long-Term career wear + synergy"
+                        >
+                          Risk: {bodyReport.overallTier.shortLabel} ({Math.round(bodyReport.overallCombined)})
+                        </span>
+                        <span
+                          className="tag"
+                          style={{ borderColor: bodyReport.overallShortTermTier.border, color: bodyReport.overallShortTermTier.color, fontSize: 10.5 }}
+                          title="Short-Term Wear: acute in-season strain (recovers with rest)"
+                        >
+                          ST Wear {Math.round(bodyReport.overallShortTerm)}
+                        </span>
+                        <span
+                          className="tag"
+                          style={{ borderColor: bodyReport.overallLongTermTier.border, color: bodyReport.overallLongTermTier.color, fontSize: 10.5 }}
+                          title="Long-Term Wear: career structural mileage & surgical scar tissue"
+                        >
+                          LT Wear {Math.round(bodyReport.overallLongTerm)}
+                        </span>
                         <span className="tag" style={{ borderColor: durCol, color: durCol, fontSize: 10.5 }}>
                           DUR {dur}
                         </span>
                         <span className="tag" style={{ borderColor: fatCol, color: fatCol, fontSize: 10.5 }}>
                           Fatigue {fat}
                         </span>
-                        {inj?.wantsToPush && (
-                          <span className="tag tag-gold" style={{ fontSize: 10 }}>🔥 Wants to Return</span>
-                        )}
+                        <button className="btn btn-sm" onClick={() => setTab('medical')}>
+                          Inspect Body Map
+                        </button>
                       </div>
                     </div>
 
@@ -724,9 +754,14 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
                           <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--accent-loss)' }}>
                             OUT {inj.gamesLeft}g · {inj.type}
                           </span>
-                          <span className="tag tag-loss" style={{ fontSize: 10 }}>
-                            {inj.severityLabel || inj.severity} · {inj.bodyPartLabel || inj.bodyPart}
-                          </span>
+                          <div className="row-wrap" style={{ gap: 6 }}>
+                            {inj.wantsToPush && (
+                              <span className="tag tag-gold" style={{ fontSize: 10 }}>🔥 Wants to Return</span>
+                            )}
+                            <span className="tag tag-loss" style={{ fontSize: 10 }}>
+                              {inj.severityLabel || inj.severity} · {inj.bodyPartLabel || inj.bodyPart}
+                            </span>
+                          </div>
                         </div>
                         {inj.moraleHit > 0 && (
                           <div className="text-muted" style={{ fontSize: 11 }}>
@@ -765,7 +800,7 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
                         )}
                         {!isHeadInj && (inj.recoveryMode === 'rush' || inj.wasRushed) && (
                           <div style={{ fontSize: 10.5, color: 'var(--accent-loss)' }}>
-                            Warning: Rushing back raises re-injury risk ({RECOVERY_CONFIG.modes.rush.reinjuryRiskMult}×) and lowers initial return ratings.
+                            Warning: Rushing back raises re-injury risk ({RECOVERY_CONFIG.modes.rush.reinjuryRiskMult}×), adds permanent Long-Term scar wear, and lowers initial return ratings.
                           </div>
                         )}
                       </div>
@@ -777,21 +812,31 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
                         </span>
                       </div>
                     ) : (
-                      <div className="text-muted" style={{ fontSize: 12 }}>Fully cleared and healthy — no active knocks or recovery ramp.</div>
+                      <div className="text-muted" style={{ fontSize: 12 }}>
+                        Cleared to play · Highest watch zone: <strong style={{ color: bodyReport.highestRiskInfo.combinedTier.color }}>{bodyReport.highestRiskInfo.label}</strong> (ST {Math.round(bodyReport.highestRiskInfo.shortTerm)} · LT {Math.round(bodyReport.highestRiskInfo.longTerm)} · {bodyReport.highestRiskInfo.wearRiskMult.toFixed(2)}× risk).
+                      </div>
                     )}
 
                     <div className="row-wrap" style={{ gap: 6, marginTop: 2 }}>
                       {BODY_PART_KEYS.map(part => {
-                        const rec = player.injuryHistory?.[part] || { count: 0, totalGamesMissed: 0 };
+                        const z = bodyReport.parts[part];
                         return (
-                          <span
+                          <button
                             key={part}
-                            className={`tag ${rec.count >= 2 ? 'tag-loss' : rec.count === 1 ? 'tag-gold' : ''}`}
-                            style={{ fontSize: 10 }}
-                            title={`${BODY_PARTS[part].label}: ${rec.count} prior injury(s), ${rec.totalGamesMissed} total games missed`}
+                            type="button"
+                            onClick={() => setTab('medical')}
+                            className="tag"
+                            style={{
+                              cursor: 'pointer',
+                              fontSize: 10,
+                              color: z.combinedTier.color,
+                              borderColor: z.combinedTier.border,
+                              background: z.combinedTier.bg,
+                            }}
+                            title={`${z.label}: Combined ${Math.round(z.combined)} (${z.combinedTier.label}) | Short-Term ${Math.round(z.shortTerm)} | Long-Term ${Math.round(z.longTerm)} | ${z.totalCount} prior event(s)`}
                           >
-                            {part === 'hand_wrist' ? 'Hand/Wrist' : BODY_PARTS[part].label.split(' / ')[0]}: {rec.count}{rec.totalGamesMissed > 0 ? ` (${rec.totalGamesMissed}g)` : ''}
-                          </span>
+                            {z.shortLabel}: {Math.round(z.combined)}{z.totalCount > 0 ? ` · ${z.totalCount}x` : ''}
+                          </button>
                         );
                       })}
                     </div>
@@ -852,6 +897,15 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
                 </div>
               </div>
             </div>
+          )}
+
+          {tab === 'medical' && (
+            <BodyHealthDiagram
+              player={player}
+              currentDay={league.currentDay || 0}
+              isMine={isMine}
+              onRecoveryChanged={() => setInjTick(n => n + 1)}
+            />
           )}
 
           {tab === 'personality' && (

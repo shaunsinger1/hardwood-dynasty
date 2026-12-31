@@ -164,6 +164,10 @@ const BASE_ENTRIES = [
   ['Fatigue', 'Cumulative Fatigue', 'Status', '0–100 physical wear from minutes played and back-to-backs. Higher fatigue increases injury risk; rest days recover it.'],
   ['KNOCK', 'Active Knock', 'Status', 'Minor bump or soreness the player plays through with a small temporary rating penalty.'],
   ['RTN', 'Gradual Return Ramp', 'Status', 'Games remaining until ratings fully return to 100% after coming back from injury.'],
+  ['Short-Term Wear', 'Short-Term Acute Wear & Tear', 'Medical', '0–100 in-season strain from minutes, back-to-backs, knocks, and recent injuries. Recovers with rest days; crossing 65 bleeds permanent wear into Long-Term.'],
+  ['Long-Term Wear', 'Long-Term Career Wear & Tear', 'Medical', '0–100 career structural mileage and scar tissue from prior surgeries, chronic injuries, and age. Amplifies Short-Term strain buildup and slows rest-day recovery.'],
+  ['Combined Risk', 'Combined Injury & Re-Injury Risk', 'Medical', '0–100 blended risk score combining Short-Term acute strain, Long-Term structural wear, and their compounding synergy on each body zone.'],
+  ['Wear & Tear', 'Dual Wear & Tear System', 'Medical', 'Tracks Short-Term acute fatigue and Long-Term career structural mileage separately on every body part, then links them into overall injury & re-injury risk.'],
 
   // ===== OFFICIALS / REFEREE TABLE & PROFILE STATS =====
   ['Exp', 'Experience (Years)', 'Officials', 'Seasons of NBA officiating experience (R = Rookie official).'],

@@ -17,6 +17,7 @@ import {
 } from './personalityEngine.js';
 import { ensureLeagueReferees, progressRefereesOffseason } from './refereeEngine.js';
 import { ensureLeagueRivalries, recordPlayerTeamMove, getOrCreateRivalry } from './heatRivalryEngine.js';
+import { applyOffseasonWearRecovery } from './injuryEngine.js';
 
 export const TRADE_DEADLINE_DAY = 114;
 export const ALL_STAR_DAY = 122;
@@ -1471,6 +1472,7 @@ export function runProgressionAndStartNextSeason(league) {
     p.suspension = null;
     p.tradeDemand = false;
     p.fatigue = 0;
+    applyOffseasonWearRecovery(p);
     p.seasonTechs = 0;
     p.playoffTechs = 0;
     p.flagrantPoints = 0;

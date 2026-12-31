@@ -467,6 +467,49 @@ export function LiveGameView({
                 </button>
               </div>
             )}
+            {hud.freeThrow?.active && !hud.paused && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 10,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  zIndex: 15,
+                  pointerEvents: 'none',
+                  background: 'rgba(11, 15, 22, 0.90)',
+                  backdropFilter: 'blur(8px)',
+                  border: `1.5px solid ${hud.freeThrow.intensity >= 70 ? 'rgba(249,115,22,0.82)' : 'rgba(229,163,67,0.72)'}`,
+                  borderRadius: 10,
+                  padding: '7px 14px',
+                  boxShadow: '0 8px 24px rgba(0,0,0,0.55)',
+                  textAlign: 'center',
+                  minWidth: 245,
+                }}
+              >
+                <div className="row" style={{ gap: 8, justifyContent: 'center', marginBottom: 3 }}>
+                  <span className="font-display text-gold" style={{ fontSize: 15, fontWeight: 800, letterSpacing: 0.6 }}>
+                    FREE THROW {hud.freeThrow.current} OF {hud.freeThrow.total}
+                  </span>
+                  <span style={{ fontSize: 12.5, fontWeight: 700, color: '#f3f1ed' }}>
+                    {hud.freeThrow.shooterName}
+                  </span>
+                </div>
+                <div className="row" style={{ gap: 7, justifyContent: 'center', fontSize: 10.5, marginBottom: 3 }}>
+                  <span className="tag tag-gold" style={{ fontSize: 10, padding: '1px 6px' }}>FT {hud.freeThrow.shooterFt}</span>
+                  <span className={`tag ${hud.freeThrow.intensity >= 70 ? 'tag-loss' : 'tag-info'}`} style={{ fontSize: 10, padding: '1px 6px' }}>
+                    Intensity {hud.freeThrow.intensity}
+                  </span>
+                  <span className={`tag ${hud.freeThrow.composure >= 75 ? 'tag-win' : ''}`} style={{ fontSize: 10, padding: '1px 6px' }}>
+                    Composure {hud.freeThrow.composure}
+                  </span>
+                </div>
+                <div style={{ fontSize: 11, color: hud.freeThrow.isUserShooter ? '#9effc8' : 'var(--text-secondary)', fontWeight: 600 }}>
+                  {hud.freeThrow.isUserShooter
+                    ? (hud.freeThrow.stage === 'aiming' ? 'Release inside the GREEN zone!' : 'Hold SPACE / FT SHOT button to shoot')
+                    : 'Opponent at the charity stripe...'}
+                </div>
+              </div>
+            )}
             {shouldShowTouchControls(touchMode) && !hud.paused && userSide !== 'spectate' && (
               <TouchControlsOverlay engineRef={engineRef} hud={hud} userSide={userSide} />
             )}

@@ -319,6 +319,642 @@ export const RECOVERY_CONFIG = {
 };
 
 // -----------------------------------------------------------------------------
+// 7B. DUAL CONNECTED WEAR & TEAR CONFIG (Short-Term Acute + Long-Term Career)
+// -----------------------------------------------------------------------------
+// Short-Term Wear (0–100): in-season acute load from minutes, back-to-backs,
+//   knocks, recent injuries, and rushing back. Recovers with rest days.
+// Long-Term Wear (0–100): career structural mileage, scar tissue from past
+//   Moderate/Major/Career-Altering injuries, age mileage, and permanent bleed
+//   from chronic Short-Term overload. Recovers only slightly each offseason
+//   and never drops below a player's surgical structuralFloor.
+// Connection:
+//   - High Long-Term wear makes Short-Term strain build FASTER and recover SLOWER.
+//   - Chronic Short-Term overload (>= overflowThreshold) or rushing back bleeds
+//     permanent mileage into Long-Term wear.
+//   - Combined Injury / Re-Injury Risk blends BOTH + a compounding synergy term.
+// -----------------------------------------------------------------------------
+export const WEAR_TEAR_CONFIG = {
+  shortTerm: {
+    min: 0,
+    max: 100,
+    // Acute strain added per minute played in a game by anatomical zone
+    perMinLoadByPart: {
+      ankle: 0.24,
+      knee: 0.22,
+      abdomen: 0.16,
+      hand_wrist: 0.08,
+      shoulder: 0.07,
+      head: 0.02,
+    },
+    heavyMinThreshold: 32,          // minutes above 32 accelerate acute strain
+    heavyMinExtraSlope: 0.038,      // +3.8% acute load per minute over 32
+    backToBackLoadMult: 1.45,       // 2nd night of B2B adds 45% more acute joint strain
+    restRecoveryPerDay: 5.5,        // acute points healed per off-day
+    sidelinedRecoveryMult: 1.35,    // resting while sidelined heals ST faster
+    profRecoveryBonusMax: 0.25,     // high Professionalism heals ST up to 25% faster
+    injurySpikeBySeverity: {
+      knock: 16,
+      minor: 28,
+      moderate: 46,
+      major: 66,
+      career_altering: 82,
+    },
+    rushBackSpike: 24,              // rushing back immediately spikes ST strain
+    overflowThreshold: 65,          // playing with ST >= 65 bleeds into Long-Term
+    overflowBleedRate: 0.11,        // 11% of ST excess above 65 per game -> LT wear
+    overflowBleedCapPerGame: 3.5,   // max permanent LT bleed from a single game
+    recentEventWindowDays: 90,      // franchise injuries within 90d count as Short-Term history
+  },
+
+  longTerm: {
+    min: 0,
+    max: 100,
+    // Permanent career wear added when an injury occurs on that body part
+    injuryAddBySeverity: {
+      knock: 1.5,
+      minor: 4.5,
+      moderate: 13.0,
+      major: 26.0,
+      career_altering: 42.0,
+    },
+    // Permanent surgical/structural scar floor that never fully heals away
+    structuralFloorBySeverity: {
+      knock: 0,
+      minor: 1.0,
+      moderate: 5.0,
+      major: 15.0,
+      career_altering: 26.0,
+    },
+    rushBackPermanentBleed: 8.0,    // rushing back adds permanent LT scar wear
+    rushBackFloorAdd: 4.0,
+    ageMileageStartAge: 26,
+    ageMileagePerYearByPart: {
+      ankle: 1.15,
+      knee: 1.45,
+      abdomen: 1.05,
+      shoulder: 0.55,
+      hand_wrist: 0.45,
+      head: 0.15,
+    },
+    // Offseason rehab heals some LT wear, but NEVER below structuralFloor + age baseline
+    offseasonRecoveryBase: 5.0,
+    offseasonRecoveryProfBonusMax: 4.0,
+    // Bidirectional connection: high LT wear accelerates ST buildup & slows ST recovery
+    shortTermBuildAmpMax: 0.65,     // at LT 100, ST builds up to +65% faster
+    shortTermRecoveryDragMax: 0.45, // at LT 100, ST recovers up to -45% slower
+  },
+
+  combinedRisk: {
+    shortTermWeight: 0.52,
+    longTermWeight: 0.48,
+    synergyBonusMax: 22,            // compounding risk when BOTH ST and LT are elevated
+    riskMultBase: 1.00,
+    riskMultPerCombinedPoint: 0.0145, // 0->1.00x | 25->1.36x | 50->1.73x | 75->2.09x | 100->2.45x
+    riskMultMax: 2.55,
+  },
+
+  // Color-coded risk & wear tiers used across Body Map, badges & Player Card
+  riskColorTiers: [
+    { id: 'low',      min: 0,  max: 24,  label: 'Low Risk',  shortLabel: 'Low',      color: '#35c47a', bg: 'rgba(53, 196, 122, 0.16)', border: 'rgba(53, 196, 122, 0.46)' },
+    { id: 'elevated', min: 25, max: 49,  label: 'Elevated',  shortLabel: 'Elevated', color: '#e5b84b', bg: 'rgba(229, 184, 75, 0.16)', border: 'rgba(229, 184, 75, 0.48)' },
+    { id: 'high',     min: 50, max: 74,  label: 'High Risk', shortLabel: 'High',     color: '#f97316', bg: 'rgba(249, 115, 22, 0.18)', border: 'rgba(249, 115, 22, 0.52)' },
+    { id: 'critical', min: 75, max: 100, label: 'Critical',  shortLabel: 'Critical', color: '#e35d56', bg: 'rgba(227, 93, 86, 0.20)',  border: 'rgba(227, 93, 86, 0.58)' },
+  ],
+};
+
+// -----------------------------------------------------------------------------
+// 7C. REAL-LIFE NBA CAREER INJURY HISTORIES & DURABILITY PROFILES
+// -----------------------------------------------------------------------------
+// Keyed by exact parodyRosters.js player names. Hydrated once per player on
+// league creation / load so real-life histories (Lillard's Achilles, Butler's
+// ACL, Tatum's Achilles, Embiid's meniscus/foot, Kawhi's knee, Mikal Bridges'
+// Ironman durability, etc.) directly seed Long-Term & Short-Term Wear & Tear!
+// -----------------------------------------------------------------------------
+export const REAL_NBA_INJURY_PROFILES = {
+  // === MAJOR RECENT ACHILLES / ACL / STRUCTURAL STORIES ===
+  'D. Lillrd': {
+    durability: 64,
+    history: [
+      { part: 'ankle', name: 'Complete Achilles Tendon Rupture', year: 2025, severity: 'career_altering', gamesMissed: 82, isRecent: true },
+      { part: 'ankle', name: 'Grade 1 Calf / Achilles Strain', year: 2024, severity: 'minor', gamesMissed: 6 },
+      { part: 'abdomen', name: 'Core Muscle / Abdominal Surgery', year: 2022, severity: 'major', gamesMissed: 47 },
+    ],
+  },
+  'J. Butlr': {
+    durability: 62,
+    history: [
+      { part: 'knee', name: 'Complete ACL Tear (Right Knee)', year: 2026, severity: 'career_altering', gamesMissed: 78, isRecent: true },
+      { part: 'knee', name: 'Grade 2 MCL Sprain', year: 2024, severity: 'moderate', gamesMissed: 14 },
+      { part: 'ankle', name: 'Grade 2 Lateral Ankle Sprain', year: 2023, severity: 'minor', gamesMissed: 5 },
+    ],
+  },
+  'J. Tatm': {
+    durability: 79,
+    history: [
+      { part: 'ankle', name: 'Complete Achilles Tendon Rupture', year: 2025, severity: 'career_altering', gamesMissed: 66, isRecent: true },
+      { part: 'hand_wrist', name: 'Wrist Tendinitis', year: 2022, severity: 'minor', gamesMissed: 3 },
+    ],
+  },
+  'T. Hali': {
+    durability: 72,
+    history: [
+      { part: 'ankle', name: 'Complete Achilles Tendon Rupture (Finals)', year: 2025, severity: 'career_altering', gamesMissed: 82, isRecent: true },
+      { part: 'knee', name: 'Grade 2 Hamstring Strain', year: 2024, severity: 'moderate', gamesMissed: 13 },
+      { part: 'abdomen', name: 'Lower Back Spasms', year: 2024, severity: 'minor', gamesMissed: 4 },
+    ],
+  },
+  'K. Irvng': {
+    durability: 58,
+    history: [
+      { part: 'knee', name: 'Complete ACL Tear', year: 2025, severity: 'career_altering', gamesMissed: 82, isRecent: true },
+      { part: 'ankle', name: 'Grade 2 Lateral Ankle Sprain', year: 2021, severity: 'moderate', gamesMissed: 10 },
+      { part: 'shoulder', name: 'Shoulder Impingement Surgery', year: 2020, severity: 'major', gamesMissed: 42 },
+      { part: 'knee', name: 'Fractured Kneecap (Patella)', year: 2015, severity: 'major', gamesMissed: 24 },
+    ],
+  },
+  'J. Embde': {
+    durability: 42,
+    history: [
+      { part: 'knee', name: 'Left Knee Arthroscopic Surgery', year: 2025, severity: 'major', gamesMissed: 58, isRecent: true },
+      { part: 'knee', name: 'Meniscus Tear (Surgical Repair)', year: 2024, severity: 'major', gamesMissed: 43 },
+      { part: 'head', name: 'Orbital Bone Fracture', year: 2022, severity: 'moderate', gamesMissed: 4 },
+      { part: 'knee', name: 'Meniscus Tear (Left Knee)', year: 2017, severity: 'major', gamesMissed: 51 },
+      { part: 'ankle', name: 'Navicular Stress Fracture', year: 2015, severity: 'major', gamesMissed: 82 },
+    ],
+  },
+  'K. Leonr': {
+    durability: 46,
+    history: [
+      { part: 'knee', name: 'Chronic Right Knee Inflammation', year: 2024, severity: 'major', gamesMissed: 36, isRecent: true },
+      { part: 'knee', name: 'Torn Right Meniscus', year: 2023, severity: 'major', gamesMissed: 24 },
+      { part: 'knee', name: 'Complete ACL Tear (Right Knee)', year: 2021, severity: 'career_altering', gamesMissed: 82 },
+      { part: 'knee', name: 'Quadriceps Tendinopathy', year: 2018, severity: 'major', gamesMissed: 73 },
+    ],
+  },
+  'A. Daviz': {
+    durability: 52,
+    history: [
+      { part: 'abdomen', name: 'Grade 2 Adductor / Groin Strain', year: 2026, severity: 'major', gamesMissed: 48, isRecent: true },
+      { part: 'ankle', name: 'Midfoot Stress Injury', year: 2023, severity: 'moderate', gamesMissed: 20 },
+      { part: 'knee', name: 'Grade 2 MCL Sprain', year: 2022, severity: 'moderate', gamesMissed: 17 },
+      { part: 'ankle', name: 'Calf / Achilles Tendinosis', year: 2021, severity: 'moderate', gamesMissed: 30 },
+    ],
+  },
+  'J. Mornt': {
+    durability: 56,
+    history: [
+      { part: 'shoulder', name: 'Elbow UCL Sprain', year: 2026, severity: 'major', gamesMissed: 44, isRecent: true },
+      { part: 'shoulder', name: 'Torn Shoulder Labrum (SLAP)', year: 2024, severity: 'major', gamesMissed: 62 },
+      { part: 'abdomen', name: 'Hip Subluxation / Pelvic Strain', year: 2024, severity: 'moderate', gamesMissed: 10 },
+      { part: 'knee', name: 'Knee Bone Bruise', year: 2022, severity: 'moderate', gamesMissed: 12 },
+    ],
+  },
+  'Z. Willz': {
+    durability: 48,
+    history: [
+      { part: 'knee', name: 'Grade 2 Hamstring Strain', year: 2024, severity: 'moderate', gamesMissed: 27, isRecent: true },
+      { part: 'knee', name: 'Grade 2 Hamstring Strain', year: 2023, severity: 'major', gamesMissed: 45 },
+      { part: 'ankle', name: 'Jones Fracture (5th Metatarsal)', year: 2021, severity: 'major', gamesMissed: 82 },
+      { part: 'knee', name: 'Meniscus Tear (Surgical Repair)', year: 2019, severity: 'major', gamesMissed: 44 },
+    ],
+  },
+  'L. Bal': {
+    durability: 54,
+    history: [
+      { part: 'ankle', name: 'Recurring Grade 2 Ankle Sprains', year: 2024, severity: 'major', gamesMissed: 48, isRecent: true },
+      { part: 'ankle', name: 'Displaced Right Ankle Fracture', year: 2023, severity: 'major', gamesMissed: 36 },
+      { part: 'hand_wrist', name: 'Distal Radius Wrist Fracture', year: 2021, severity: 'moderate', gamesMissed: 21 },
+    ],
+  },
+  'C. Holmg': {
+    durability: 66,
+    history: [
+      { part: 'abdomen', name: 'Right Iliac Wing / Hip Fracture', year: 2024, severity: 'major', gamesMissed: 39, isRecent: true },
+      { part: 'ankle', name: 'Lisfranc Fracture-Dislocation', year: 2022, severity: 'career_altering', gamesMissed: 82 },
+    ],
+  },
+  'V. Wemby': {
+    durability: 76,
+    history: [
+      { part: 'shoulder', name: 'Venous Thoracic Outlet / Shoulder DVT', year: 2025, severity: 'major', gamesMissed: 30, isRecent: true },
+      { part: 'ankle', name: 'Grade 1 Lateral Ankle Sprain', year: 2024, severity: 'minor', gamesMissed: 4 },
+    ],
+  },
+  'K. Durnt': {
+    durability: 68,
+    history: [
+      { part: 'knee', name: 'Grade 2 MCL Sprain', year: 2023, severity: 'moderate', gamesMissed: 20 },
+      { part: 'knee', name: 'Grade 2 MCL Sprain', year: 2022, severity: 'moderate', gamesMissed: 21 },
+      { part: 'ankle', name: 'Complete Achilles Tendon Rupture', year: 2019, severity: 'career_altering', gamesMissed: 82 },
+      { part: 'ankle', name: 'Jones Fracture (5th Metatarsal)', year: 2015, severity: 'major', gamesMissed: 55 },
+    ],
+  },
+  'K. Zinger': {
+    durability: 52,
+    history: [
+      { part: 'ankle', name: 'Medial Retinaculum / Ankle Tendon Surgery', year: 2024, severity: 'major', gamesMissed: 32, isRecent: true },
+      { part: 'knee', name: 'Meniscus Tear', year: 2020, severity: 'major', gamesMissed: 24 },
+      { part: 'knee', name: 'Complete ACL Tear', year: 2018, severity: 'career_altering', gamesMissed: 82 },
+    ],
+  },
+  'P. Jorgz': {
+    durability: 59,
+    history: [
+      { part: 'knee', name: 'Knee Hyperextension & Bone Bruise', year: 2025, severity: 'moderate', gamesMissed: 28, isRecent: true },
+      { part: 'shoulder', name: 'Dual Shoulder Labrum / Rotator Cuff Surgery', year: 2019, severity: 'major', gamesMissed: 24 },
+      { part: 'knee', name: 'Tibia / Fibula Fracture', year: 2014, severity: 'major', gamesMissed: 76 },
+    ],
+  },
+  'J. Murry': {
+    durability: 68,
+    history: [
+      { part: 'knee', name: 'Calf & Hamstring Strains', year: 2024, severity: 'moderate', gamesMissed: 16 },
+      { part: 'knee', name: 'Complete ACL Tear (Left Knee)', year: 2021, severity: 'career_altering', gamesMissed: 82 },
+    ],
+  },
+  'M. Portr': {
+    durability: 64,
+    history: [
+      { part: 'abdomen', name: 'Herniated Lumbar Disc (Surgery)', year: 2021, severity: 'major', gamesMissed: 73 },
+      { part: 'abdomen', name: 'Degenerative Spinal Disc Surgery', year: 2018, severity: 'career_altering', gamesMissed: 82 },
+    ],
+  },
+  'D. Murry': {
+    durability: 60,
+    history: [
+      { part: 'ankle', name: 'Complete Achilles Tendon Rupture', year: 2025, severity: 'career_altering', gamesMissed: 68, isRecent: true },
+      { part: 'hand_wrist', name: 'Fractured Left Hand', year: 2024, severity: 'moderate', gamesMissed: 17 },
+      { part: 'knee', name: 'Complete ACL Tear', year: 2018, severity: 'career_altering', gamesMissed: 82 },
+    ],
+  },
+  'M. Robsn': {
+    durability: 50,
+    history: [
+      { part: 'ankle', name: 'Ankle Stress Fracture Re-Surgery', year: 2024, severity: 'major', gamesMissed: 56, isRecent: true },
+      { part: 'hand_wrist', name: 'Thumb Fracture Surgery', year: 2023, severity: 'moderate', gamesMissed: 14 },
+      { part: 'ankle', name: 'Fifth Metatarsal Foot Fracture', year: 2021, severity: 'major', gamesMissed: 40 },
+    ],
+  },
+  'R. Wilms': {
+    durability: 44,
+    history: [
+      { part: 'knee', name: 'Patellar Ligament Knee Surgery', year: 2023, severity: 'major', gamesMissed: 76, isRecent: true },
+      { part: 'knee', name: 'Meniscus Tear (Surgical Repair)', year: 2022, severity: 'major', gamesMissed: 44 },
+    ],
+  },
+  'S. Curvy': {
+    durability: 74,
+    history: [
+      { part: 'shoulder', name: 'Shoulder Subluxation', year: 2023, severity: 'moderate', gamesMissed: 11 },
+      { part: 'ankle', name: 'Grade 2 Foot Ligament Sprain', year: 2022, severity: 'moderate', gamesMissed: 12 },
+      { part: 'hand_wrist', name: 'Broken Left Hand (2nd Metacarpal)', year: 2019, severity: 'major', gamesMissed: 58 },
+      { part: 'ankle', name: 'Chronic Ankle Ligament Reconstruction', year: 2012, severity: 'major', gamesMissed: 40 },
+    ],
+  },
+  'L. Jems': {
+    durability: 84,
+    history: [
+      { part: 'ankle', name: 'Foot Tendon Tear', year: 2023, severity: 'moderate', gamesMissed: 13 },
+      { part: 'ankle', name: 'High Ankle Sprain (Syndesmosis)', year: 2021, severity: 'moderate', gamesMissed: 26 },
+      { part: 'abdomen', name: 'Grade 2 Groin Tear', year: 2018, severity: 'moderate', gamesMissed: 17 },
+    ],
+  },
+  'K. Thmps': {
+    durability: 64,
+    history: [
+      { part: 'ankle', name: 'Complete Achilles Tendon Rupture', year: 2020, severity: 'career_altering', gamesMissed: 82 },
+      { part: 'knee', name: 'Complete ACL Tear', year: 2019, severity: 'career_altering', gamesMissed: 82 },
+    ],
+  },
+  'J. Isac': {
+    durability: 45,
+    history: [
+      { part: 'abdomen', name: 'Torn Left Adductor (Surgery)', year: 2023, severity: 'major', gamesMissed: 42 },
+      { part: 'knee', name: 'Complete ACL Tear', year: 2020, severity: 'career_altering', gamesMissed: 120 },
+    ],
+  },
+  'B. Simns': {
+    durability: 46,
+    history: [
+      { part: 'abdomen', name: 'Herniated Lumbar Disc / Nerve Impingement', year: 2024, severity: 'major', gamesMissed: 67, isRecent: true },
+      { part: 'abdomen', name: 'Degenerative Spinal Disc Surgery', year: 2022, severity: 'career_altering', gamesMissed: 82 },
+    ],
+  },
+  'B. Beal': {
+    durability: 57,
+    history: [
+      { part: 'abdomen', name: 'Lumbar Back Strain', year: 2024, severity: 'moderate', gamesMissed: 24, isRecent: true },
+      { part: 'knee', name: 'Grade 2 Hamstring Strain', year: 2023, severity: 'moderate', gamesMissed: 22 },
+      { part: 'hand_wrist', name: 'Scapholunate Wrist Ligament Surgery', year: 2022, severity: 'major', gamesMissed: 40 },
+    ],
+  },
+  'K. Midltn': {
+    durability: 55,
+    history: [
+      { part: 'ankle', name: 'Bilateral Ankle Arthroscopic Surgery', year: 2024, severity: 'major', gamesMissed: 36, isRecent: true },
+      { part: 'knee', name: 'Grade 2 MCL Sprain & Knee Surgery', year: 2022, severity: 'major', gamesMissed: 48 },
+    ],
+  },
+  'S. Adms': {
+    durability: 62,
+    history: [
+      { part: 'knee', name: 'Grade 3 PCL Tear (Surgery)', year: 2023, severity: 'major', gamesMissed: 82 },
+    ],
+  },
+  'S. Bey': {
+    durability: 68,
+    history: [
+      { part: 'knee', name: 'Complete ACL Tear', year: 2024, severity: 'career_altering', gamesMissed: 82, isRecent: true },
+    ],
+  },
+  'D. Meltn': {
+    durability: 58,
+    history: [
+      { part: 'knee', name: 'Complete ACL Tear', year: 2024, severity: 'career_altering', gamesMissed: 76, isRecent: true },
+      { part: 'abdomen', name: 'Lumbar Spine Stress Reaction', year: 2024, severity: 'moderate', gamesMissed: 32 },
+    ],
+  },
+  'J. Wisemn': {
+    durability: 52,
+    history: [
+      { part: 'ankle', name: 'Complete Achilles Tendon Rupture', year: 2024, severity: 'career_altering', gamesMissed: 81, isRecent: true },
+      { part: 'knee', name: 'Meniscus Tear (Surgical Repair)', year: 2021, severity: 'major', gamesMissed: 82 },
+    ],
+  },
+  'L. Donk': {
+    durability: 74,
+    history: [
+      { part: 'knee', name: 'Grade 2 Calf (Soleus) Strain', year: 2025, severity: 'moderate', gamesMissed: 22, isRecent: true },
+      { part: 'knee', name: 'Knee Sprain & Calf Strain', year: 2022, severity: 'moderate', gamesMissed: 8 },
+    ],
+  },
+  'G. Freak': {
+    durability: 85,
+    history: [
+      { part: 'knee', name: 'Soleus Calf Strain', year: 2024, severity: 'moderate', gamesMissed: 9 },
+      { part: 'abdomen', name: 'Lower Back Contusion', year: 2023, severity: 'minor', gamesMissed: 3 },
+      { part: 'knee', name: 'Mild Knee Hyperextension', year: 2021, severity: 'minor', gamesMissed: 4 },
+    ],
+  },
+  'T. Yung': {
+    durability: 74,
+    history: [
+      { part: 'ankle', name: 'Achilles Tendinitis Flare-Up', year: 2025, severity: 'minor', gamesMissed: 6, isRecent: true },
+      { part: 'hand_wrist', name: 'Finger UCL Tear Surgery', year: 2024, severity: 'moderate', gamesMissed: 23 },
+    ],
+  },
+  'B. Ingrn': {
+    durability: 60,
+    history: [
+      { part: 'ankle', name: 'High Ankle Sprain', year: 2024, severity: 'moderate', gamesMissed: 24, isRecent: true },
+      { part: 'ankle', name: 'Grade 2 Great Toe Contusion', year: 2023, severity: 'moderate', gamesMissed: 29 },
+      { part: 'shoulder', name: 'Venous Thoracic Outlet / Shoulder DVT', year: 2019, severity: 'major', gamesMissed: 19 },
+    ],
+  },
+  'D. Garlnd': {
+    durability: 70,
+    history: [
+      { part: 'ankle', name: 'Grade 2 Turf Toe / Ankle Sprain', year: 2025, severity: 'moderate', gamesMissed: 12, isRecent: true },
+      { part: 'head', name: 'Hairline Jaw Fracture', year: 2023, severity: 'moderate', gamesMissed: 19 },
+    ],
+  },
+  'K. Tawns': {
+    durability: 71,
+    history: [
+      { part: 'knee', name: 'Meniscus Tear (Arthroscopic Trim)', year: 2024, severity: 'moderate', gamesMissed: 18 },
+      { part: 'knee', name: 'Grade 3 Calf Strain', year: 2022, severity: 'major', gamesMissed: 51 },
+    ],
+  },
+  'O. Anoby': {
+    durability: 68,
+    history: [
+      { part: 'shoulder', name: 'Elbow Bone Spur Surgery', year: 2024, severity: 'moderate', gamesMissed: 18 },
+      { part: 'knee', name: 'Grade 2 Hamstring Strain', year: 2024, severity: 'moderate', gamesMissed: 8 },
+      { part: 'hand_wrist', name: 'Grade 1 Wrist Sprain', year: 2023, severity: 'minor', gamesMissed: 6 },
+    ],
+  },
+  'D. Mitch': {
+    durability: 76,
+    history: [
+      { part: 'knee', name: 'Knee Bone Bruise & Calf Strain', year: 2024, severity: 'moderate', gamesMissed: 18 },
+      { part: 'ankle', name: 'Grade 2 Lateral Ankle Sprain', year: 2021, severity: 'moderate', gamesMissed: 16 },
+    ],
+  },
+  'Z. LaVin': {
+    durability: 64,
+    history: [
+      { part: 'ankle', name: 'Jones / Midfoot Foot Surgery', year: 2024, severity: 'major', gamesMissed: 57 },
+      { part: 'knee', name: 'Complete ACL Tear', year: 2017, severity: 'career_altering', gamesMissed: 60 },
+    ],
+  },
+  'C. Cunn': {
+    durability: 75,
+    history: [
+      { part: 'knee', name: 'Left Tibial Stress Fracture Surgery', year: 2022, severity: 'major', gamesMissed: 70 },
+    ],
+  },
+  'T. Herro': {
+    durability: 67,
+    history: [
+      { part: 'ankle', name: 'Foot / Knee Tendinitis', year: 2024, severity: 'moderate', gamesMissed: 20 },
+      { part: 'hand_wrist', name: 'Broken Right Hand', year: 2023, severity: 'moderate', gamesMissed: 18 },
+    ],
+  },
+  'P. Banc': {
+    durability: 81,
+    history: [
+      { part: 'abdomen', name: 'Grade 2 Oblique Tear', year: 2024, severity: 'moderate', gamesMissed: 34, isRecent: true },
+    ],
+  },
+  'F. Wagnr': {
+    durability: 83,
+    history: [
+      { part: 'abdomen', name: 'Grade 2 Oblique Tear', year: 2024, severity: 'moderate', gamesMissed: 20, isRecent: true },
+    ],
+  },
+  'D. Bane': {
+    durability: 70,
+    history: [
+      { part: 'ankle', name: 'Grade 3 Ankle Sprain', year: 2024, severity: 'moderate', gamesMissed: 28 },
+      { part: 'abdomen', name: 'Oblique Strain', year: 2024, severity: 'moderate', gamesMissed: 10 },
+      { part: 'ankle', name: 'Grade 2 Turf Toe', year: 2022, severity: 'moderate', gamesMissed: 17 },
+    ],
+  },
+  'J. Suggz': {
+    durability: 64,
+    history: [
+      { part: 'knee', name: 'Knee Trochlea Cartilage Surgery', year: 2025, severity: 'major', gamesMissed: 44, isRecent: true },
+      { part: 'ankle', name: 'Grade 2 Ankle Sprain', year: 2022, severity: 'moderate', gamesMissed: 18 },
+    ],
+  },
+  'J. Brwn': {
+    durability: 77,
+    history: [
+      { part: 'knee', name: 'Knee Posterior Impingement', year: 2025, severity: 'moderate', gamesMissed: 14, isRecent: true },
+      { part: 'head', name: 'Facial Bone Fracture', year: 2023, severity: 'minor', gamesMissed: 4 },
+      { part: 'hand_wrist', name: 'Scapholunate Wrist Ligament Tear', year: 2021, severity: 'major', gamesMissed: 16 },
+    ],
+  },
+  'J. Brunsn': {
+    durability: 80,
+    history: [
+      { part: 'ankle', name: 'Grade 2 Lateral Ankle Sprain', year: 2025, severity: 'moderate', gamesMissed: 15, isRecent: true },
+      { part: 'hand_wrist', name: 'Fractured Left Hand', year: 2024, severity: 'moderate', gamesMissed: 12 },
+    ],
+  },
+  'D. Foxx': {
+    durability: 79,
+    history: [
+      { part: 'hand_wrist', name: 'Finger Tendon Surgery', year: 2025, severity: 'moderate', gamesMissed: 18, isRecent: true },
+      { part: 'ankle', name: 'Grade 1 Lateral Ankle Sprain', year: 2023, severity: 'minor', gamesMissed: 5 },
+    ],
+  },
+  'A. Sengn': {
+    durability: 80,
+    history: [
+      { part: 'ankle', name: 'Grade 3 Ankle Sprain & Knee Bruise', year: 2024, severity: 'moderate', gamesMissed: 18 },
+    ],
+  },
+  'S. Barnz': {
+    durability: 79,
+    history: [
+      { part: 'head', name: 'Orbital Bone Fracture', year: 2024, severity: 'moderate', gamesMissed: 11, isRecent: true },
+      { part: 'hand_wrist', name: 'Fractured Left Hand', year: 2024, severity: 'moderate', gamesMissed: 22 },
+    ],
+  },
+  'J. Randl': {
+    durability: 74,
+    history: [
+      { part: 'shoulder', name: 'Anterior Shoulder Dislocation Surgery', year: 2024, severity: 'major', gamesMissed: 36 },
+      { part: 'knee', name: 'Tibia Fracture', year: 2014, severity: 'major', gamesMissed: 81 },
+    ],
+  },
+  'J. McKan': {
+    durability: 72,
+    history: [
+      { part: 'knee', name: 'Lateral Meniscus Tear Surgery', year: 2024, severity: 'major', gamesMissed: 58, isRecent: true },
+    ],
+  },
+  'N. Topic': {
+    durability: 68,
+    history: [
+      { part: 'knee', name: 'Complete ACL Tear', year: 2024, severity: 'career_altering', gamesMissed: 82, isRecent: true },
+    ],
+  },
+  'M. Wagnr': {
+    durability: 68,
+    history: [
+      { part: 'knee', name: 'Complete ACL Tear', year: 2024, severity: 'career_altering', gamesMissed: 54, isRecent: true },
+    ],
+  },
+  'G. Wilms': {
+    durability: 66,
+    history: [
+      { part: 'knee', name: 'Complete ACL & Meniscus Tear', year: 2024, severity: 'career_altering', gamesMissed: 66, isRecent: true },
+    ],
+  },
+  'H. Jonez': {
+    durability: 72,
+    history: [
+      { part: 'shoulder', name: 'Torn Shoulder Labrum (SLAP)', year: 2025, severity: 'major', gamesMissed: 52, isRecent: true },
+    ],
+  },
+  'D. Livly': {
+    durability: 68,
+    history: [
+      { part: 'ankle', name: 'Ankle Stress Fracture', year: 2025, severity: 'moderate', gamesMissed: 30, isRecent: true },
+    ],
+  },
+  'M. Wilms': {
+    durability: 56,
+    history: [
+      { part: 'abdomen', name: 'Lower Back Stress Injury', year: 2024, severity: 'major', gamesMissed: 60 },
+    ],
+  },
+  'J. Vandb': {
+    durability: 56,
+    history: [
+      { part: 'ankle', name: 'Bilateral Foot Surgery', year: 2024, severity: 'major', gamesMissed: 58, isRecent: true },
+    ],
+  },
+  'M. Smrt': {
+    durability: 62,
+    history: [
+      { part: 'hand_wrist', name: 'Severe Finger Tear & Ankle Sprains', year: 2024, severity: 'moderate', gamesMissed: 45, isRecent: true },
+    ],
+  },
+  'A. Caruz': {
+    durability: 68,
+    history: [
+      { part: 'abdomen', name: 'Hip & Hamstring Strains', year: 2024, severity: 'minor', gamesMissed: 14 },
+      { part: 'hand_wrist', name: 'Distal Radius Wrist Fracture', year: 2022, severity: 'moderate', gamesMissed: 22 },
+    ],
+  },
+  'J. Jksn': {
+    durability: 74,
+    history: [
+      { part: 'ankle', name: 'Foot Stress Fracture Surgery', year: 2022, severity: 'major', gamesMissed: 24 },
+      { part: 'knee', name: 'Meniscus Tear (Surgical Repair)', year: 2020, severity: 'major', gamesMissed: 61 },
+    ],
+  },
+  'B. Millr': {
+    durability: 71,
+    history: [
+      { part: 'hand_wrist', name: 'Scapholunate Wrist Ligament Surgery', year: 2025, severity: 'major', gamesMissed: 50, isRecent: true },
+    ],
+  },
+  'J. Hardn': {
+    durability: 77,
+    history: [
+      { part: 'knee', name: 'Grade 2 Hamstring Strain', year: 2022, severity: 'moderate', gamesMissed: 18 },
+      { part: 'knee', name: 'Grade 2 Hamstring Strain', year: 2021, severity: 'moderate', gamesMissed: 18 },
+    ],
+  },
+  'D. Buker': {
+    durability: 78,
+    history: [
+      { part: 'abdomen', name: 'Groin & Calf Strains', year: 2023, severity: 'moderate', gamesMissed: 21 },
+      { part: 'knee', name: 'Grade 1 Hamstring Strain', year: 2022, severity: 'minor', gamesMissed: 5 },
+    ],
+  },
+  'E. Mobly': {
+    durability: 79,
+    history: [
+      { part: 'knee', name: 'Knee Arthroscopic Surgery', year: 2024, severity: 'moderate', gamesMissed: 22 },
+    ],
+  },
+  'T. Maxy': {
+    durability: 87,
+    history: [
+      { part: 'ankle', name: 'Minor Foot Fracture', year: 2022, severity: 'moderate', gamesMissed: 18 },
+    ],
+  },
+  'P. Siakm': {
+    durability: 90,
+    history: [
+      { part: 'shoulder', name: 'Torn Shoulder Labrum', year: 2021, severity: 'moderate', gamesMissed: 12 },
+    ],
+  },
+  'B. Adebo': {
+    durability: 90,
+    history: [
+      { part: 'hand_wrist', name: 'Thumb UCL Surgery', year: 2021, severity: 'moderate', gamesMissed: 22 },
+    ],
+  },
+  // === NBA IRONMEN (HIGH DURABILITY, ULTRA-LOW WEAR) ===
+  'M. Bridgs': { durability: 98, history: [] },
+  'H. Barz':   { durability: 95, history: [] },
+  'N. Jokr':   { durability: 93, history: [{ part: 'hand_wrist', name: 'Mild Wrist Soreness', year: 2023, severity: 'minor', gamesMissed: 3 }] },
+  'A. Edwrds': { durability: 92, history: [{ part: 'ankle', name: 'Grade 1 Lateral Ankle Sprain', year: 2023, severity: 'minor', gamesMissed: 3 }] },
+  'D. Sabns':  { durability: 92, history: [{ part: 'hand_wrist', name: 'Thumb UCL Avulsion (Played Through)', year: 2022, severity: 'knock', gamesMissed: 1 }] },
+  'J. Hartz':  { durability: 92, history: [{ part: 'abdomen', name: 'Abdominal Strain', year: 2024, severity: 'minor', gamesMissed: 2 }] },
+  'S. Gilg':   { durability: 91, history: [{ part: 'ankle', name: 'Plantar Fasciitis Flare-Up', year: 2021, severity: 'moderate', gamesMissed: 25 }] },
+  'D. Whyt':   { durability: 91, history: [{ part: 'ankle', name: 'Mild Ankle Sprain', year: 2022, severity: 'minor', gamesMissed: 3 }] },
+  'R. Gobr':   { durability: 89, history: [{ part: 'knee', name: 'Mild Knee Contusion', year: 2022, severity: 'minor', gamesMissed: 4 }] },
+  'J. Alen':   { durability: 89, history: [{ part: 'abdomen', name: 'Bruised Ribs', year: 2024, severity: 'minor', gamesMissed: 5 }] },
+};
+
+// -----------------------------------------------------------------------------
 // 8. COMPREHENSIVE NBA / BASKETBALL INJURY CATALOG (100+ Real Injuries)
 // -----------------------------------------------------------------------------
 // Fields:

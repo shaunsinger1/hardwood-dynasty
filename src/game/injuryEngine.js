@@ -17,14 +17,20 @@ import {
   INJURY_FREQUENCY_PRESETS,
   NON_INJURY_EVENTS,
   PLAYER_DATA_CONFIG,
+  REAL_NBA_INJURY_PROFILES,
   RECOVERY_CONFIG,
   RISK_CONFIG,
   SEVERITY_TIERS,
   VALID_INJURY_EVENTS,
+  WEAR_TEAR_CONFIG,
 } from './injuryConfig.js';
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+function round1(n) {
+  return Math.round(n * 10) / 10;
 }
 
 function emptyBodyPartRecord() {
@@ -33,7 +39,7 @@ function emptyBodyPartRecord() {
     lastDay: null,
     lastSeverity: null,
     totalGamesMissed: 0,
-    events: [], // [{ id, name, day, season, severity, gamesMissed }]
+    events: [], // [{ id, name, day, season, year, severity, gamesMissed, source, isRecent }]
   };
 }
 
@@ -43,6 +49,65 @@ export function createEmptyInjuryHistory() {
     hist[part] = emptyBodyPartRecord();
   }
   return hist;
+}
+
+export function createEmptyWearTear() {
+  const shortTerm = {};
+  const longTerm = {};
+  const structuralFloor = {};
+  for (const part of BODY_PART_KEYS) {
+    shortTerm[part] = 0;
+    longTerm[part] = 0;
+    structuralFloor[part] = 0;
+  }
+  return { shortTerm, longTerm, structuralFloor };
+}
+
+export function getWearColorTier(score = 0) {
+  const v = clamp(Math.round(score || 0), 0, 100);
+  const tiers = WEAR_TEAR_CONFIG.riskColorTiers;
+  for (const t of tiers) {
+    if (v >= t.min && v <= t.max) return t;
+  }
+  return tiers[tiers.length - 1];
+}
+
+export function computeCombinedBodyPartWear(shortTerm = 0, longTerm = 0) {
+  const cfg = WEAR_TEAR_CONFIG;
+  const st = clamp(Number(shortTerm) || 0, cfg.shortTerm.min, cfg.shortTerm.max);
+  const lt = clamp(Number(longTerm) || 0, cfg.longTerm.min, cfg.longTerm.max);
+  const synergy = (st / 100) * (lt / 100) * cfg.combinedRisk.synergyBonusMax;
+  const combined = clamp(
+    st * cfg.combinedRisk.shortTermWeight + lt * cfg.combinedRisk.longTermWeight + synergy,
+    0,
+    100,
+  );
+  const wearRiskMult = clamp(
+    cfg.combinedRisk.riskMultBase + combined * cfg.combinedRisk.riskMultPerCombinedPoint,
+    1.0,
+    cfg.combinedRisk.riskMultMax,
+  );
+  const buildAmpPct = Math.round((lt / 100) * cfg.longTerm.shortTermBuildAmpMax * 100);
+  const recoveryDragPct = Math.round((lt / 100) * cfg.longTerm.shortTermRecoveryDragMax * 100);
+  return {
+    shortTerm: round1(st),
+    longTerm: round1(lt),
+    synergy: round1(synergy),
+    combined: round1(combined),
+    wearRiskMult: round3(wearRiskMult),
+    buildAmpPct,
+    recoveryDragPct,
+  };
+}
+
+function calcAgeMileageFloor(age = 25, part = 'ankle', durability = 75) {
+  const ltCfg = WEAR_TEAR_CONFIG.longTerm;
+  const yrs = Math.max(0, (age ?? 25) - ltCfg.ageMileageStartAge);
+  if (yrs <= 0) return 0;
+  const perYr = ltCfg.ageMileagePerYearByPart[part] ?? 0.5;
+  // Ironmen accumulate career age mileage noticeably slower; fragile players faster
+  const durFactor = clamp(1 + (75 - (durability ?? 75)) * 0.012, 0.55, 1.35);
+  return round1(clamp(yrs * perYr * durFactor, 0, 28));
 }
 
 // Deterministic gaussian-ish helper for realistic player durability spread
@@ -78,7 +143,80 @@ function sampleDurabilityBase(player) {
   return Math.round(clamp(dur, cfg.durabilityMin, cfg.durabilityMax));
 }
 
-// Ensure every player has Step 1 injury data fields cleanly initialized
+// Seed real-life NBA career injury history + baseline age mileage once per player
+function seedRealNbaInjuryProfile(player) {
+  const profile = player?.name ? REAL_NBA_INJURY_PROFILES[player.name] : null;
+  const ltCfg = WEAR_TEAR_CONFIG.longTerm;
+  const stCfg = WEAR_TEAR_CONFIG.shortTerm;
+
+  if (profile) {
+    if (typeof profile.durability === 'number') {
+      player.durability = Math.round(clamp(profile.durability, PLAYER_DATA_CONFIG.durabilityMin, PLAYER_DATA_CONFIG.durabilityMax));
+    }
+    const items = Array.isArray(profile.history) ? profile.history : [];
+    for (const item of items) {
+      const part = BODY_PARTS[item.part] ? item.part : 'ankle';
+      const sev = SEVERITY_TIERS[item.severity] ? item.severity : 'moderate';
+      const rec = player.injuryHistory[part];
+      const alreadyHas = rec.events.some(e => e.source === 'real_nba' && e.name === item.name && e.year === item.year);
+      if (alreadyHas) continue;
+
+      rec.count += 1;
+      rec.totalGamesMissed += item.gamesMissed || 0;
+      if (!rec.lastSeverity || severityRank(sev) >= severityRank(rec.lastSeverity)) {
+        rec.lastSeverity = sev;
+      }
+      rec.events.push({
+        id: `nba_${item.year}_${part}`,
+        name: item.name,
+        severity: sev,
+        day: null,
+        season: item.year,
+        year: item.year,
+        gamesMissed: item.gamesMissed || 0,
+        source: 'real_nba',
+        isRecent: Boolean(item.isRecent),
+      });
+
+      // Older injuries partially healed over years, but surgical scar floor persists!
+      const yearsAgo = Math.max(0, 2026 - (item.year || 2024));
+      const timeDecay = clamp(1 - yearsAgo * 0.06, 0.55, 1.0);
+      const ltAdd = (ltCfg.injuryAddBySeverity[sev] ?? 10) * timeDecay;
+      const floorAdd = ltCfg.structuralFloorBySeverity[sev] ?? 0;
+
+      player.wearTear.longTerm[part] = round1(clamp((player.wearTear.longTerm[part] || 0) + ltAdd, 0, 100));
+      player.wearTear.structuralFloor[part] = round1(clamp((player.wearTear.structuralFloor[part] || 0) + floorAdd, 0, 75));
+
+      // Recent real-life injuries (2024–2026) carry lingering short-term sensitivity into the new season
+      if (item.isRecent) {
+        const recentSt = Math.round((stCfg.injurySpikeBySeverity[sev] ?? 30) * 0.36);
+        player.wearTear.shortTerm[part] = round1(clamp((player.wearTear.shortTerm[part] || 0) + recentSt, 0, 52));
+      }
+    }
+  }
+
+  // Subtle career age mileage for all veterans (even without a major surgery)
+  for (const part of BODY_PART_KEYS) {
+    const ageFloor = calcAgeMileageFloor(player.age ?? 25, part, player.durability);
+    player.wearTear.longTerm[part] = round1(clamp(Math.max(player.wearTear.longTerm[part] || 0, (player.wearTear.longTerm[part] || 0) + ageFloor * 0.65), 0, 100));
+    player.wearTear.structuralFloor[part] = round1(clamp(Math.max(player.wearTear.structuralFloor[part] || 0, ageFloor * 0.5), 0, 80));
+  }
+
+  player.injuryHistorySeeded = true;
+}
+
+function severityRank(sev) {
+  switch (sev) {
+    case 'career_altering': return 5;
+    case 'major': return 4;
+    case 'moderate': return 3;
+    case 'minor': return 2;
+    case 'knock': return 1;
+    default: return 0;
+  }
+}
+
+// Ensure every player has injury, wear-and-tear & real-NBA history fields cleanly initialized
 export function ensurePlayerInjuryData(player) {
   if (!player) return null;
   const cfg = PLAYER_DATA_CONFIG;
@@ -110,6 +248,23 @@ export function ensurePlayerInjuryData(player) {
     }
   }
 
+  if (!player.wearTear || typeof player.wearTear !== 'object') {
+    player.wearTear = createEmptyWearTear();
+  } else {
+    if (!player.wearTear.shortTerm || typeof player.wearTear.shortTerm !== 'object') player.wearTear.shortTerm = {};
+    if (!player.wearTear.longTerm || typeof player.wearTear.longTerm !== 'object') player.wearTear.longTerm = {};
+    if (!player.wearTear.structuralFloor || typeof player.wearTear.structuralFloor !== 'object') player.wearTear.structuralFloor = {};
+    for (const part of BODY_PART_KEYS) {
+      player.wearTear.shortTerm[part] = round1(clamp(Number(player.wearTear.shortTerm[part]) || 0, 0, 100));
+      player.wearTear.longTerm[part] = round1(clamp(Number(player.wearTear.longTerm[part]) || 0, 0, 100));
+      player.wearTear.structuralFloor[part] = round1(clamp(Number(player.wearTear.structuralFloor[part]) || 0, 0, 85));
+    }
+  }
+
+  if (!player.injuryHistorySeeded) {
+    seedRealNbaInjuryProfile(player);
+  }
+
   if (player.lastPlayedDay === undefined) {
     player.lastPlayedDay = null;
   }
@@ -135,7 +290,54 @@ export function ensureLeagueInjuryData(league) {
   return league;
 }
 
-// Update persistent player fatigue (0–100) after playing a game or resting
+// Connected Short-Term <-> Long-Term Wear & Tear update per game / rest interval
+export function updateBodyWearTear(player, { minutesPlayed = 0, isBackToBack = false, restDays = 0, isSidelined = false } = {}) {
+  ensurePlayerInjuryData(player);
+  const stCfg = WEAR_TEAR_CONFIG.shortTerm;
+  const ltCfg = WEAR_TEAR_CONFIG.longTerm;
+  const wt = player.wearTear;
+
+  const prof = player.personality?.professionalism ?? 65;
+  const profRecMult = 1 + clamp((prof - 65) / 35, -0.15, 1) * stCfg.profRecoveryBonusMax;
+  const durResistance = clamp(1 + (75 - (player.durability ?? 75)) * 0.0085, 0.72, 1.38);
+
+  for (const part of BODY_PART_KEYS) {
+    let st = wt.shortTerm[part] || 0;
+    let lt = wt.longTerm[part] || 0;
+
+    // 1. Rest-day Short-Term recovery — SLOWED by that joint's Long-Term wear!
+    if (restDays > 0) {
+      const ltDrag = 1 - (lt / 100) * ltCfg.shortTermRecoveryDragMax;
+      const sideBoost = isSidelined ? stCfg.sidelinedRecoveryMult : 1.0;
+      const heal = restDays * stCfg.restRecoveryPerDay * profRecMult * sideBoost * ltDrag;
+      st = Math.max(stCfg.min, st - heal);
+    }
+
+    // 2. Game-minute Short-Term accumulation — AMPLIFIED by that joint's Long-Term wear!
+    if (minutesPlayed > 0) {
+      const baseRate = stCfg.perMinLoadByPart[part] ?? 0.1;
+      const heavyExtra = 1 + Math.max(0, minutesPlayed - stCfg.heavyMinThreshold) * stCfg.heavyMinExtraSlope;
+      const b2bMult = isBackToBack ? stCfg.backToBackLoadMult : 1.0;
+      const ltAmp = 1 + (lt / 100) * ltCfg.shortTermBuildAmpMax;
+      const gain = minutesPlayed * baseRate * heavyExtra * b2bMult * durResistance * ltAmp;
+      st = clamp(st + gain, stCfg.min, stCfg.max);
+
+      // 3. Overflow connection: playing on an acutely overloaded joint (ST >= 65) bleeds permanently into Long-Term!
+      if (st >= stCfg.overflowThreshold) {
+        const excess = st - stCfg.overflowThreshold;
+        const bleed = Math.min(stCfg.overflowBleedCapPerGame, excess * stCfg.overflowBleedRate);
+        lt = clamp(lt + bleed, ltCfg.min, ltCfg.max);
+      }
+    }
+
+    wt.shortTerm[part] = round1(st);
+    wt.longTerm[part] = round1(lt);
+  }
+
+  return wt;
+}
+
+// Update persistent player fatigue (0–100) & connected Short-Term/Long-Term wear after playing or resting
 export function updatePlayerFatigue(player, { minutesPlayed = 0, isBackToBack = false, restDays = 0, currentDay = null } = {}) {
   ensurePlayerInjuryData(player);
   const cfg = PLAYER_DATA_CONFIG;
@@ -165,11 +367,20 @@ export function updatePlayerFatigue(player, { minutesPlayed = 0, isBackToBack = 
   }
 
   player.fatigue = Math.round(player.fatigue * 10) / 10;
+
+  // Update per-body-part Short-Term & Long-Term Wear & Tear in lockstep
+  updateBodyWearTear(player, {
+    minutesPlayed,
+    isBackToBack,
+    restDays,
+    isSidelined: Boolean(player.injury),
+  });
+
   return player.fatigue;
 }
 
-// Record a past injury into the player's body-part history (used by Step 2 & tests)
-export function recordBodyPartHistory(player, bodyPart, { id = null, name = 'Injury', severity = 'minor', day = 0, season = null, gamesMissed = 0 } = {}) {
+// Record a past injury into the player's body-part history
+export function recordBodyPartHistory(player, bodyPart, { id = null, name = 'Injury', severity = 'minor', day = 0, season = null, gamesMissed = 0, source = 'franchise' } = {}) {
   ensurePlayerInjuryData(player);
   const key = BODY_PARTS[bodyPart] ? bodyPart : 'ankle';
   const rec = player.injuryHistory[key];
@@ -177,20 +388,24 @@ export function recordBodyPartHistory(player, bodyPart, { id = null, name = 'Inj
   rec.lastDay = day;
   rec.lastSeverity = severity;
   rec.totalGamesMissed += gamesMissed;
-  rec.events.push({ id, name, severity, day, season, gamesMissed });
-  if (rec.events.length > 20) rec.events.shift();
+  rec.events.push({ id, name, severity, day, season, year: season, gamesMissed, source });
+  if (rec.events.length > 25) rec.events.shift();
   return rec;
 }
 
-// Weighted pick of body part for a given physical event (skewed slightly by past injury history)
+// Weighted pick of body part for a given physical event (skewed by BOTH Short-Term & Long-Term Wear!)
 export function pickRiskBodyPart(eventType, player = null) {
   const evt = VALID_INJURY_EVENTS[eventType] || VALID_INJURY_EVENTS.contact;
   const weights = evt.bodyPartWeights;
+  if (player) ensurePlayerInjuryData(player);
   let total = 0;
   const entries = [];
   for (const part of BODY_PART_KEYS) {
     let w = weights[part] ?? 0.05;
-    if (player?.injuryHistory?.[part]?.count > 0) {
+    if (player?.wearTear) {
+      const { combined } = computeCombinedBodyPartWear(player.wearTear.shortTerm[part], player.wearTear.longTerm[part]);
+      w *= 1 + (combined / 100) * 0.85;
+    } else if (player?.injuryHistory?.[part]?.count > 0) {
       w *= 1 + Math.min(0.45, player.injuryHistory[part].count * 0.12);
     }
     entries.push([part, w]);
@@ -204,7 +419,7 @@ export function pickRiskBodyPart(eventType, player = null) {
   return 'ankle';
 }
 
-// Core Step 1 pure risk calculator (transparent breakdown for testing & debugging!)
+// Core pure risk calculator combining Durability, Fatigue, Minutes, B2B, Age, Connected Wear & Tear, Flagrant & Rush Back
 export function calculateInjuryRisk({
   player,
   eventType = 'contact',
@@ -274,19 +489,16 @@ export function calculateInjuryRisk({
   const ageOver = Math.max(0, (player.age ?? 25) - cfg.ageYoungSafeEnd);
   const ageMult = clamp(1 + ageOver * cfg.ageSlopePerYear, 1.0, cfg.ageMaxMult);
 
-  // 6. Past injury history on the SAME body part
+  // 6. Connected Short-Term + Long-Term Wear & Tear + Recent History multiplier on THIS body part
+  const stVal = player.wearTear?.shortTerm?.[resolvedPart] ?? 0;
+  const ltVal = player.wearTear?.longTerm?.[resolvedPart] ?? 0;
+  const wearCombo = computeCombinedBodyPartWear(stVal, ltVal);
   const hist = player.injuryHistory?.[resolvedPart];
-  let historyMult = 1.0;
-  if (hist && hist.count > 0) {
-    historyMult += hist.count * cfg.historySamePartPerPrior;
-    if (hist.lastDay !== null && currentDay - hist.lastDay >= 0 && currentDay - hist.lastDay <= cfg.historyRecentDaysWindow) {
-      historyMult += cfg.historyRecentBonus;
-    }
-    if (hist.lastSeverity && ['moderate', 'major', 'career_altering'].includes(hist.lastSeverity)) {
-      historyMult += cfg.historyMajorPriorBonus;
-    }
+  let recentReaggBonus = 0;
+  if (hist && hist.lastDay !== null && currentDay - hist.lastDay >= 0 && currentDay - hist.lastDay <= cfg.historyRecentDaysWindow) {
+    recentReaggBonus = 0.14;
   }
-  historyMult = clamp(historyMult, 1.0, cfg.historyMaxMult);
+  const historyMult = clamp(wearCombo.wearRiskMult + recentReaggBonus, 1.0, WEAR_TEAR_CONFIG.combinedRisk.riskMultMax);
 
   // 7. Flagrant foul multiplier
   const flagrantMult = (isFlagrantFoul || eventType === 'flagrant_foul') ? cfg.flagrantFoulMult : 1.0;
@@ -323,6 +535,7 @@ export function calculateInjuryRisk({
     bodyPart: resolvedPart,
     baseProb: evt.baseProb,
     effectiveFatigue: Math.round(effFatigue * 10) / 10,
+    wearTear: wearCombo,
     multipliers: {
       frequency: round3(freqPreset.mult),
       durability: round3(durabilityMult),
@@ -331,6 +544,7 @@ export function calculateInjuryRisk({
       backToBack: round3(backToBackMult),
       age: round3(ageMult),
       history: round3(historyMult),
+      wearAndTear: round3(wearCombo.wearRiskMult),
       flagrant: round3(flagrantMult),
       intensity: round3(intensityMult),
       rushedBack: round3(rushedBackMult),
@@ -526,7 +740,7 @@ export function generateInjuryEvent({
   };
 }
 
-// Apply generated injury to a player & record into body-part injury history
+// Apply generated injury to a player & record into body-part injury history + dual wear & tear
 export function applyInjuryToPlayer(player, injuryEvent) {
   if (!player || !injuryEvent) return null;
   ensurePlayerInjuryData(player);
@@ -538,7 +752,19 @@ export function applyInjuryToPlayer(player, injuryEvent) {
     day: injuryEvent.day,
     season: injuryEvent.season,
     gamesMissed: injuryEvent.gamesMissedInitial,
+    source: 'franchise',
   });
+
+  // Update BOTH Short-Term acute strain and Long-Term structural wear on this body part
+  const part = BODY_PARTS[injuryEvent.bodyPart] ? injuryEvent.bodyPart : 'ankle';
+  const sev = injuryEvent.severity || 'minor';
+  const stSpike = WEAR_TEAR_CONFIG.shortTerm.injurySpikeBySeverity[sev] ?? 24;
+  const ltAdd = WEAR_TEAR_CONFIG.longTerm.injuryAddBySeverity[sev] ?? 5;
+  const floorAdd = WEAR_TEAR_CONFIG.longTerm.structuralFloorBySeverity[sev] ?? 0;
+
+  player.wearTear.shortTerm[part] = round1(clamp((player.wearTear.shortTerm[part] || 0) + stSpike, 0, 100));
+  player.wearTear.longTerm[part] = round1(clamp((player.wearTear.longTerm[part] || 0) + ltAdd, 0, 100));
+  player.wearTear.structuralFloor[part] = round1(clamp((player.wearTear.structuralFloor[part] || 0) + floorAdd, 0, 82));
 
   if (injuryEvent.isKnock && !injuryEvent.mustSit) {
     // Plays on with a small knock penalty
@@ -647,7 +873,18 @@ export function setInjuryRecoveryMode(player, mode) {
   const rescaled = Math.max(1, Math.round((remaining * prevSpeed) / nextSpeed));
   inj.gamesLeft = rescaled;
   inj.recoveryMode = mode;
-  if (mode === 'rush') inj.wasRushed = true;
+  if (mode === 'rush') {
+    inj.wasRushed = true;
+    // Rushing back spikes Short-Term strain AND bleeds permanent scar wear into Long-Term!
+    if (!inj.rushWearApplied) {
+      ensurePlayerInjuryData(player);
+      const part = BODY_PARTS[inj.bodyPart] ? inj.bodyPart : 'ankle';
+      player.wearTear.shortTerm[part] = round1(clamp((player.wearTear.shortTerm[part] || 0) + WEAR_TEAR_CONFIG.shortTerm.rushBackSpike, 0, 100));
+      player.wearTear.longTerm[part] = round1(clamp((player.wearTear.longTerm[part] || 0) + WEAR_TEAR_CONFIG.longTerm.rushBackPermanentBleed, 0, 100));
+      player.wearTear.structuralFloor[part] = round1(clamp((player.wearTear.structuralFloor[part] || 0) + WEAR_TEAR_CONFIG.longTerm.rushBackFloorAdd, 0, 82));
+      inj.rushWearApplied = true;
+    }
+  }
 
   return { ok: true, injury: inj, mode, gamesLeft: rescaled };
 }
@@ -782,7 +1019,157 @@ export function getEffectivePlayerAttrs(player) {
   return eff;
 }
 
-// Full-game simulation helper: updates fatigue, rolls Step 1 risk, then Step 2 severity & duration
+// Offseason wear recovery: Short-Term resets to 0; Long-Term heals slightly down to structuralFloor + age mileage
+export function applyOffseasonWearRecovery(player) {
+  if (!player) return null;
+  ensurePlayerInjuryData(player);
+  const ltCfg = WEAR_TEAR_CONFIG.longTerm;
+  const wt = player.wearTear;
+  const prof = player.personality?.professionalism ?? 65;
+  const profBonus = clamp((prof - 50) / 49, 0, 1) * ltCfg.offseasonRecoveryProfBonusMax;
+  const recovery = ltCfg.offseasonRecoveryBase + profBonus;
+
+  player.activeKnock = null;
+  player.recoveryRamp = null;
+
+  for (const part of BODY_PART_KEYS) {
+    // Full offseason clears acute Short-Term wear
+    wt.shortTerm[part] = 0;
+
+    // Long-Term wear improves slightly with summer rehab, but NEVER below surgical scar floor or age mileage
+    const ageFloor = calcAgeMileageFloor(player.age ?? 25, part, player.durability);
+    const minFloor = Math.max(wt.structuralFloor[part] || 0, ageFloor * 0.55);
+    const nextLt = Math.max(minFloor, (wt.longTerm[part] || 0) - recovery);
+    // Add modest new-year age mileage if past ageMileageStartAge
+    const yrMileage = (player.age ?? 25) > ltCfg.ageMileageStartAge
+      ? (ltCfg.ageMileagePerYearByPart[part] ?? 0.4) * clamp(1 + (75 - (player.durability ?? 75)) * 0.01, 0.55, 1.3)
+      : 0;
+    wt.longTerm[part] = round1(clamp(nextLt + yrMileage, 0, 100));
+    wt.structuralFloor[part] = round1(clamp(Math.max(wt.structuralFloor[part] || 0, ageFloor * 0.5), 0, 82));
+  }
+
+  return wt;
+}
+
+// Detailed per-body-part medical & risk breakdown (separates Short-Term vs Long-Term while showing how they connect!)
+export function getBodyPartRiskBreakdown(player, part, currentDay = 0) {
+  ensurePlayerInjuryData(player);
+  const key = BODY_PARTS[part] ? part : 'ankle';
+  const def = BODY_PARTS[key];
+  const st = player.wearTear?.shortTerm?.[key] ?? 0;
+  const lt = player.wearTear?.longTerm?.[key] ?? 0;
+  const floor = player.wearTear?.structuralFloor?.[key] ?? 0;
+  const combo = computeCombinedBodyPartWear(st, lt);
+
+  const hist = player.injuryHistory?.[key] || emptyBodyPartRecord();
+  const events = Array.isArray(hist.events) ? hist.events : [];
+  const winDays = WEAR_TEAR_CONFIG.shortTerm.recentEventWindowDays;
+
+  // Separate Short-Term (acute / recent) history from Long-Term (career structural / chronic) history
+  const shortTermHistory = [];
+  const longTermHistory = [];
+
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ev = events[i];
+    const isRecentFranchise = ev.source !== 'real_nba'
+      && typeof ev.day === 'number'
+      && (currentDay === 0 || (currentDay - ev.day >= 0 && currentDay - ev.day <= winDays));
+    const isShortBucket = Boolean(ev.isRecent || isRecentFranchise || ev.severity === 'knock' || ev.severity === 'minor');
+    const isLongBucket = Boolean(
+      ev.source === 'real_nba'
+      || ['moderate', 'major', 'career_altering'].includes(ev.severity)
+      || hist.count >= 2,
+    );
+    if (isShortBucket) shortTermHistory.push(ev);
+    if (isLongBucket) longTermHistory.push(ev);
+  }
+
+  const hasActiveInjury = Boolean(player.injury && player.injury.bodyPart === key);
+  const hasActiveKnock = Boolean(player.activeKnock && player.activeKnock.bodyPart === key);
+  const hasRecoveryRamp = Boolean(player.recoveryRamp && player.recoveryRamp.bodyPart === key);
+  const isOverflowing = st >= WEAR_TEAR_CONFIG.shortTerm.overflowThreshold;
+
+  // Boost combined score visually if an active injury or rushed return ramp is live on this zone
+  const liveBoost = hasActiveInjury ? 28 : (hasRecoveryRamp && player.recoveryRamp?.rushed ? 18 : hasActiveKnock ? 10 : 0);
+  const displayCombined = round1(clamp(combo.combined + liveBoost, 0, 100));
+
+  return {
+    part: key,
+    label: def.label,
+    shortLabel: key === 'hand_wrist' ? 'Hand/Wrist' : def.label.split(' / ')[0],
+    affectedAttrs: Object.keys(def.affectedAttrs || {}),
+    shortTerm: combo.shortTerm,
+    shortTermTier: getWearColorTier(combo.shortTerm),
+    longTerm: combo.longTerm,
+    longTermTier: getWearColorTier(combo.longTerm),
+    structuralFloor: round1(floor),
+    synergy: combo.synergy,
+    combined: displayCombined,
+    combinedTier: getWearColorTier(displayCombined),
+    wearRiskMult: combo.wearRiskMult,
+    buildAmpPct: combo.buildAmpPct,
+    recoveryDragPct: combo.recoveryDragPct,
+    isOverflowing,
+    hasActiveInjury,
+    hasActiveKnock,
+    hasRecoveryRamp,
+    totalCount: hist.count || 0,
+    totalGamesMissed: hist.totalGamesMissed || 0,
+    shortTermHistory,
+    longTermHistory,
+  };
+}
+
+// Complete body health report across all 6 anatomical zones for Player Card Body Diagram & Overview
+export function getPlayerBodyHealthReport(player, currentDay = 0) {
+  ensurePlayerInjuryData(player);
+  const parts = {};
+  let maxCombined = -1;
+  let highestRiskPart = 'ankle';
+  let sumSt = 0;
+  let sumLt = 0;
+  let sumComb = 0;
+  let peakSt = 0;
+  let peakLt = 0;
+  let peakComb = 0;
+
+  for (const part of BODY_PART_KEYS) {
+    const info = getBodyPartRiskBreakdown(player, part, currentDay);
+    parts[part] = info;
+    sumSt += info.shortTerm;
+    sumLt += info.longTerm;
+    sumComb += info.combined;
+    if (info.shortTerm > peakSt) peakSt = info.shortTerm;
+    if (info.longTerm > peakLt) peakLt = info.longTerm;
+    if (info.combined > peakComb) peakComb = info.combined;
+    if (info.combined > maxCombined) {
+      maxCombined = info.combined;
+      highestRiskPart = part;
+    }
+  }
+
+  const n = BODY_PART_KEYS.length;
+  // Blend peak zone (65%) + whole-body average (35%) so a single Achilles/ACL hotspot clearly stands out!
+  const overallShortTerm = round1(clamp(peakSt * 0.65 + (sumSt / n) * 0.35, 0, 100));
+  const overallLongTerm = round1(clamp(peakLt * 0.65 + (sumLt / n) * 0.35, 0, 100));
+  const overallCombined = round1(clamp(peakComb * 0.68 + (sumComb / n) * 0.32, 0, 100));
+
+  return {
+    durability: player.durability ?? 75,
+    fatigue: round1(player.fatigue ?? 0),
+    overallShortTerm,
+    overallShortTermTier: getWearColorTier(overallShortTerm),
+    overallLongTerm,
+    overallLongTermTier: getWearColorTier(overallLongTerm),
+    overallCombined,
+    overallTier: getWearColorTier(overallCombined),
+    highestRiskPart,
+    highestRiskInfo: parts[highestRiskPart],
+    parts,
+  };
+}
+
+// Full-game simulation helper: updates fatigue & wear, rolls risk, then severity & duration
 export function checkAndApplySimInjury(player, {
   minutesPlayed = 0,
   isBackToBack = false,
@@ -795,7 +1182,7 @@ export function checkAndApplySimInjury(player, {
   if (!player || player.injury) return null;
   ensurePlayerInjuryData(player);
 
-  // Update fatigue first so heavy minutes / B2Bs are felt immediately
+  // Update fatigue & per-body-part wear first so heavy minutes / B2Bs are felt immediately
   updatePlayerFatigue(player, { minutesPlayed, isBackToBack, restDays, currentDay });
   if (minutesPlayed <= 2) return null;
 
