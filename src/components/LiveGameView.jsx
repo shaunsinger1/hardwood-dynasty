@@ -343,7 +343,7 @@ export function LiveGameView({
 
   return (
     <div className={`live-game-root ${mode === 'play' && !hud.ended ? 'live-play-mode' : ''}`}>
-      {/* Broadcast Scoreboard Bar */}
+      {/* Compact Broadcast Scoreboard Bar (~50% smaller to maximize court space) */}
       <div className="scoreboard-bar">
         <div className="score-bug-team">
           <button
@@ -363,77 +363,71 @@ export function LiveGameView({
             }}
             title="Back to Front Office"
           >
-            <ArrowLeft size={16} />
+            <ArrowLeft size={13} />
           </button>
-          <TeamSwatch team={away} size="lg" />
-          <div>
-            <div className="eyebrow">{away.city}</div>
-            <div className="font-display" style={{ fontSize: 22, fontWeight: 800, lineHeight: 1 }}>
-              {away.name}
-              {hud.possession === 'away' && !hud.ended && <span style={{ color: 'var(--accent-gold)', marginLeft: 8 }}>●</span>}
-            </div>
+          <TeamSwatch team={away} size="sm" />
+          <div className="score-team-name" title={`${away.city} ${away.name}`}>
+            {away.abbr}
+            {hud.possession === 'away' && !hud.ended && <span style={{ color: 'var(--accent-gold)', marginLeft: 4, fontSize: 10 }}>●</span>}
           </div>
           <div className="score-num" style={{ color: hud.awayScore > hud.homeScore ? 'var(--accent-gold)' : 'var(--text-primary)' }}>
             {hud.awayScore}
           </div>
         </div>
 
-        <div className="clock-box">
-          <div className="row" style={{ gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
-            <span className="tag tag-gold" style={{ padding: '1px 7px', fontSize: 11 }}>{hud.ended ? 'FINAL' : qLabel}</span>
-            <span className="font-mono" style={{ fontSize: 22, fontWeight: 700, lineHeight: 1 }}>{hud.ended ? '0:00' : fmtClock(hud.clockSec)}</span>
-            {mode === 'play' && !hud.ended && (
-              <span className="font-mono" style={{ fontSize: 15, color: hud.shotClock <= 5 ? 'var(--accent-loss)' : 'var(--accent-gold)', fontWeight: 700 }}>
-                :{String(hud.shotClock).padStart(2, '0')}
-              </span>
-            )}
-            <HeatMeterButton
-              heat={liveHeat}
-              compact
-              onClick={() => {
-                if (mode === 'play' && engineRef.current && !hud.paused && !hud.ended) engineRef.current.togglePause();
-                setShowHeatModal(true);
-              }}
-            />
-            {!hud.ended && userSide !== 'spectate' && (
-              <span
-                className={`tag ${myChallenges.left > 0 && myTimeouts > 0 ? 'tag-gold' : 'tag-muted'}`}
-                style={{ fontSize: 10.5, padding: '2px 7px', gap: 4 }}
-                title={`Coach's Challenges left: ${myChallenges.left} (Won ${myChallenges.won}/${myChallenges.used}) · Timeouts: ${myTimeouts}`}
-              >
-                <Flag size={10} /> CHAL {myChallenges.left}
-              </span>
-            )}
-          </div>
-          <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 3 }}>
-            {session.dynamicAdjust[mySide]?.label ? `AI: ${session.dynamicAdjust[mySide].label}` : (home.arena || 'Live Broadcast')}
-          </div>
+        <div
+          className="clock-box"
+          title={session.dynamicAdjust[mySide]?.label ? `AI: ${session.dynamicAdjust[mySide].label}` : (home.arena || 'Live Broadcast')}
+        >
+          <span className="tag tag-gold" style={{ padding: '0 4px', fontSize: 9.5, lineHeight: '15px' }}>{hud.ended ? 'FINAL' : qLabel}</span>
+          <span className="font-mono" style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1 }}>{hud.ended ? '0:00' : fmtClock(hud.clockSec)}</span>
+          {mode === 'play' && !hud.ended && (
+            <span className="font-mono" style={{ fontSize: 11, color: hud.shotClock <= 5 ? 'var(--accent-loss)' : 'var(--accent-gold)', fontWeight: 700 }}>
+              :{String(hud.shotClock).padStart(2, '0')}
+            </span>
+          )}
+          <HeatMeterButton
+            heat={liveHeat}
+            compact
+            labelPrefix="H"
+            onClick={() => {
+              if (mode === 'play' && engineRef.current && !hud.paused && !hud.ended) engineRef.current.togglePause();
+              setShowHeatModal(true);
+            }}
+          />
+          {!hud.ended && userSide !== 'spectate' && (
+            <span
+              className={`tag ${myChallenges.left > 0 && myTimeouts > 0 ? 'tag-gold' : 'tag-muted'}`}
+              style={{ fontSize: 9.5, padding: '0 4px', gap: 2, lineHeight: '15px' }}
+              title={`Coach's Challenges left: ${myChallenges.left} (Won ${myChallenges.won}/${myChallenges.used}) · Timeouts: ${myTimeouts}`}
+            >
+              <Flag size={9} /> {myChallenges.left}
+            </span>
+          )}
         </div>
 
         <div className="score-bug-team right">
           <div className="score-num" style={{ color: hud.homeScore > hud.awayScore ? 'var(--accent-gold)' : 'var(--text-primary)' }}>
             {hud.homeScore}
           </div>
-          <div>
-            <div className="eyebrow">{home.city}</div>
-            <div className="font-display" style={{ fontSize: 22, fontWeight: 800, lineHeight: 1 }}>
-              {hud.possession === 'home' && !hud.ended && <span style={{ color: 'var(--accent-gold)', marginRight: 8 }}>●</span>}
-              {home.name}
-            </div>
+          <div className="score-team-name" title={`${home.city} ${home.name}`}>
+            {hud.possession === 'home' && !hud.ended && <span style={{ color: 'var(--accent-gold)', marginRight: 4, fontSize: 10 }}>●</span>}
+            {home.abbr}
           </div>
-          <TeamSwatch team={home} size="lg" />
-          <div className="row" style={{ gap: 4, marginLeft: 8 }}>
+          <TeamSwatch team={home} size="sm" />
+          <div className="row" style={{ gap: 2, marginLeft: 2, flexWrap: 'nowrap' }}>
             <button className="btn btn-sm btn-ghost" onClick={onToggleSound} title="Toggle Sound">
-              {soundOn ? <Volume2 size={16} /> : <VolumeX size={16} />}
+              {soundOn ? <Volume2 size={13} /> : <VolumeX size={13} />}
             </button>
             {mode === 'play' && !hud.ended && (
-              <button className="btn btn-sm" onClick={() => engineRef.current?.togglePause()}>
-                {hud.paused ? <Play size={14} /> : <Pause size={14} />}
+              <button className="btn btn-sm" onClick={() => engineRef.current?.togglePause()} title={hud.paused ? 'Resume' : 'Pause'}>
+                {hud.paused ? <Play size={11} /> : <Pause size={11} />}
               </button>
             )}
             {!hud.ended && (
               <button
                 className="btn btn-sm"
+                title="Sim Rest of Game"
                 onClick={() => setConfirmAction({
                   title: 'Sim Rest of Game?',
                   message: 'Are you sure you want to simulate the rest of this game to the final buzzer?',
@@ -442,7 +436,7 @@ export function LiveGameView({
                   onConfirm: () => { setConfirmAction(null); handleSimRest(); },
                 })}
               >
-                <FastForward size={13} /> Sim End
+                <FastForward size={11} /> Sim
               </button>
             )}
           </div>
