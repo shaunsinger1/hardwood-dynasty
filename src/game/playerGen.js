@@ -5,6 +5,8 @@ import { PARODY_ROSTERS, PARODY_FREE_AGENTS, PARODY_PROSPECT_FIRSTS, PARODY_PROS
 import { generatePersonality, generateInitialRevealedTraits, computeTeamCulture } from './personalityEngine.js';
 import { generateRefereePool, REF_COUNT } from './refereeEngine.js';
 import { ensureLeagueRivalries } from './heatRivalryEngine.js';
+import { ensurePlayerInjuryData, ensureLeagueInjuryData } from './injuryEngine.js';
+import { DEFAULT_INJURY_FREQUENCY } from './injuryConfig.js';
 
 const FIRST_NAMES = [
   'Jalen', 'Marcus', 'Devin', 'Tyrese', 'Luka', 'Nikola', 'Shai', 'Anthony', 'Jayson', 'Jaylen',
@@ -426,6 +428,7 @@ export function generatePlayer({
   player.personality = generatePersonality(player);
   player.revealedTraits = generateInitialRevealedTraits(player, seasonYear);
   player.personalityEvents = [];
+  ensurePlayerInjuryData(player);
 
   return player;
 }
@@ -1013,6 +1016,7 @@ export function createNewLeague({ userTeamId = 'BOS', userTeamIds = null, season
     settings: {
       difficulty,      // 'Rookie' | 'Pro' | 'All-Star' | 'Hall of Fame'
       quarterMinutes,  // 2 | 4 | 6 | 12 (live playable clock)
+      injuryFrequency: DEFAULT_INJURY_FREQUENCY, // 'off' | 'low' | 'real' | 'high'
       autoSave: true,
       soundOn: true,
     },
@@ -1041,5 +1045,6 @@ export function createNewLeague({ userTeamId = 'BOS', userTeamIds = null, season
     lastSaved: Date.now(),
   };
   ensureLeagueRivalries(league);
+  ensureLeagueInjuryData(league);
   return league;
 }

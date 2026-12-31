@@ -154,6 +154,22 @@ export function HistorySettingsView({
             </select>
           </div>
           <div className="row-between">
+            <span className="text-secondary">Injury Frequency</span>
+            <select
+              className="select"
+              value={league.settings.injuryFrequency || 'real'}
+              onChange={e => {
+                onUpdateSettings({ injuryFrequency: e.target.value });
+                onNotify(`Injury frequency: ${e.target.value.toUpperCase()}`);
+              }}
+            >
+              <option value="off">Off (No Injuries)</option>
+              <option value="low">Low (Casual)</option>
+              <option value="real">Realistic (NBA)</option>
+              <option value="high">High (Injury Chaos)</option>
+            </select>
+          </div>
+          <div className="row-between">
             <span className="text-secondary">Audio Effects</span>
             <button className={`btn btn-sm ${league.settings.soundOn ? 'btn-win' : ''}`} onClick={() => onUpdateSettings({ soundOn: !league.settings.soundOn })}>
               {league.settings.soundOn ? 'Enabled' : 'Muted'}

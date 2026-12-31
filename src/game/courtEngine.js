@@ -15,6 +15,10 @@ import {
   getStanceDef, getChippinessShootMod, rollHeatEscalation, maybeVeteranCalmDown,
 } from './heatRivalryEngine.js';
 import { ensurePlayerPersonality } from './personalityEngine.js';
+import { DEFAULT_INJURY_FREQUENCY } from './injuryConfig.js';
+import {
+  checkInjuryRisk, generateInjuryEvent, applyInjuryToPlayer, getPlayerInjuryAttrPenalties,
+} from './injuryEngine.js';
 import { sfx } from './soundEngine.js';
 import { loadGamepadConfig } from './gamepadConfig.js';
 import { getPlayerAppearance } from './playerAppearance.js';
@@ -2017,8 +2021,70 @@ export class CourtEngine {
 
     if (opts.hardFoul || foulType === 'hard' || foulType.startsWith('flagrant')) {
       this.maybeTriggerLiveEscalation('hard_foul', victim, fouler);
+      const isFl = foulType.startsWith('flagrant');
+      this.checkLivePhysicalInjury(victim, isFl ? 'flagrant_foul' : 'contact', {
+        isFlagrantFoul: isFl,
+        contactIntensity: foulType === 'flagrant2' ? 1.55 : foulType === 'flagrant1' ? 1.3 : 1.15,
+      });
     }
     this.emitHUD();
+  }
+
+  // Real-time Step 2 injury check on physical events ONLY (never stick input alone!)
+  checkLivePhysicalInjury(ent, eventType = 'contact', opts = {}) {
+    if (!ent || !ent.player || ent.player.injury) return null;
+    const line = this.session.box[ent.side]?.[ent.id];
+    const mins = line?.min || Math.max(1, (this.session.quarter - 1) * 8);
+    const liveFatigue = clamp(100 - (ent.turbo ?? 80), 0, 100);
+    const check = checkInjuryRisk({
+      player: ent.player,
+      eventType,
+      isFlagrantFoul: !!opts.isFlagrantFoul,
+      minutesPlayed: mins,
+      gameFatigue: liveFatigue,
+      currentDay: this.session.day || 0,
+      frequency: this.session.injuryFrequency || DEFAULT_INJURY_FREQUENCY,
+      contactIntensity: opts.contactIntensity ?? 1.0,
+    });
+    if (!check.triggered) return null;
+
+    const inj = generateInjuryEvent({
+      player: ent.player,
+      bodyPart: check.bodyPart,
+      eventType: check.eventType,
+      currentDay: this.session.day || 0,
+      seasonYear: this.session.seasonYear || 2026,
+      isFlagrantFoul: !!opts.isFlagrantFoul,
+      inGameOccurred: true,
+    });
+    applyInjuryToPlayer(ent.player, inj);
+
+    if (inj.isKnock && !inj.mustSit) {
+      this.addFloat(ent.x, ent.y - 3.2, `KNOCK · ${inj.type.toUpperCase()}`, '#f59e0b', 1.5);
+      this.logPlay(ent.side, `KNOCK: ${ent.player.name} shook up (${inj.type}) — plays on.`, 'foul');
+      return inj;
+    }
+
+    // Must-sit injury: banner + auto-sub healthy bench player if available
+    this.addFloat(ent.x, ent.y - 3.4, `INJURED · ${inj.type.toUpperCase()}`, '#e35d56', 1.85);
+    this.showBanner('INJURY', `${ent.player.lastName.toUpperCase()} — ${inj.type.toUpperCase()} (${inj.gamesLeft}G)`, 2.8, '#e35d56');
+    this.logPlay(ent.side, `INJURY! ${ent.player.name} exits with ${inj.type} [${inj.severityLabel}] — est. ${inj.gamesLeft} games.`, 'foul');
+
+    const roster = ent.side === 'home' ? this.session.homeRoster : this.session.awayRoster;
+    const onCourt = this.session.onCourt[ent.side];
+    const onSet = new Set(onCourt);
+    const sub = roster
+      .filter(p => !onSet.has(p.id) && !p.injury && !p.suspension && !this.session.box[ent.side]?.[p.id]?.ejected)
+      .sort((a, b) => (b.ovr || 70) - (a.ovr || 70))[0];
+    if (sub) {
+      const idx = onCourt.indexOf(ent.id);
+      if (idx >= 0) {
+        onCourt[idx] = sub.id;
+        this.syncLineups();
+        this.logPlay(ent.side, `${sub.name} checks in for the injured ${ent.player.lastName}.`, 'coach');
+      }
+    }
+    return inj;
   }
 
   setStance(stanceId, side = null) {
@@ -2270,6 +2336,9 @@ export class CourtEngine {
         if (dLine) dLine.blowByAllowed = (dLine.blowByAllowed || 0) + 1;
         this.addFloat(nearest.x, nearest.y - 2.2, onTheRun ? 'BULLY BUMP!' : 'BACK DOWN!', '#e5a343', 1.05);
         this.spawnBurst(nearest.x, nearest.y, '#e5a343', 8);
+        if (onTheRun) {
+          this.checkLivePhysicalInjury(nearest, 'contact', { contactIntensity: 1.05 });
+        }
       } else if (!defSet && Math.random() < 0.24) {
         const blkTruth = Math.random() < 0.32 ? 'wrong' : Math.random() < 0.65 ? 'marginal' : 'correct';
         if (canTeamChallenge(this.session, nearest.side) && (blkTruth !== 'correct' || Math.random() < 0.28)) {
@@ -2744,6 +2813,10 @@ export class CourtEngine {
     const hipAttr = e.player.attrs.hipFluidity ?? e.player.attrs.speed;
     const speedBase = 16.5 + (e.player.attrs.speed / 100) * 8.5;
     let maxSpd = speedBase * (postHeld ? 0.58 : sprinting ? 1.34 : 1.0) * (hasBall ? 0.92 : 1.0) * (this.shotMeter.active ? 0.25 : 1.0);
+    const uInjPen = getPlayerInjuryAttrPenalties(e.player);
+    if (uInjPen.active && uInjPen.penalties.speed) {
+      maxSpd *= clamp(1 + uInjPen.penalties.speed * 0.014, 0.78, 1.0);
+    }
     let accel = 11.5;
 
     if (defStanceHeld) {

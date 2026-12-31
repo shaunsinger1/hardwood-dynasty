@@ -4,6 +4,7 @@ import { CAP, TRAINING_FOCUS } from '../game/constants.js';
 import { getTeamPayroll, getCapStatusLabel, fmtMoney, fmtNum, fmtPct, calcSeasonDerived } from '../game/analytics.js';
 import { getUserTeamIds, isUserControlledTeam } from '../game/franchiseEngine.js';
 import { computeTeamCulture } from '../game/personalityEngine.js';
+import { getInjuryMinuteBoostMap } from '../game/injuryEngine.js';
 import { OvrPill, TeamSwatch } from './Shared.jsx';
 
 export function RosterView({ league, onOpenPlayer, onEditPlayer, onToggleStarter, onChangeMinutes, onAutoBalance, onUpdateFocus }) {
@@ -25,6 +26,7 @@ export function RosterView({ league, onOpenPlayer, onEditPlayer, onToggleStarter
       .filter(p => p.teamId === team.id)
       .sort((a, b) => ((b.rotation?.isStarter ? 1 : 0) - (a.rotation?.isStarter ? 1 : 0)) || (b.rotation?.targetMin ?? 0) - (a.rotation?.targetMin ?? 0) || b.ovr - a.ovr);
 
+  const injuryBoosts = isFAView ? {} : getInjuryMinuteBoostMap(roster);
   const culture = team ? computeTeamCulture(team, roster) : null;
   const payroll = team ? getTeamPayroll(league.players, team.id) : 0;
   const capStatus = getCapStatusLabel(payroll);
@@ -176,10 +178,16 @@ export function RosterView({ league, onOpenPlayer, onEditPlayer, onToggleStarter
                       <div style={{ fontWeight: 600 }}>
                         #{p.jersey} {p.name}
                         {p.injury && <span className="tag tag-loss" style={{ marginLeft: 5, fontSize: 9.5 }}><ShieldAlert size={10} /> {p.injury.gamesLeft}g</span>}
+                        {!p.injury && p.activeKnock && <span className="tag tag-gold" style={{ marginLeft: 5, fontSize: 9.5 }} title={p.activeKnock.type}>KNOCK</span>}
+                        {!p.injury && !p.activeKnock && p.recoveryRamp && <span className="tag tag-info" style={{ marginLeft: 5, fontSize: 9.5 }} title={`Returning from ${p.recoveryRamp.injuryName}`}>RTN {p.recoveryRamp.gamesRemaining}g</span>}
                         {p.suspension && <span className="tag tag-loss" style={{ marginLeft: 5, fontSize: 9.5 }}>SUSP {p.suspension.gamesLeft}g</span>}
                         {p.tradeDemand && <span className="tag tag-loss" style={{ marginLeft: 5, fontSize: 9.5 }}>TRADE REQ</span>}
                       </div>
-                      <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{p.archetype}</div>
+                      <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                        {p.archetype}
+                        {typeof p.durability === 'number' && <span> · DUR {p.durability}</span>}
+                        {injuryBoosts[p.id] > 0 && <span className="text-win"> · +{injuryBoosts[p.id]}m (inj)</span>}
+                      </div>
                     </td>
                     <td className="text-secondary" style={{ padding: '7px 6px' }}>{p.pos}</td>
                     <td className="num" style={{ padding: '7px 6px' }}>{p.age}</td>

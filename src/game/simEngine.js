@@ -16,6 +16,12 @@ import {
   computeStartingHeat, getStanceDef, getChippinessShootMod, rollHeatEscalation,
   maybeVeteranCalmDown, applyDisciplineAndDrama,
 } from './heatRivalryEngine.js';
+import { DEFAULT_INJURY_FREQUENCY } from './injuryConfig.js';
+import {
+  ensurePlayerInjuryData, updatePlayerFatigue, checkInjuryRisk,
+  generateInjuryEvent, applyInjuryToPlayer, tickPlayerInjury, checkAndApplySimInjury,
+  getPlayerInjuryAttrPenalties,
+} from './injuryEngine.js';
 
 function emptyGameLine(player) {
   return {
@@ -204,6 +210,9 @@ export function createGameSession({ game, homeTeam, awayTeam, allPlayers, refere
     },
     shots: [], // [{ side, playerId, x, y, made, zone, q, pts }]
     pbp: [],   // [{ id, q, clock, side, text, type, score }]
+    injuryFrequency: league?.settings?.injuryFrequency || DEFAULT_INJURY_FREQUENCY,
+    day: game?.day ?? league?.currentDay ?? 1,
+    seasonYear: league?.seasonYear ?? 2026,
     done: false,
     mvpId: null,
   };
@@ -1235,6 +1244,35 @@ export function simPossession(session) {
       } else {
         logPbp(session, defSide, `FLAGRANT 1 on ${defender.lastName}!${flTag} ${shooter.lastName} hits ${made}/2 FT & retains ball.`, 'foul');
       }
+      // Flagrant foul impact injury risk check on the victim
+      if (!shooter.injury) {
+        const flCheck = checkInjuryRisk({
+          player: shooter,
+          eventType: 'flagrant_foul',
+          isFlagrantFoul: true,
+          minutesPlayed: sLine.min || 18,
+          currentDay: session.day || 0,
+          frequency: session.injuryFrequency || DEFAULT_INJURY_FREQUENCY,
+          contactIntensity: isFlagrant2 ? 1.55 : 1.25,
+        });
+        if (flCheck.triggered) {
+          const inj = generateInjuryEvent({
+            player: shooter,
+            bodyPart: flCheck.bodyPart,
+            eventType: 'flagrant_foul',
+            currentDay: session.day || 0,
+            seasonYear: session.seasonYear || 2026,
+            isFlagrantFoul: true,
+            inGameOccurred: true,
+          });
+          applyInjuryToPlayer(shooter, inj);
+          if (inj.isKnock && !inj.mustSit) {
+            logPbp(session, offSide, `KNOCK: ${shooter.name} shook up (${inj.type}) on the flagrant foul — stays in the game.`, 'foul');
+          } else {
+            logPbp(session, offSide, `INJURY! ${shooter.name} exits after the flagrant foul (${inj.type} · ${inj.gamesMissedInitial}g).`, 'foul');
+          }
+        }
+      }
       advanceClock(session, possSec * 0.65, false);
       return session;
     }
@@ -1918,39 +1956,68 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
     }
   }
 
-  // Tick down existing injuries, suspensions, and small chance of minor injury (scaled by Professionalism & Resilience)
-  const injuries = ['Ankle Sprain', 'Sore Knee', 'Hamstring Tightness', 'Calf Strain', 'Wrist Sprain', 'Back Spasms'];
+  // Tick down existing injuries/knocks, suspensions, update fatigue, and run Step 2 realistic injury checks
   const controlledIds = Array.isArray(league.userTeamIds) && league.userTeamIds.length ? league.userTeamIds : [league.userTeamId];
-  for (const teamId of [homeTeam.id, awayTeam.id]) {
+  const injuryFreq = league.settings?.injuryFrequency || DEFAULT_INJURY_FREQUENCY;
+  const gameDay = game?.day ?? league.currentDay ?? 1;
+  for (const [teamId, sideKey] of [[homeTeam.id, 'home'], [awayTeam.id, 'away']]) {
+    const sideBox = session.box[sideKey] || {};
     for (const p of league.players) {
       if (p.teamId !== teamId) continue;
-      const tr = ensurePlayerPersonality(p, league.seasonYear);
+      ensurePlayerInjuryData(p);
       if (p.suspension) {
         p.suspension.gamesLeft -= 1;
         if (p.suspension.gamesLeft <= 0) p.suspension = null;
       }
+      const gl = sideBox[p.id];
+      const minsPlayed = gl?.min || 0;
+      const prevDay = p.lastPlayedDay;
+      const daysSince = (typeof prevDay === 'number' && gameDay > prevDay) ? (gameDay - prevDay) : 2;
+      const isBackToBack = daysSince === 1;
+      const restDays = Math.max(0, daysSince - 1);
+
+      // If injured in-game during live/simcast flagrant foul, keep it and just log news
       if (p.injury) {
-        // High Resilience can shave an extra game off recovery!
-        const extraHeal = tr.resilience >= 82 && p.injury.gamesLeft > 1 && Math.random() < 0.22 ? 1 : 0;
-        p.injury.gamesLeft -= (1 + extraHeal);
-        if (p.injury.gamesLeft <= 0) p.injury = null;
-      } else if (isRegular) {
-        const profFactor = clamp(1 - (tr.professionalism - 70) * 0.011, 0.65, 1.45);
-        const baseInj = hasBadge(p, 'Iron Man') ? 0.0014 : 0.0032;
-        if (Math.random() < baseInj * profFactor) {
-          const gLeft = Math.floor(rand(2, 11));
-          const type = pick(injuries);
-          p.injury = { type, gamesLeft: gLeft };
-          if (controlledIds.includes(teamId) || p.ovr >= 85) {
+        if (p.injury.day === gameDay && p.injury.inGameOccurred) {
+          if (controlledIds.includes(teamId) || p.ovr >= 85 || ['moderate', 'major', 'career_altering'].includes(p.injury.severity)) {
             league.news.unshift({
               id: nextId('nw'),
               day: league.currentDay,
               cat: 'Injury',
-              text: `${p.name} (${teamId}) sidelined ~${gLeft} games with ${type}.`,
+              text: `${p.name} (${teamId}) diagnosed with ${p.injury.type} [${p.injury.severityLabel}] — out ~${p.injury.gamesLeft} games.`,
             });
             if (league.news.length > 55) league.news.pop();
           }
+          continue;
         }
+        tickPlayerInjury(p);
+        // Rest-day fatigue recovery while sidelined
+        updatePlayerFatigue(p, { minutesPlayed: 0, restDays: Math.max(1, restDays), currentDay: prevDay });
+      } else if (isRegular) {
+        // Recover knock timer or gradual post-injury return ramp if active
+        if (p.activeKnock || p.recoveryRamp) tickPlayerInjury(p);
+        const inj = checkAndApplySimInjury(p, {
+          minutesPlayed: minsPlayed,
+          isBackToBack,
+          restDays,
+          currentDay: gameDay,
+          seasonYear: league.seasonYear,
+          frequency: injuryFreq,
+        });
+        if (inj && (controlledIds.includes(teamId) || p.ovr >= 85 || ['major', 'career_altering'].includes(inj.severity))) {
+          const msg = inj.isKnock && !inj.mustSit
+            ? `${p.name} (${teamId}) picked up a ${inj.type} [${inj.severityLabel}] — expected to play through it.`
+            : `${p.name} (${teamId}) sidelined ~${inj.gamesLeft} games with ${inj.type} [${inj.severityLabel}].`;
+          league.news.unshift({
+            id: nextId('nw'),
+            day: league.currentDay,
+            cat: 'Injury',
+            text: msg,
+          });
+          if (league.news.length > 55) league.news.pop();
+        }
+      } else {
+        updatePlayerFatigue(p, { minutesPlayed: minsPlayed, isBackToBack, restDays, currentDay: gameDay });
       }
     }
   }

@@ -688,6 +688,117 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
                 </div>
               </div>
 
+              {/* Health, Durability, Fatigue, Recovery Controls & Body-Part Injury History */}
+              {(() => {
+                ensurePlayerInjuryData(player);
+                const penInfo = getPlayerInjuryAttrPenalties(player);
+                const inj = player.injury;
+                const isHeadInj = inj && (inj.bodyPart === 'head' || BODY_PARTS[inj.bodyPart]?.mustSitUntilCleared);
+                const dur = player.durability ?? 75;
+                const fat = Math.round(player.fatigue ?? 0);
+                const durCol = dur >= 82 ? 'var(--accent-win)' : dur >= 65 ? 'var(--accent-gold)' : 'var(--accent-loss)';
+                const fatCol = fat >= 65 ? 'var(--accent-loss)' : fat >= 40 ? 'var(--accent-gold)' : 'var(--accent-win)';
+                return (
+                  <div className="panel panel-pad stack-sm" style={{ borderColor: inj ? 'rgba(227,93,86,0.45)' : penInfo.active ? 'rgba(229,163,67,0.38)' : 'var(--border-subtle)' }}>
+                    <div className="row-between row-wrap" style={{ gap: 8 }}>
+                      <div className="row" style={{ gap: 7, alignItems: 'center' }}>
+                        <Activity size={14} style={{ color: inj ? 'var(--accent-loss)' : 'var(--accent-win)' }} />
+                        <div className="eyebrow">Health, Durability &amp; Injury History</div>
+                      </div>
+                      <div className="row-wrap" style={{ gap: 6 }}>
+                        <span className="tag" style={{ borderColor: durCol, color: durCol, fontSize: 10.5 }}>
+                          DUR {dur}
+                        </span>
+                        <span className="tag" style={{ borderColor: fatCol, color: fatCol, fontSize: 10.5 }}>
+                          Fatigue {fat}
+                        </span>
+                        {inj?.wantsToPush && (
+                          <span className="tag tag-gold" style={{ fontSize: 10 }}>🔥 Wants to Return</span>
+                        )}
+                      </div>
+                    </div>
+
+                    {inj ? (
+                      <div className="stack-sm" style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(227,93,86,0.09)', border: '1px solid rgba(227,93,86,0.28)' }}>
+                        <div className="row-between row-wrap" style={{ gap: 6 }}>
+                          <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--accent-loss)' }}>
+                            OUT {inj.gamesLeft}g · {inj.type}
+                          </span>
+                          <span className="tag tag-loss" style={{ fontSize: 10 }}>
+                            {inj.severityLabel || inj.severity} · {inj.bodyPartLabel || inj.bodyPart}
+                          </span>
+                        </div>
+                        {inj.moraleHit > 0 && (
+                          <div className="text-muted" style={{ fontSize: 11 }}>
+                            Morale impact: -{inj.moraleHit} from extended absence.
+                          </div>
+                        )}
+                        <div className="row-between row-wrap" style={{ gap: 8, marginTop: 2 }}>
+                          <span className="text-secondary" style={{ fontSize: 11.5 }}>Recovery Plan:</span>
+                          <div className="seg-tabs">
+                            {Object.values(RECOVERY_CONFIG.modes).map(m => {
+                              const activeMode = (inj.recoveryMode || 'rest') === m.id;
+                              const blocked = m.id === 'rush' && isHeadInj;
+                              return (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  disabled={blocked || !isMine}
+                                  title={blocked ? 'Head / concussion injuries must sit until cleared' : m.desc}
+                                  className={`seg-tab ${activeMode ? 'active' : ''}`}
+                                  style={{ padding: '3px 9px', fontSize: 11, opacity: blocked ? 0.4 : 1 }}
+                                  onClick={() => {
+                                    const res = setInjuryRecoveryMode(player, m.id);
+                                    if (res.ok) setInjTick(n => n + 1);
+                                  }}
+                                >
+                                  {m.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                        {isHeadInj && (
+                          <div style={{ fontSize: 10.5, color: 'var(--accent-gold)' }}>
+                            NBA Concussion Protocol: must sit until medically cleared (cannot rush back).
+                          </div>
+                        )}
+                        {!isHeadInj && (inj.recoveryMode === 'rush' || inj.wasRushed) && (
+                          <div style={{ fontSize: 10.5, color: 'var(--accent-loss)' }}>
+                            Warning: Rushing back raises re-injury risk ({RECOVERY_CONFIG.modes.rush.reinjuryRiskMult}×) and lowers initial return ratings.
+                          </div>
+                        )}
+                      </div>
+                    ) : penInfo.active ? (
+                      <div className="row-between row-wrap" style={{ padding: '7px 10px', borderRadius: 8, background: 'rgba(229,163,67,0.09)', fontSize: 12 }}>
+                        <span style={{ fontWeight: 600, color: 'var(--accent-gold)' }}>{penInfo.label}</span>
+                        <span className="text-muted">
+                          Readiness {penInfo.readinessPct}% · {Object.entries(penInfo.penalties).map(([k, v]) => `${k} ${v}`).join(', ')}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="text-muted" style={{ fontSize: 12 }}>Fully cleared and healthy — no active knocks or recovery ramp.</div>
+                    )}
+
+                    <div className="row-wrap" style={{ gap: 6, marginTop: 2 }}>
+                      {BODY_PART_KEYS.map(part => {
+                        const rec = player.injuryHistory?.[part] || { count: 0, totalGamesMissed: 0 };
+                        return (
+                          <span
+                            key={part}
+                            className={`tag ${rec.count >= 2 ? 'tag-loss' : rec.count === 1 ? 'tag-gold' : ''}`}
+                            style={{ fontSize: 10 }}
+                            title={`${BODY_PARTS[part].label}: ${rec.count} prior injury(s), ${rec.totalGamesMissed} total games missed`}
+                          >
+                            {part === 'hand_wrist' ? 'Hand/Wrist' : BODY_PARTS[part].label.split(' / ')[0]}: {rec.count}{rec.totalGamesMissed > 0 ? ` (${rec.totalGamesMissed}g)` : ''}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Personality & Character Profile Snapshot (all 15 traits visible) */}
               <div className="panel panel-pad stack-sm" style={{ borderColor: 'rgba(229,163,67,0.28)' }}>
                 <div className="row-between row-wrap" style={{ gap: 8 }}>
