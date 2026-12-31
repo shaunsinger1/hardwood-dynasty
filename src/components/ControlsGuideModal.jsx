@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, Gamepad2, Keyboard, Smartphone, Zap, Shield, BookOpen } from 'lucide-react';
 import { GAMEPAD_ACTIONS, getButtonLabel, loadGamepadConfig, PRESET_2K, PRESET_CLASSIC } from '../game/gamepadConfig.js';
+import { useBackHandler } from '../game/backNavigation.js';
 
 const COMBOS = [
   {
@@ -92,6 +93,7 @@ const MECHANICS_CODES = [
 export function ControlsGuideModal({ onClose, onStartTutorial }) {
   const [tab, setTab] = useState('combos'); // 'combos' | 'gamepad' | 'keyboard' | 'rules'
   const cfg = loadGamepadConfig();
+  useBackHandler(true, () => { onClose?.(); return true; }, 430);
 
   return (
     <div className="modal-backdrop" onClick={onClose}>

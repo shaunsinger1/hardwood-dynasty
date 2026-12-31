@@ -5,6 +5,7 @@ import android.os.Bundle;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
@@ -20,6 +21,21 @@ public class MainActivity extends BridgeActivity {
             settings.setUseWideViewPort(true);
             webView.addJavascriptInterface(new OrientationBridge(), "HardwoodNative");
         }
+
+        // Route Android hardware Back button & system edge-swipe Back into the game's JS back stack
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (bridge != null && bridge.getWebView() != null) {
+                    bridge.getWebView().evaluateJavascript(
+                        "window.__hardwoodHandleBack && window.__hardwoodHandleBack('android')",
+                        null
+                    );
+                } else {
+                    finish();
+                }
+            }
+        });
     }
 
     private class OrientationBridge {
@@ -44,6 +60,11 @@ public class MainActivity extends BridgeActivity {
                     settings.setDisplayZoomControls(false);
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void exitApp() {
+            runOnUiThread(() -> finish());
         }
     }
 }

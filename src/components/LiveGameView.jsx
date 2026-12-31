@@ -23,6 +23,7 @@ import {
   setTouchControlsMode,
   shouldShowTouchControls,
 } from './TouchControlsOverlay.jsx';
+import { useBackHandler } from '../game/backNavigation.js';
 
 function fmtClock(sec) {
   const s = Math.max(0, Math.floor(sec));
@@ -312,6 +313,33 @@ export function LiveGameView({
   const activeChallenge = !hud.ended ? (hud.pendingChallenge || session.pendingChallenge?.play || null) : null;
   const latestVerdict = hud.lastChallengeResult || session.lastChallengeResult || null;
   const activeVerdict = !hud.ended && !activeChallenge && latestVerdict && latestVerdict.at !== dismissedVerdictAt ? latestVerdict : null;
+
+  // Live-game layered back navigation:
+  // 1) Close open popups first (Coach's Challenge, Controller Setup; ConfirmDialog/Heat/Controls register themselves at 430-500)
+  // 2) If Pause Menu is open, Back closes it & resumes play
+  // 3) During active live game / simcast, Back opens the Pause Menu instead of quitting
+  // 4) On Postgame Recap, Back saves & returns cleanly
+  useBackHandler(Boolean(activeChallenge), () => { handleResolveChallenge(false); return true; }, 440);
+  useBackHandler(showControllerSetup, () => { setShowControllerSetup(false); return true; }, 430);
+  useBackHandler(showPauseDrawer && !hud.ended, () => {
+    if (mode === 'play' && engineRef.current) engineRef.current.togglePause();
+    else setShowPauseDrawer(false);
+    return true;
+  }, 350);
+  useBackHandler(!hud.ended && !showPauseDrawer, () => {
+    if (mode === 'play' && engineRef.current) {
+      engineRef.current.togglePause();
+    } else {
+      setSimRunning(false);
+      setShowPauseDrawer(true);
+    }
+    return true;
+  }, 300);
+  useBackHandler(hud.ended, () => {
+    if (!session.done) finalizeSession(session);
+    onFinish(session);
+    return true;
+  }, 300);
 
   return (
     <div className={`live-game-root ${mode === 'play' && !hud.ended ? 'live-play-mode' : ''}`}>
@@ -693,11 +721,11 @@ export function LiveGameView({
 
       {/* Pause & In-Game Settings Drawer */}
       {showPauseDrawer && !hud.ended && (
-        <div className="modal-backdrop" onClick={() => engineRef.current?.togglePause()}>
+        <div className="modal-backdrop" onClick={() => (engineRef.current ? engineRef.current.togglePause() : setShowPauseDrawer(false))}>
           <div className="modal-card narrow" style={{ maxHeight: '88dvh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
             <div className="panel-header">
               <div className="panel-title"><SlidersHorizontal size={16} /> In-Game Settings &amp; Timeout</div>
-              <button className="btn btn-sm btn-primary" onClick={() => engineRef.current?.togglePause()}>Resume</button>
+              <button className="btn btn-sm btn-primary" onClick={() => (engineRef.current ? engineRef.current.togglePause() : setShowPauseDrawer(false))}>Resume</button>
             </div>
             <div className="panel-pad stack-md">
               {/* Pregame/Live Ref Scouting & Intensity Controls */}

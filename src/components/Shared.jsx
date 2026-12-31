@@ -24,6 +24,7 @@ import {
   setInjuryRecoveryMode, getPlayerBodyHealthReport,
 } from '../game/injuryEngine.js';
 import BodyHealthDiagram from './BodyHealthDiagram.jsx';
+import { useBackHandler } from '../game/backNavigation.js';
 
 export function TeamSwatch({ team, size = '' }) {
   if (!team) return null;
@@ -66,6 +67,7 @@ export function ConfirmDialog({
   onSecondary,
   onCancel,
 }) {
+  useBackHandler(Boolean(open), () => { onCancel?.(); return true; }, 500);
   if (!open) return null;
   return (
     <div
@@ -339,6 +341,7 @@ function buildEditableTendencies(tend = {}) {
 
 // Detailed Player Profile Modal
 export function PlayerModal({ player, league, initialTab = 'overview', onClose, onUpdateFocus, onExtend, onWaive, onShop, onSavePlayer }) {
+  useBackHandler(Boolean(player), () => { onClose?.(); return true; }, 360);
   const [tab, setTab] = useState(initialTab);
   const [careerView, setCareerView] = useState('traditional'); // 'traditional' | 'advanced'
   const [careerMode, setCareerMode] = useState('perGame'); // 'perGame' | 'totals'
@@ -1779,11 +1782,12 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
 
 // Completed Game Box Score (Basketball-Reference Basic & Advanced) + Shot Chart + PBP Modal
 export function BoxScoreModal({ game, league, onClose }) {
+  useBackHandler(Boolean(game && game.boxScore), () => { onClose?.(); return true; }, 410);
   const [tab, setTab] = useState('away');
   const [boxType, setBoxType] = useState('basic'); // 'basic' | 'advanced'
   const [showHeat, setShowHeat] = useState(false);
-  const home = league.teams.find(t => t.id === game.homeId);
-  const away = league.teams.find(t => t.id === game.awayId);
+  const home = league.teams.find(t => t.id === game?.homeId);
+  const away = league.teams.find(t => t.id === game?.awayId);
   if (!game || !game.boxScore) return null;
 
   const hTot = sumBoxSide(game.boxScore.home || {});
@@ -2113,6 +2117,7 @@ export function HeatMeterButton({ heat = 15, compact = false, labelPrefix = 'Hea
 // Clickable Rivalry & Heat Meter Modal (Last 5-10 games + notable rivalry/fight/trade-return events)
 export function RivalryHeatModal({ league, teamAId, teamBId, isPlayoff = false, liveSession = null, onClose }) {
   const intel = getMatchupHeatIntel(league, teamAId, teamBId, { isPlayoff, liveSession });
+  useBackHandler(Boolean(intel), () => { onClose?.(); return true; }, 430);
   if (!intel) return null;
 
   const { teamA, teamB, label, rivalryRating, currentHeat, peakHeat, tier, reasons, returnees, events, recentGames } = intel;

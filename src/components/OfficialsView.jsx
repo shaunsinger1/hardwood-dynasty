@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Shield, Flame, Search, X, ArrowUpDown, Award, AlertTriangle } from 'lucide-react';
 import { REF_TRAIT_DEFS, ensureLeagueReferees, calcRefGrade, PLAYOFF_REF_POOL_SIZE } from '../game/refereeEngine.js';
+import { useBackHandler } from '../game/backNavigation.js';
 
 function ratingColor(v) {
   if (v >= 85) return 'var(--accent-gold)';
@@ -28,6 +29,8 @@ export default function OfficialsView({ league }) {
   const [sortBy, setSortBy] = useState('ovr');
   const [sortDir, setSortDir] = useState('desc');
   const [selectedId, setSelectedId] = useState(null);
+
+  useBackHandler(Boolean(selectedId), () => { setSelectedId(null); return true; }, 360);
 
   const summary = useMemo(() => {
     const seniors = refs.filter(r => r.tier === 'Senior').length;

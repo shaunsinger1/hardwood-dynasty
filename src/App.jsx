@@ -30,6 +30,7 @@ import { TradeView } from './components/TradeView.jsx';
 import { OffseasonView } from './components/OffseasonView.jsx';
 import { HistorySettingsView } from './components/HistorySettingsView.jsx';
 import OfficialsView from './components/OfficialsView.jsx';
+import { initBackNavigation, useBackHandler, isAndroidNativeApp } from './game/backNavigation.js';
 
 class FranchiseErrorBoundary extends React.Component {
   constructor(props) {
@@ -73,7 +74,17 @@ class FranchiseErrorBoundary extends React.Component {
 export default function App() {
   const [league, setLeague] = useState(null);
   const [saves, setSaves] = useState([]);
-  const [nav, setNav] = useState('hub');
+  const [navHistory, setNavHistory] = useState(['hub']);
+  const nav = navHistory[navHistory.length - 1] || 'hub';
+  const setNav = useCallback((nextNav, { reset = false } = {}) => {
+    setNavHistory(prev => {
+      const target = nextNav || 'hub';
+      if (reset) return [target];
+      if (prev[prev.length - 1] === target) return prev;
+      const next = [...prev, target];
+      return next.length > 30 ? next.slice(-30) : next;
+    });
+  }, []);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // Active live game session (franchise or exhibition)
@@ -117,6 +128,59 @@ export default function App() {
   useEffect(() => {
     refreshSaves();
   }, [refreshSaves]);
+
+  // Initialize unified Android Back + iOS left-edge swipe + browser history guard once
+  useEffect(() => {
+    initBackNavigation();
+  }, []);
+
+  // App-level Back handlers (lower priority than ConfirmDialog[500] / nested modals[410-430] / PlayerModal[360])
+  useBackHandler(mobileNavOpen, () => { setMobileNavOpen(false); return true; }, 370);
+  useBackHandler(teamManagerOpen, () => { setTeamManagerOpen(false); return true; }, 360);
+  useBackHandler(Boolean(progModal), () => { setProgModal(null); return true; }, 360);
+
+  // Franchise screen back history: step back through previously visited screens;
+  // when at the root Front Office Hub, ask before returning to the Main Menu.
+  useBackHandler(Boolean(league && !liveSession), () => {
+    if (navHistory.length > 1) {
+      setNavHistory(prev => (prev.length > 1 ? prev.slice(0, -1) : prev));
+      return true;
+    }
+    if (nav !== 'hub') {
+      setNavHistory(['hub']);
+      return true;
+    }
+    askConfirm({
+      title: 'Return to Main Menu?',
+      message: 'Your franchise is auto-saved. Return to the Hardwood Dynasty title screen?',
+      confirmLabel: 'Yes, Main Menu',
+      onConfirm: () => {
+        setConfirmModal(null);
+        setLeague(null);
+        setNavHistory(['hub']);
+        refreshSaves();
+      },
+    });
+    return true;
+  }, 200);
+
+  // Main Menu root back handler: on Android, ask before closing the app!
+  useBackHandler(Boolean(!league && !liveSession), (source) => {
+    if (source === 'android' || isAndroidNativeApp()) {
+      askConfirm({
+        title: 'Exit Hardwood Dynasty?',
+        message: 'Are you sure you want to close the game and return to your home screen?',
+        confirmLabel: 'Exit Game',
+        cancelLabel: 'Stay',
+        danger: true,
+        onConfirm: () => {
+          setConfirmModal(null);
+          window.HardwoodNative?.exitApp?.();
+        },
+      });
+    }
+    return true;
+  }, 100);
 
   // Dynamic orientation & pinch-to-zoom:
   // Free portrait <-> landscape + pinch-to-zoom everywhere outside live 5v5 gameplay;
@@ -209,7 +273,7 @@ export default function App() {
     await saveLeague(lg);
     await refreshSaves();
     setLeague(lg);
-    setNav('hub');
+    setNav('hub', { reset: true });
     const ids = getUserTeamIds(lg);
     notify(`Dynasty launched with ${ids.join(' + ')}!`);
   };
@@ -223,7 +287,7 @@ export default function App() {
       }
       ensureLeaguePersonalities(lg);
       setLeague(lg);
-      setNav('hub');
+      setNav('hub', { reset: true });
       notify(`Loaded ${lg.userTeamIds.join(' + ')} (${lg.seasonYear})`);
     }
   };

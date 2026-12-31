@@ -5,6 +5,7 @@ import { TEAM_TEMPLATES } from '../game/constants.js';
 import { TeamSwatch } from './Shared.jsx';
 import { ControlsGuideModal } from './ControlsGuideModal.jsx';
 import { importJSONFile } from '../game/storage.js';
+import { useBackHandler } from '../game/backNavigation.js';
 
 export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, onQuickPlay, onStartTutorial, onImportLeague }) {
   const [mode, setMode] = useState('home'); // 'home' | 'new' | 'quick'
@@ -16,6 +17,8 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
   const [quarterMinutes, setQuarterMinutes] = useState(12);
   const [confFilter, setConfFilter] = useState('All');
   const fileRef = useRef(null);
+
+  useBackHandler(mode !== 'home', () => { setMode('home'); return true; }, 220);
 
   const visibleTeams = TEAM_TEMPLATES.filter(t => confFilter === 'All' || t.conf === confFilter);
 
