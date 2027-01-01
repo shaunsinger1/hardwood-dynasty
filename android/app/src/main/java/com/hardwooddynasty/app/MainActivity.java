@@ -19,6 +19,7 @@ public class MainActivity extends BridgeActivity {
             settings.setBuiltInZoomControls(true);
             settings.setDisplayZoomControls(false);
             settings.setUseWideViewPort(true);
+            settings.setLoadWithOverviewMode(true);
             webView.addJavascriptInterface(new OrientationBridge(), "HardwoodNative");
         }
 
@@ -58,6 +59,8 @@ public class MainActivity extends BridgeActivity {
                     settings.setSupportZoom(enabled);
                     settings.setBuiltInZoomControls(enabled);
                     settings.setDisplayZoomControls(false);
+                    settings.setUseWideViewPort(true);
+                    settings.setLoadWithOverviewMode(enabled);
                 }
             });
         }

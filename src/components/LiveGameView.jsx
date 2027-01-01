@@ -263,9 +263,45 @@ export function LiveGameView({
     forceTick(n => n + 1);
   };
 
+  const getDisplayClock = (normClock) => {
+    const qSec = (quarterMinutes || 12) * 60;
+    const c = (typeof normClock === 'number' && !Number.isNaN(normClock)) ? normClock : 720;
+    return Math.max(0, Math.round((Math.min(720, Math.max(0, c)) / 720) * qSec));
+  };
+
+  const handleEnterSimcast = () => {
+    if (engineRef.current && !session.done) {
+      session.clock = Math.max(0, Math.min(720, (engineRef.current.liveQuarterClock / Math.max(1, engineRef.current.quarterSec)) * 720));
+      session.shotClock = Math.max(1, Math.min(24, Math.round(engineRef.current.shotClock || 24)));
+    }
+    setShowPauseDrawer(false);
+    setHud(h => ({
+      ...h,
+      homeScore: session.homeScore,
+      awayScore: session.awayScore,
+      quarter: session.quarter,
+      clockSec: getDisplayClock(session.clock),
+      possession: session.possession,
+      heat: getSessionHeat(session),
+    }));
+    setMode('simcast');
+    setSimRunning(true);
+  };
+
   const handleJumpIn = () => {
     if (session.pendingChallenge) resolvePendingSimChallenge(session, false);
     setSimRunning(false);
+    setHud(h => ({
+      ...h,
+      homeScore: session.homeScore,
+      awayScore: session.awayScore,
+      quarter: session.quarter,
+      clockSec: getDisplayClock(session.clock),
+      shotClock: (typeof session.shotClock === 'number' && session.shotClock >= 1 && session.shotClock <= 24) ? Math.round(session.shotClock) : h.shotClock,
+      possession: session.possession,
+      heat: getSessionHeat(session),
+      paused: false,
+    }));
     setMode('play');
   };
 
@@ -867,7 +903,7 @@ export function LiveGameView({
               <div className="row-between row-wrap" style={{ gap: 8 }}>
                 <button className="btn" onClick={() => setShowControllerSetup(true)}><Gamepad2 size={14} /> Controller Setup</button>
                 <button className="btn" onClick={() => setShowControlsGuide(true)}><BookOpen size={14} /> Controls &amp; Combos</button>
-                <button className="btn" onClick={() => { setShowPauseDrawer(false); setMode('simcast'); setSimRunning(true); }}>Switch to Simcast</button>
+                <button className="btn" onClick={handleEnterSimcast}>Switch to Simcast</button>
                 <button
                   className="btn btn-danger"
                   onClick={() => setConfirmAction({

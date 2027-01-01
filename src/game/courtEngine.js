@@ -247,10 +247,18 @@ export class CourtEngine {
     this.touchSprint = false;
     this.touchStance = false;
 
-    // Live clock scaled cleanly so shorter quarters still record ~48m box stats
+    // Live clock scaled cleanly so shorter quarters still record ~48m box stats.
+    // Restore exact clock & shot clock from session when returning from Simcast!
     this.minScale = 12 / (options.quarterMinutes || 12);
-    this.liveQuarterClock = this.quarterSec;
-    this.shotClock = 24;
+    const savedNormClock = (typeof session.clock === 'number' && !Number.isNaN(session.clock))
+      ? clamp(session.clock, 0, 720)
+      : 720;
+    const restoredClock = (savedNormClock / 720) * this.quarterSec;
+    const otCapSec = session.quarter > 4 ? Math.min(this.quarterSec, 300) : this.quarterSec;
+    this.liveQuarterClock = restoredClock > 0.05 ? Math.min(this.quarterSec, restoredClock) : otCapSec;
+    this.shotClock = (typeof session.shotClock === 'number' && session.shotClock >= 1 && session.shotClock <= 24)
+      ? Math.round(session.shotClock)
+      : 24;
 
     // Match state
     this.playIndex = 0;
@@ -997,6 +1005,10 @@ export class CourtEngine {
   }
 
   destroy() {
+    if (!this.session.done) {
+      this.session.clock = clamp((this.liveQuarterClock / Math.max(1, this.quarterSec)) * 720, 0, 720);
+      this.session.shotClock = clamp(Math.round(this.shotClock), 1, 24);
+    }
     if (this._padRaf) cancelAnimationFrame(this._padRaf);
     if (this.rafId) cancelAnimationFrame(this.rafId);
     window.removeEventListener('keydown', this._onKeyDown);

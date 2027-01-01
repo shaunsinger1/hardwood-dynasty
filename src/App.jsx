@@ -31,6 +31,7 @@ import { OffseasonView } from './components/OffseasonView.jsx';
 import { HistorySettingsView } from './components/HistorySettingsView.jsx';
 import OfficialsView from './components/OfficialsView.jsx';
 import { initBackNavigation, useBackHandler, isAndroidNativeApp } from './game/backNavigation.js';
+import { initUniversalPinchZoom } from './game/pinchZoom.js';
 
 class FranchiseErrorBoundary extends React.Component {
   constructor(props) {
@@ -129,9 +130,10 @@ export default function App() {
     refreshSaves();
   }, [refreshSaves]);
 
-  // Initialize unified Android Back + iOS left-edge swipe + browser history guard once
+  // Initialize unified Android Back + iOS left-edge swipe + browser history guard & universal non-gameplay pinch zoom
   useEffect(() => {
     initBackNavigation();
+    initUniversalPinchZoom();
   }, []);
 
   // App-level Back handlers (lower priority than ConfirmDialog[500] / nested modals[410-430] / PlayerModal[360])
@@ -199,7 +201,7 @@ export default function App() {
         window.screen?.orientation?.lock?.('landscape').catch?.(() => {});
       } else {
         if (vp) {
-          vp.setAttribute('content', 'width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=4.0, user-scalable=yes, viewport-fit=cover');
+          vp.setAttribute('content', 'width=device-width, initial-scale=1.0, minimum-scale=0.1, maximum-scale=10.0, user-scalable=yes, viewport-fit=cover');
         }
         window.HardwoodNative?.setZoomEnabled?.(true);
         window.HardwoodNative?.setOrientation?.('any');
