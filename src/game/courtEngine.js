@@ -22,6 +22,15 @@ import {
 import { sfx } from './soundEngine.js';
 import { loadGamepadConfig } from './gamepadConfig.js';
 import { getPlayerAppearance } from './playerAppearance.js';
+import { loadBallPhysicsConfig } from './ballPhysicsConfig.js';
+import {
+  ensureBallPhysicsState,
+  computeNaturalBallSpin,
+  applyBallContact,
+  stepLooseBallPhysics,
+  computePlayerReactionDelay,
+  predictLooseBallSpot,
+} from './ballPhysics.js';
 
 const L = COURT_DIMS.LENGTH; // 94 ft
 const W = COURT_DIMS.WIDTH;  // 50 ft
@@ -283,12 +292,18 @@ export class CourtEngine {
     this.netWave = { left: 0, right: 0 };
     this.banner = { text: '', sub: '', timer: 0, color: '#e5a343' };
 
-    // Entities
+    // Entities & tunable 3D ball physics settings
+    this.physicsCfg = loadBallPhysicsConfig();
     this.entities = [];
     this.controlledId = null;
     this.ball = {
       x: L / 2, y: W / 2, z: 0.4,
       vx: 0, vy: 0, vz: 0,
+      wx: 0, wy: 0, wz: 0,
+      bounces: 0,
+      looseEventId: 0,
+      touchHistory: [],
+      lastBodyTouchAt: 0,
       holderId: null,
       state: 'held', // 'held' | 'pass' | 'shot' | 'loose'
       passTargetId: null,
@@ -1392,17 +1407,39 @@ export class CourtEngine {
           this.setupPossession(blockedBy.side, false, spot);
           this.inboundTimer = 0.45;
         } else {
+          // Physics-based block rejection: incoming shot velocity + blocker hand swing velocity
+          const toHoopAng = Math.atan2(hy - shooter.y, hx - shooter.x);
+          const inSpd = isThree ? 22 : 16;
+          const swipeAng = Math.atan2(shooter.y - blockedBy.y, shooter.x - blockedBy.x) + (blockedBy.facing - toHoopAng) * 0.25;
+          const swipeSpd = 15 + ((blockedBy.player.attrs.block ?? 70) / 100) * 9;
+          const spin = computeNaturalBallSpin(Math.cos(toHoopAng) * inSpd, Math.sin(toHoopAng) * inSpd, 16, 0);
           this.launchLooseBall({
-            vx: (atkRight ? -1 : 1) * rand(6.5, 12.5),
-            vy: rand(-7.5, 7.5),
-            z: 5.0,
-            vz: rand(3.5, 6.0),
+            x: (shooter.x + blockedBy.x) * 0.5,
+            y: (shooter.y + blockedBy.y) * 0.5,
+            z: 6.2 + (blockedBy.z || 0) * 0.5,
+            vx: Math.cos(toHoopAng) * inSpd,
+            vy: Math.sin(toHoopAng) * inSpd,
+            vz: 9.5,
+            wx: spin.wx, wy: spin.wy, wz: spin.wz,
+            contact: {
+              type: 'hard_swipe',
+              nx: Math.cos(swipeAng),
+              ny: Math.sin(swipeAng),
+              nz: -0.15,
+              hx: (blockedBy.vx || 0) * 0.45 + Math.cos(swipeAng) * swipeSpd,
+              hy: (blockedBy.vy || 0) * 0.45 + Math.sin(swipeAng) * swipeSpd,
+              hz: -4.2,
+              hitOffset: rand(-0.45, 0.45),
+              verticalOffset: 0.35,
+              side: blockedBy.side,
+              playerId: blockedBy.id,
+              playerName: blockedBy.player.lastName,
+            },
             pickupLock: 0.16,
             lastShooterSide: shooter.side,
             lastLooseFromSide: shooter.side,
             lastTouchedSide: blockedBy.side,
             lastTouchedBy: blockedBy.id,
-            maxSpeed: 13.5,
           });
           this.addFloat(blockedBy.x, blockedBy.y - 2, 'BLOCKED!', '#e35d56', 1.25);
           sfx.rimClank();
@@ -1734,21 +1771,38 @@ export class CourtEngine {
         this.recordShotCoord(shooter, info.zone, false, 0);
         this.logPlay(info.side, `${shooter.player.lastName} misses the ${info.isThree ? 'three' : 'shot'}.`, 'miss');
       }
-      // Bounce out realistically into the rebounding window!
+      // True 3D rim / backboard physics carom using incoming shot velocity & shooter backspin!
       this.ball.shotInfo = null;
-      const outDir = info.atkRight ? -1 : 1;
-      const longBounce = info.isThree ? 1.18 : 0.92;
+      const dxShot = hx - info.startX;
+      const dyShot = hy - info.startY;
+      const dur = Math.max(0.35, info.dur || 0.72);
+      const inVx = dxShot / dur;
+      const inVy = dyShot / dur;
+      const peak = info.isThree ? 18.5 : 13.0;
+      const inVz = -Math.max(10, (peak * Math.PI) / dur * 0.48); // descending entry velocity into rim
+      const shotAng = Math.atan2(dyShot, dxShot);
+      // Slight miss offset onto front, back, or side iron so long 3s naturally carom farther!
+      const rimHitAng = shotAng + (Math.random() < 0.55 ? Math.PI : 0) + rand(-1.05, 1.05);
+      const rimR = this.physicsCfg.hoopRadius ?? 0.75;
+      const rx = hx + Math.cos(rimHitAng) * (rimR + 0.16);
+      const ry = hy + Math.sin(rimHitAng) * (rimR + 0.16);
+      const spin = computeNaturalBallSpin(inVx, inVy, info.isThree ? 22 : 16, rand(-3.5, 3.5));
+
       this.launchLooseBall({
-        x: hx + outDir * 0.4,
-        y: hy,
-        z: 9.2,
-        vx: outDir * rand(3.5, 9.8) * longBounce,
-        vy: rand(-7.2, 7.2) * longBounce,
-        vz: rand(4.5, 8.2),
-        pickupLock: 0.10,
+        x: rx,
+        y: ry,
+        z: (this.physicsCfg.rimHeight ?? 10.0) + 0.28,
+        vx: inVx * 0.72,
+        vy: inVy * 0.72,
+        vz: inVz,
+        wx: spin.wx,
+        wy: spin.wy,
+        wz: spin.wz,
+        pickupLock: 0.12,
         lastShooterSide: info.side,
         lastTouchedSide: info.side,
-        maxSpeed: 12.5,
+        lastTouchedBy: shooter?.id || null,
+        runInitialHoopCollision: true,
       });
     }
     this.emitHUD();
@@ -1920,17 +1974,31 @@ export class CourtEngine {
           if (dLine) dLine.blowByAllowed = (dLine.blowByAllowed || 0) + 1;
           this.addFloat(d.x, d.y - 2, move === 'behind_back' ? 'SAUCE!' : 'ANKLES!', '#4ea5d9', 0.9);
         } else if (d.isDefStance && (e.turbo < 20 || e.player.attrs.handle < 66) && Math.random() < 0.24) {
-          // Risk: tired or loose-handle crossover into a set defender jars the ball loose!
+          // Risk: tired or loose-handle crossover into a set defender jars the ball off their body/leg!
+          const nx = (e.x - d.x);
+          const ny = (e.y - d.y);
           this.launchLooseBall({
-            vx: rand(-7.5, 7.5),
-            vy: rand(-7.5, 7.5),
-            z: 2.0,
-            vz: 3.8,
+            x: this.ball.x,
+            y: this.ball.y,
+            z: Math.max(1.4, this.ball.z || 2.0),
+            vx: (e.vx || 0) * 1.1 + Math.cos(e.facing) * 6.5,
+            vy: (e.vy || 0) * 1.1 + Math.sin(e.facing) * 6.5,
+            vz: -4.5,
+            contact: {
+              type: 'still_body',
+              nx, ny, nz: 0.22,
+              hx: d.vx || 0,
+              hy: d.vy || 0,
+              hz: 0,
+              hitOffset: rand(-0.4, 0.4),
+              side: d.side,
+              playerId: d.id,
+              playerName: d.player.lastName,
+            },
             pickupLock: 0.20,
             lastLooseFromSide: e.side,
             lastTouchedSide: d.side,
             lastTouchedBy: d.id,
-            maxSpeed: 8.5,
           });
           this.addFloat(e.x, e.y - 2.2, 'LOSE HANDLE!', '#e35d56', 1.0);
           break;
@@ -1973,7 +2041,7 @@ export class CourtEngine {
     const chance = clamp(baseChance * dhf * midMoveExposure * angleMult * behindMult, 0.07, 0.64);
 
     if (Math.random() < chance) {
-      // Realistic steal outcome: 35% clean pick-pocket, 65% poke loose into scramble!
+      // Realistic steal outcome: 35% clean pick-pocket, 65% physics poke loose into scramble!
       if (Math.random() < 0.35 && d < 3.1) {
         const sLine = this.session.box[e.side][e.id];
         const tLine = this.session.box[holder.side][holder.id];
@@ -1982,7 +2050,9 @@ export class CourtEngine {
         this.ball.holderId = e.id;
         this.ball.state = 'held';
         this.ball.vx = 0; this.ball.vy = 0; this.ball.vz = 0;
+        this.ball.wx = 0; this.ball.wy = 0; this.ball.wz = 0;
         this.ball.lastTouchedSide = e.side;
+        this.ball.lastTouchedBy = e.id;
         this.possession = e.side;
         this.session.possession = e.side;
         this.shotClock = 24;
@@ -1995,24 +2065,41 @@ export class CourtEngine {
         this.logPlay(e.side, `${e.player.name} picks ${holder.player.lastName}'s pocket!`, 'steal');
         this.pickBestControlled();
       } else {
-        // Knock ball loose for a scramble!
-        const pokeAng = toHolderAngle + (Math.random() - 0.5) * 1.1;
-        const pokeSpd = rand(7.0, 11.5);
+        // Physics-based swipe/poke using dribble momentum, hit angle, and defender hand swing speed!
+        const contactType = d > 3.4 ? 'light_fingertip' : (e.player.attrs.steal >= 80 && goodAngle ? 'hard_swipe' : 'medium_deflection');
+        const swipeSpeed = contactType === 'hard_swipe' ? 16.5 : contactType === 'medium_deflection' ? 11.5 : 6.5;
+        // Hand swings along defender's lunge + slight lateral chop across the ball
+        const swipeDir = toHolderAngle + (holder.dribbleHand === 'left' ? 0.35 : -0.35);
         this.launchLooseBall({
-          vx: Math.cos(pokeAng) * pokeSpd,
-          vy: Math.sin(pokeAng) * pokeSpd,
-          z: 2.2,
-          vz: rand(3.5, 5.8),
+          x: this.ball.x,
+          y: this.ball.y,
+          z: Math.max(1.5, this.ball.z || 2.1),
+          vx: (holder.vx || 0) * 1.05,
+          vy: (holder.vy || 0) * 1.05,
+          vz: -3.0,
+          contact: {
+            type: contactType,
+            nx: Math.cos(toHolderAngle),
+            ny: Math.sin(toHolderAngle),
+            nz: 0.20,
+            hx: (e.vx || 0) * 0.4 + Math.cos(swipeDir) * swipeSpeed,
+            hy: (e.vy || 0) * 0.4 + Math.sin(swipeDir) * swipeSpeed,
+            hz: 2.2,
+            hitOffset: holder.dribbleHand === 'left' ? 0.45 : -0.45,
+            verticalOffset: -0.25,
+            side: e.side,
+            playerId: e.id,
+            playerName: e.player.lastName,
+          },
           pickupLock: 0.18,
           lastLooseFromSide: holder.side,
           lastTouchedSide: e.side,
           lastTouchedBy: e.id,
-          maxSpeed: 12.0,
         });
         holder.stunTimer = 0.38;
         const sLine = this.session.box[e.side]?.[e.id];
         if (sLine) sLine.deflections = (sLine.deflections || 0) + 1;
-        this.addFloat(holder.x, holder.y - 2.2, 'POKE LOOSE!', '#e5a343', 1.1);
+        this.addFloat(holder.x, holder.y - 2.2, contactType === 'light_fingertip' ? 'TIPPED LOOSE!' : 'POKE LOOSE!', '#e5a343', 1.1);
         sfx.dribble();
       }
     } else {
@@ -2468,21 +2555,29 @@ export class CourtEngine {
       return;
     }
 
-    // MISSED FINAL FREE THROW -> LIVE NBA REBOUND SCRAMBLE IN THE LANE!!
+    // MISSED FINAL FREE THROW -> TRUE 3D RIM CAROM REBOUND SCRAMBLE!!
     this.phase = 'play';
     this.shotClock = 24;
     const outDir = info.atkRight ? -1 : 1;
+    const ftInVx = -outDir * 15.5;
+    const ftInVy = rand(-1.8, 1.8);
+    const ftInVz = -12.5;
+    const rimR = this.physicsCfg.hoopRadius ?? 0.75;
+    const rimAng = (info.atkRight ? Math.PI : 0) + rand(-0.95, 0.95);
+    const spin = computeNaturalBallSpin(ftInVx, ftInVy, 18, rand(-2, 2));
     this.launchLooseBall({
-      x: hx + outDir * 0.6,
-      y: hy,
-      z: 9.2,
-      vx: outDir * rand(3.8, 8.8),
-      vy: rand(-6.0, 6.0),
-      vz: rand(4.5, 7.6),
+      x: hx + Math.cos(rimAng) * (rimR + 0.14),
+      y: hy + Math.sin(rimAng) * (rimR + 0.14),
+      z: (this.physicsCfg.rimHeight ?? 10.0) + 0.25,
+      vx: ftInVx * 0.75,
+      vy: ftInVy * 0.75,
+      vz: ftInVz,
+      wx: spin.wx, wy: spin.wy, wz: spin.wz,
       pickupLock: 0.14,
       lastShooterSide: info.side,
       lastTouchedSide: info.side,
-      maxSpeed: 10.5,
+      lastTouchedBy: shooter?.id || null,
+      runInitialHoopCollision: true,
     });
     this.addFloat(hx, hy - 4.4, 'LIVE REBOUND!', '#4ea5d9', 1.15);
     this.emitHUD();
@@ -3262,15 +3357,29 @@ export class CourtEngine {
                 const bobbleRisk = (off.player.attrs.handle < 68 || off.turbo < 18) ? 0.22 : 0.06;
                 if (Math.random() < bobbleRisk && this.ball.state === 'held') {
                   this.launchLooseBall({
-                    vx: rand(-6.5, 6.5),
-                    vy: rand(-6.5, 6.5),
-                    z: 2.0,
-                    vz: 3.6,
+                    x: this.ball.x,
+                    y: this.ball.y,
+                    z: Math.max(1.5, this.ball.z || 2.0),
+                    vx: (off.vx || 0) * 1.15 + Math.cos(off.facing) * 6.0,
+                    vy: (off.vy || 0) * 1.15 + Math.sin(off.facing) * 6.0,
+                    vz: -3.2,
+                    contact: {
+                      type: 'still_body',
+                      nx: off.x - def.x,
+                      ny: off.y - def.y,
+                      nz: 0.25,
+                      hx: def.vx || 0,
+                      hy: def.vy || 0,
+                      hz: 0,
+                      hitOffset: rand(-0.35, 0.35),
+                      side: def.side,
+                      playerId: def.id,
+                      playerName: def.player.lastName,
+                    },
                     pickupLock: 0.18,
                     lastLooseFromSide: off.side,
                     lastTouchedSide: def.side,
                     lastTouchedBy: def.id,
-                    maxSpeed: 8.0,
                   });
                   this.addFloat(off.x, off.y - 2.6, 'BOBBLE!', '#e35d56', 1.0);
                 }
@@ -3378,11 +3487,27 @@ export class CourtEngine {
     const team = e.side === 'home' ? this.session.homeTeam : this.session.awayTeam;
     const gp = team.gameplan || {};
 
-    // Rebound chase if ball is loose!
+    // Rebound / loose-ball chase with realistic rating-based reaction delay!
     if (this.ball.state === 'loose') {
-      const steer = Math.atan2(this.ball.y - e.y, this.ball.x - e.x);
-      e.vx += (Math.cos(steer) * maxSpd * 1.08 - e.vx) * Math.min(1, 9 * dt);
-      e.vy += (Math.sin(steer) * maxSpd * 1.08 - e.vy) * Math.min(1, 9 * dt);
+      if (e.lastSeenLooseId !== this.ball.looseEventId) {
+        e.lastSeenLooseId = this.ball.looseEventId;
+        e.looseReactTimer = computePlayerReactionDelay(e.player, e, this.ball, this.physicsCfg);
+      }
+      if ((e.looseReactTimer || 0) > 0) {
+        // Still reacting to the deflection/carom: coast naturally on prior momentum before pivoting!
+        e.looseReactTimer = Math.max(0, e.looseReactTimer - dt);
+        const coast = Math.exp(-3.4 * dt);
+        e.vx *= coast;
+        e.vy *= coast;
+        return;
+      }
+      const hustleFactor = clamp(((e.player.attrs.hustle ?? 68) - 50) / 49, 0, 1);
+      const lookahead = (this.physicsCfg.reactionPredictSec ?? 0.20) * (0.55 + hustleFactor * 0.75);
+      const spot = predictLooseBallSpot(this.ball, lookahead, this.physicsCfg);
+      const steer = Math.atan2(spot.y - e.y, spot.x - e.x);
+      const chaseMult = 0.98 + hustleFactor * 0.14;
+      e.vx += (Math.cos(steer) * maxSpd * chaseMult - e.vx) * Math.min(1, 8.5 * dt);
+      e.vy += (Math.sin(steer) * maxSpd * chaseMult - e.vy) * Math.min(1, 8.5 * dt);
       return;
     }
 
@@ -3537,7 +3662,11 @@ export class CourtEngine {
     e.vy += (desiredVy - e.vy) * Math.min(1, 8.2 * dt);
   }
 
-  // Launch a realistic damped loose ball (prevents aimless high-speed rockets out of bounds!)
+  reloadPhysicsConfig() {
+    this.physicsCfg = loadBallPhysicsConfig();
+  }
+
+  // Launch a physics-driven 3D loose ball with real spin, contact impulse, and player reaction delays
   launchLooseBall({
     x = null,
     y = null,
@@ -3545,42 +3674,21 @@ export class CourtEngine {
     vx = 0,
     vy = 0,
     vz = 4.5,
+    wx = null,
+    wy = null,
+    wz = null,
+    contact = null,
+    runInitialHoopCollision = false,
     pickupLock = 0.16,
     lastShooterSide = null,
     lastLooseFromSide = null,
     lastTouchedSide = null,
     lastTouchedBy = null,
-    maxSpeed = 13.0,
-    biasInward = true,
   } = {}) {
-    const b = this.ball;
+    const b = ensureBallPhysicsState(this.ball);
     if (typeof x === 'number') b.x = x;
     if (typeof y === 'number') b.y = y;
-    b.z = clamp(z, 0.45, 11.5);
-
-    // Clamp horizontal speed so loose balls stay physically plausible
-    const spd = Math.hypot(vx, vy);
-    let nvx = vx;
-    let nvy = vy;
-    if (spd > maxSpeed && spd > 0.001) {
-      nvx = (vx / spd) * maxSpeed;
-      nvy = (vy / spd) * maxSpeed;
-    }
-
-    // If near a boundary and not a deliberate hard sideline deflection, gently steer inward
-    // so mid-court deflections/blocks create exciting live scrambles instead of flying OOB aimlessly
-    if (biasInward) {
-      const nearXEdge = b.x < 7.5 || b.x > L - 7.5;
-      const nearYEdge = b.y < 6.5 || b.y > W - 6.5;
-      if ((nearXEdge || nearYEdge) && Math.random() < 0.72) {
-        const toCx = (L / 2 - b.x);
-        const toCy = (W / 2 - b.y);
-        const toLen = Math.hypot(toCx, toCy) || 1;
-        const keepSpd = Math.min(maxSpeed * 0.75, Math.max(4.5, Math.hypot(nvx, nvy)));
-        nvx = nvx * 0.35 + (toCx / toLen) * keepSpd * 0.65;
-        nvy = nvy * 0.35 + (toCy / toLen) * keepSpd * 0.65;
-      }
-    }
+    b.z = clamp(z, (this.physicsCfg.ballRadius ?? 0.395) + 0.05, 13.5);
 
     b.state = 'loose';
     b.holderId = null;
@@ -3588,14 +3696,34 @@ export class CourtEngine {
     b.passFromId = null;
     b.shotInfo = null;
     b.trail = [];
+    b.bounces = 0;
     b.pickupLock = pickupLock;
     b.lastShooterSide = lastShooterSide;
     b.lastLooseFromSide = lastLooseFromSide;
     b.lastTouchedSide = lastTouchedSide || this.possession;
     b.lastTouchedBy = lastTouchedBy;
-    b.vx = nvx;
-    b.vy = nvy;
-    b.vz = clamp(vz, 1.5, 9.5);
+    b.lastBodyTouchAt = performance.now();
+
+    b.vx = vx;
+    b.vy = vy;
+    b.vz = vz;
+    if (typeof wx === 'number') b.wx = wx;
+    if (typeof wy === 'number') b.wy = wy;
+    if (typeof wz === 'number') b.wz = wz;
+
+    if (contact) {
+      applyBallContact(b, contact, this.physicsCfg);
+    } else {
+      b.looseEventId = (b.looseEventId || 0) + 1;
+    }
+
+    // Missed shots & FTs resolve real 3D rim/backboard geometry immediately on contact!
+    if (runInitialHoopCollision) {
+      for (let i = 0; i < 4; i++) {
+        const evts = stepLooseBallPhysics(b, 0.012, this.physicsCfg);
+        if (evts.some(ev => ev.kind === 'rim' || ev.kind === 'backboard')) break;
+      }
+    }
   }
 
   updateBall(dt) {
@@ -3747,22 +3875,49 @@ export class CourtEngine {
               this.pickBestControlled();
               return;
             } else {
-              // Realistic tip deflection -> loose ball scramble (stays near the play instead of rocketing OOB!)
-              const defAng = Math.atan2(b.y - opp.y, b.x - opp.x) + (Math.random() - 0.5) * 1.1;
-              const defSpd = rand(6.5, 11.5);
+              // Physics-based passing-lane deflection: incoming pass velocity + contact angle + hand swing speed!
+              const passVx = d > 0.01 ? (dx / d) * spd * 0.72 : 0;
+              const passVy = d > 0.01 ? (dy / d) * spd * 0.72 : 0;
+              const passSpin = computeNaturalBallSpin(passVx, passVy, 12, 0);
+              const contactType = dOpp > laneRadius * 0.78
+                ? 'light_fingertip'
+                : (opp.player.attrs.steal >= 80 && dOpp < 1.55 ? 'hard_swipe' : 'medium_deflection');
+              const nx = b.x - opp.x;
+              const ny = b.y - opp.y;
+              const swipeAng = Math.atan2(ny, nx) + (opp.facing - Math.atan2(ny, nx)) * 0.35;
+              const swipeSpd = contactType === 'hard_swipe' ? 16.5 : contactType === 'medium_deflection' ? 10.5 : 5.2;
+              const crossSide = (passVx * ny - passVy * nx) >= 0 ? 1 : -1;
               this.launchLooseBall({
-                vx: Math.cos(defAng) * defSpd,
-                vy: Math.sin(defAng) * defSpd,
+                x: b.x,
+                y: b.y,
                 z: Math.max(2.2, b.z),
-                vz: rand(3.5, 6.0),
+                vx: passVx,
+                vy: passVy,
+                vz: 1.5,
+                wx: passSpin.wx,
+                wy: passSpin.wy,
+                wz: passSpin.wz,
+                contact: {
+                  type: contactType,
+                  nx, ny, nz: 0.16,
+                  hx: (opp.vx || 0) * 0.55 + Math.cos(swipeAng) * swipeSpd,
+                  hy: (opp.vy || 0) * 0.55 + Math.sin(swipeAng) * swipeSpd,
+                  hz: contactType === 'light_fingertip' ? 1.8 : 3.2,
+                  hitOffset: crossSide * (contactType === 'light_fingertip' ? 0.72 : 0.45),
+                  verticalOffset: rand(-0.25, 0.25),
+                  side: opp.side,
+                  playerId: opp.id,
+                  playerName: opp.player.lastName,
+                },
                 pickupLock: 0.16,
                 lastLooseFromSide: to.side,
                 lastTouchedSide: opp.side,
                 lastTouchedBy: opp.id,
-                maxSpeed: 12.0,
               });
               opp.anim = { type: 'steal', timer: 0.22, duration: 0.22, dir: 1 };
-              this.addFloat(opp.x, opp.y - 2, 'DEFLECTED!', '#e5a343', 1.05);
+              const sLine = this.session.box[opp.side]?.[opp.id];
+              if (sLine) sLine.deflections = (sLine.deflections || 0) + 1;
+              this.addFloat(opp.x, opp.y - 2, contactType === 'light_fingertip' ? 'TIPPED!' : 'DEFLECTED!', '#e5a343', 1.05);
               sfx.dribble();
               return;
             }
@@ -3829,51 +3984,84 @@ export class CourtEngine {
     }
 
     if (b.state === 'loose') {
-      // Realistic basketball gravity + continuous air drag + hardwood rolling friction
-      const airDrag = Math.exp(-1.15 * dt);
-      b.vx *= airDrag;
-      b.vy *= airDrag;
-      b.x += b.vx * dt;
-      b.y += b.vy * dt;
-      b.z += b.vz * dt;
-      b.vz -= 32.17 * dt;
-      b.spinAngle = (b.spinAngle || 0) + dt * Math.hypot(b.vx, b.vy) * 1.3;
-
-      if (b.z <= 0.42) {
-        b.z = 0.42;
-        if (Math.abs(b.vz) > 1.8) {
-          if (Math.abs(b.vz) > 4.2 && performance.now() - b.lastDribbleSound > 180) {
+      // Full 3D rigid-body basketball physics: gravity, air drag, Magnus curve, 3D spin bounce/roll, rim & backboard!
+      const physEvents = stepLooseBallPhysics(b, dt, this.physicsCfg);
+      for (const ev of physEvents) {
+        if (ev.kind === 'floor') {
+          b.dribbleSquash = clamp((ev.postVz || 4) / 14, 0.25, 1.0);
+          if (ev.impactVz > 3.6 && performance.now() - b.lastDribbleSound > 160) {
             b.lastDribbleSound = performance.now();
             sfx.dribble();
           }
-          b.vz = Math.abs(b.vz) * 0.70; // authentic NBA basketball bounce restitution
-          b.dribbleSquash = clamp(b.vz / 14, 0.35, 1.0);
-          b.vx *= 0.88;
-          b.vy *= 0.88;
-        } else {
-          b.vz = 0;
-          const rollDrag = Math.exp(-3.8 * dt);
-          b.vx *= rollDrag;
-          b.vy *= rollDrag;
+        } else if (ev.kind === 'rim' || ev.kind === 'backboard') {
+          if (performance.now() - b.lastDribbleSound > 160) {
+            b.lastDribbleSound = performance.now();
+            sfx.rimClank();
+          }
         }
       }
 
-      // Loose ball crosses true sideline/baseline -> stop play & inbound at exact NBA crossing spot!
+      // Mid-flight body/leg collision: if a fast or freshly deflected loose ball hits a player's legs/body,
+      // it rebounds realistically at a believable angle, loses speed, AND updates who last touched it!
+      const ballSpd = Math.hypot(b.vx, b.vy);
+      const nowMs = performance.now();
+      if (b.z < 6.4 && nowMs - (b.lastBodyTouchAt || 0) > 150) {
+        for (const e of this.entities) {
+          // Skip the player who just touched it < 0.22s ago
+          if (e.id === b.lastTouchedBy && nowMs - (b.lastBodyTouchAt || 0) < 220) continue;
+          const d = dist(e.x, e.y, b.x, b.y);
+          const bodyHitR = e.radius + (this.physicsCfg.ballRadius ?? 0.395);
+          // Trigger physical body/leg carom if ball hits body while moving fast OR during pickupLock
+          if (d < bodyHitR && ((b.pickupLock || 0) > 0 || ballSpd >= 16.5)) {
+            const nx = b.x - e.x;
+            const ny = b.y - e.y;
+            const crossSide = (b.vx * ny - b.vy * nx) >= 0 ? 1 : -1;
+            applyBallContact(b, {
+              type: 'still_body',
+              nx, ny, nz: b.z < 2.2 ? 0.26 : 0.14,
+              hx: e.vx || 0,
+              hy: e.vy || 0,
+              hz: 0,
+              hitOffset: crossSide * 0.45,
+              verticalOffset: b.z < 2.2 ? -0.3 : 0.15,
+              side: e.side,
+              playerId: e.id,
+              playerName: e.player.lastName,
+            }, this.physicsCfg);
+            b.lastBodyTouchAt = nowMs;
+            b.pickupLock = Math.max(b.pickupLock || 0, 0.14);
+            // Push cleanly outside body collision cylinder so it never gets stuck
+            const sepLen = Math.hypot(nx, ny) || 1;
+            b.x = e.x + (nx / sepLen) * (bodyHitR + 0.08);
+            b.y = e.y + (ny / sepLen) * (bodyHitR + 0.08);
+            if (nowMs - b.lastDribbleSound > 150) {
+              b.lastDribbleSound = nowMs;
+              sfx.dribble();
+            }
+            this.addFloat(e.x, e.y - 2.1, b.z < 2.4 ? 'OFF LEG!' : 'DEFLECTED!', '#e5a343', 0.85);
+            break;
+          }
+        }
+      }
+
+      // Loose ball crosses true sideline/baseline -> stop play & award ball based on EXACT last player who touched it!
       if (b.x < 0.25 || b.x > L - 0.25 || b.y < 0.25 || b.y > W - 0.25) {
-        const outSide = b.lastTouchedSide || this.possession;
+        const lastEnt = b.lastTouchedBy ? this.getEntity(b.lastTouchedBy) : null;
+        const outSide = lastEnt?.side || b.lastTouchedSide || this.possession;
         const oobSpot = { x: b.x, y: b.y };
-        const nearPlayer = this.getTeamEntities(outSide)
+        const culpritEnt = lastEnt || this.getTeamEntities(outSide)
           .sort((a, c) => dist(a.x, a.y, b.x, b.y) - dist(c.x, c.y, b.x, b.y))[0];
         const oppTeam = outSide === 'home' ? this.session.awayTeam : this.session.homeTeam;
+        const culpritName = culpritEnt?.player?.lastName || b.lastTouchName || 'offense';
         const oobTruth = Math.random() < 0.36 ? 'wrong' : Math.random() < 0.72 ? 'marginal' : 'correct';
         if (canTeamChallenge(this.session, outSide) && (this.session.quarter >= 3 || oobTruth === 'wrong' || Math.random() < 0.32)) {
           const play = buildChallengePrompt({
             kind: 'oob',
             affectedSide: outSide,
             callLabel: 'Out of Bounds Ruling',
-            description: `Loose ball deflected out of bounds — ruled off ${nearPlayer?.player?.lastName || 'offense'}, ${oppTeam.abbr} ball.`,
+            description: `Loose ball deflected out of bounds — last touched by ${culpritName}, ${oppTeam.abbr} ball.`,
             truth: oobTruth,
-            player: nearPlayer?.player || null,
+            player: culpritEnt?.player || null,
             official: this.session.crew?.members?.[1] || this.session.crew?.members?.[0] || null,
             quarter: this.session.quarter,
             clock: Math.floor(this.liveQuarterClock),
@@ -3888,23 +4076,25 @@ export class CourtEngine {
               this.setupPossession(outSide, false, spot);
               this.inboundTimer = 0.45;
             },
-            () => this.callViolation('OUT OF BOUNDS', outSide, null, 'Loose ball went out of bounds!', 'oob', oobSpot),
+            () => this.callViolation('OUT OF BOUNDS', outSide, culpritEnt, `Loose ball out of bounds off ${culpritName}!`, 'oob', oobSpot),
           );
           return;
         }
-        this.callViolation('OUT OF BOUNDS', outSide, null, 'Loose ball went out of bounds!', 'oob', oobSpot);
+        this.callViolation('OUT OF BOUNDS', outSide, culpritEnt, `Loose ball out of bounds off ${culpritName}!`, 'oob', oobSpot);
         return;
       }
 
       // Responsive Pickup / Rebound / Scramble recovery (including mid-air rebounds!)
-      const ballSpd = Math.hypot(b.vx, b.vy);
-      if ((b.pickupLock || 0) <= 0 && ballSpd < 34) {
+      const postSpd = Math.hypot(b.vx, b.vy);
+      if ((b.pickupLock || 0) <= 0 && postSpd < 28) {
         let bestPicker = null;
         let bestDist = Infinity;
         for (const e of this.entities) {
+          // Players who haven't reacted to a fresh deflection yet can't magnetically vacuum the ball
+          if ((e.looseReactTimer || 0) > 0.08 && e.id !== this.controlledId) continue;
           const d = dist(e.x, e.y, b.x, b.y);
           const reachZ = 6.8 + (e.z || 0) * 1.15;
-          if (d < e.radius + 1.55 && b.z < reachZ && d < bestDist) {
+          if (d < e.radius + 1.45 && b.z < reachZ && d < bestDist) {
             bestDist = d;
             bestPicker = e;
           }
@@ -3938,10 +4128,11 @@ export class CourtEngine {
           b.state = 'held';
           b.holderId = e.id;
           b.vx = 0; b.vy = 0; b.vz = 0;
+          b.wx = 0; b.wy = 0; b.wz = 0;
           b.dribblePhase = 0.45;
           b.lastShooterSide = null;
           b.lastLooseFromSide = null;
-          b.lastTouchedBy = null;
+          b.lastTouchedBy = e.id;
           b.lastTouchedSide = e.side;
           b.trail = [];
           this.possession = e.side;

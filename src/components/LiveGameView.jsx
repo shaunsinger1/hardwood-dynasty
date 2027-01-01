@@ -17,6 +17,7 @@ import {
 } from './Shared.jsx';
 import { ControllerSettingsPanel } from './ControllerSettingsPanel.jsx';
 import { ControlsGuideModal } from './ControlsGuideModal.jsx';
+import DeflectionPracticeView from './DeflectionPracticeView.jsx';
 import {
   TouchControlsOverlay,
   getTouchControlsMode,
@@ -89,6 +90,7 @@ export function LiveGameView({
   const [showHeatModal, setShowHeatModal] = useState(false);
   const [showControllerSetup, setShowControllerSetup] = useState(false);
   const [showControlsGuide, setShowControlsGuide] = useState(false);
+  const [showPhysicsLab, setShowPhysicsLab] = useState(false);
   const [confirmAction, setConfirmAction] = useState(null);
   const [dismissedVerdictAt, setDismissedVerdictAt] = useState(null);
   const [tutDone, setTutDone] = useState({});
@@ -903,6 +905,7 @@ export function LiveGameView({
               <div className="row-between row-wrap" style={{ gap: 8 }}>
                 <button className="btn" onClick={() => setShowControllerSetup(true)}><Gamepad2 size={14} /> Controller Setup</button>
                 <button className="btn" onClick={() => setShowControlsGuide(true)}><BookOpen size={14} /> Controls &amp; Combos</button>
+                <button className="btn" onClick={() => setShowPhysicsLab(true)}><SlidersHorizontal size={14} /> Ball Physics Lab</button>
                 <button className="btn" onClick={handleEnterSimcast}>Switch to Simcast</button>
                 <button
                   className="btn btn-danger"
@@ -919,6 +922,19 @@ export function LiveGameView({
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {showPhysicsLab && (
+        <div
+          style={{ position: 'fixed', inset: 0, zIndex: 1300, overflowY: 'auto', background: '#0c0f15' }}
+        >
+          <DeflectionPracticeView
+            onClose={() => {
+              engineRef.current?.reloadPhysicsConfig?.();
+              setShowPhysicsLab(false);
+            }}
+          />
         </div>
       )}
 

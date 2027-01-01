@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { Play, Trophy, Upload, Trash2, ArrowRight, Gamepad2, BookOpen, GraduationCap, ArrowLeft, Shuffle } from 'lucide-react';
+import { Play, Trophy, Upload, Trash2, ArrowRight, Gamepad2, BookOpen, GraduationCap, ArrowLeft, Shuffle, Activity } from 'lucide-react';
 import arenaHero from '../assets/arena_hero.jpg';
 import { TEAM_TEMPLATES } from '../game/constants.js';
 import { TeamSwatch } from './Shared.jsx';
@@ -14,7 +14,7 @@ function pickRandomTeam(pool, excludeIds = []) {
   return candidates[Math.floor(Math.random() * candidates.length)];
 }
 
-export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, onQuickPlay, onStartTutorial, onImportLeague }) {
+export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, onQuickPlay, onStartTutorial, onOpenPhysicsLab, onImportLeague }) {
   const [mode, setMode] = useState('home'); // 'home' | 'new' | 'quick'
   const [showControls, setShowControls] = useState(false);
   const [selectedTeam, setSelectedTeam] = useState('BOS');
@@ -129,6 +129,11 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
                 <button className="btn btn-sm" onClick={() => setShowControls(true)}>
                   <BookOpen size={13} /> Controls, Combos &amp; Codes
                 </button>
+                {onOpenPhysicsLab && (
+                  <button className="btn btn-sm" onClick={onOpenPhysicsLab}>
+                    <Activity size={13} /> Deflection &amp; Physics Lab
+                  </button>
+                )}
                 <button className="btn btn-sm" onClick={() => fileRef.current?.click()}>
                   <Upload size={13} /> Import Roster / Save
                 </button>

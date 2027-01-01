@@ -30,6 +30,7 @@ import { TradeView } from './components/TradeView.jsx';
 import { OffseasonView } from './components/OffseasonView.jsx';
 import { HistorySettingsView } from './components/HistorySettingsView.jsx';
 import OfficialsView from './components/OfficialsView.jsx';
+import DeflectionPracticeView from './components/DeflectionPracticeView.jsx';
 import { initBackNavigation, useBackHandler, isAndroidNativeApp } from './game/backNavigation.js';
 import { initUniversalPinchZoom } from './game/pinchZoom.js';
 
@@ -98,6 +99,7 @@ export default function App() {
   const [shopPreselect, setShopPreselect] = useState(null);
   const [progModal, setProgModal] = useState(null);
   const [teamManagerOpen, setTeamManagerOpen] = useState(false);
+  const [physicsLabOpen, setPhysicsLabOpen] = useState(false);
   const [confirmModal, setConfirmModal] = useState(null);
   const [toasts, setToasts] = useState([]);
 
@@ -604,6 +606,11 @@ export default function App() {
     );
   }
 
+  // Show Interactive Deflection & Ball Physics Practice Lab
+  if (physicsLabOpen) {
+    return <DeflectionPracticeView onClose={() => setPhysicsLabOpen(false)} />;
+  }
+
   // Show Title / Landing Screen
   if (!league) {
     return (
@@ -615,6 +622,7 @@ export default function App() {
           onDeleteSave={handleDeleteSave}
           onQuickPlay={handleQuickPlay}
           onStartTutorial={handleStartTutorial}
+          onOpenPhysicsLab={() => setPhysicsLabOpen(true)}
           onImportLeague={handleImport}
         />
         <ConfirmDialog
