@@ -330,6 +330,90 @@ const SEEDED_RIVALRIES = [
   },
 ];
 
+// Natural geographic, metro, state, and historic NBA rivalries with permanent baseline Heat floors
+export const GEOGRAPHIC_RIVALRIES = {
+  // Same-city / cross-town metro wars
+  'LAC__LAL': { floor: 24, kind: 'metro', label: 'Battle of Los Angeles' },
+  'BKN__NYC': { floor: 24, kind: 'metro', label: 'Battle of New York' },
+  // Iconic historic rivalry
+  'BOS__LAL': { floor: 22, kind: 'historic', label: 'Historic NBA Finals Rivalry' },
+  // In-state & bordering-metro natural geographic rivalries
+  'GSW__SAC': { floor: 19, kind: 'geographic', label: 'NorCal I-80 Rivalry' },
+  'GSW__LAL': { floor: 18, kind: 'geographic', label: 'California Marquee Rivalry' },
+  'DAL__SAS': { floor: 19, kind: 'geographic', label: 'I-35 Texas Rivalry' },
+  'DAL__HOU': { floor: 19, kind: 'geographic', label: 'I-45 Texas Rivalry' },
+  'HOU__SAS': { floor: 18, kind: 'geographic', label: 'Lone Star Rivalry' },
+  'MIA__ORL': { floor: 18, kind: 'geographic', label: 'Sunshine State Rivalry' },
+  'BOS__NYC': { floor: 20, kind: 'geographic', label: 'Northeast Corridor Rivalry' },
+  'BOS__PHI': { floor: 20, kind: 'geographic', label: 'Atlantic Bad Blood' },
+  'NYC__PHI': { floor: 19, kind: 'geographic', label: 'I-95 Corridor Rivalry' },
+  'CHI__MIL': { floor: 18, kind: 'geographic', label: 'I-94 Midwest Rivalry' },
+  'CHI__DET': { floor: 19, kind: 'geographic', label: 'Central Division Bad Blood' },
+  'CLE__DET': { floor: 17, kind: 'geographic', label: 'Lake Erie Rivalry' },
+  'PHI__WAS': { floor: 16, kind: 'geographic', label: 'I-95 Beltway Rivalry' },
+  'DEN__UTA': { floor: 17, kind: 'geographic', label: 'Rocky Mountain Rivalry' },
+  'MIL__MIN': { floor: 16, kind: 'geographic', label: 'Border Battle' },
+  'ATL__CHA': { floor: 16, kind: 'geographic', label: 'I-85 Southeast Rivalry' },
+  'LAL__PHX': { floor: 17, kind: 'geographic', label: 'Southwest Desert Rivalry' },
+  'MEM__NOP': { floor: 16, kind: 'geographic', label: 'Mississippi River Rivalry' },
+  'DET__TOR': { floor: 16, kind: 'geographic', label: 'Detroit–Toronto Border Rivalry' },
+  'POR__UTA': { floor: 16, kind: 'geographic', label: 'Northwest Rivalry' },
+};
+
+export function getNaturalRivalryInfo(teamA, teamB) {
+  const idA = typeof teamA === 'string' ? teamA : teamA?.id;
+  const idB = typeof teamB === 'string' ? teamB : teamB?.id;
+  if (!idA || !idB) return { floor: 6, kind: 'standard', label: null, isGeographic: false };
+  const key = rivalryKey(idA, idB);
+  const geo = GEOGRAPHIC_RIVALRIES[key];
+  if (geo) return { floor: geo.floor, kind: geo.kind, label: geo.label, isGeographic: true };
+  if (typeof teamA === 'object' && typeof teamB === 'object' && teamA?.div && teamA.div === teamB?.div) {
+    return { floor: 12, kind: 'division', label: `${teamA.div} Division Rivalry`, isGeographic: false };
+  }
+  return { floor: 6, kind: 'standard', label: null, isGeographic: false };
+}
+
+export function ensureRivalrySeasonLog(rivalry, seasonYear = 2026) {
+  if (!rivalry) return null;
+  if (!rivalry.seasonLog || rivalry.seasonLog.season !== seasonYear) {
+    rivalry.seasonLog = {
+      season: seasonYear,
+      playoffEliminatorId: null,
+      playoffEliminatedId: null,
+      playoffRound: 0,
+      playoffGames: 0,
+      playoffIncidents: 0,
+      regularIncidents: 0,
+      offseasonMoves: 0,
+      offseasonHeatAdded: 0,
+    };
+  }
+  return rivalry.seasonLog;
+}
+
+export function getTeamCorePlayerIds(players = [], teamId, limit = 5) {
+  return players
+    .filter(p => p.teamId === teamId)
+    .sort((a, b) => {
+      const scoreA = (a.ovr || 70) + ((a.seasonStats?.min || 0) / 260);
+      const scoreB = (b.ovr || 70) + ((b.seasonStats?.min || 0) / 260);
+      return scoreB - scoreA;
+    })
+    .slice(0, limit)
+    .map(p => p.id);
+}
+
+// Snapshot each team's main rotation core (top 5 players) before offseason turnover
+export function captureSeasonCoreSnapshots(league) {
+  if (!league?.teams || !Array.isArray(league.players)) return {};
+  const snap = {};
+  for (const t of league.teams) {
+    snap[t.id] = getTeamCorePlayerIds(league.players, t.id, 5);
+  }
+  league.prevSeasonCores = snap;
+  return snap;
+}
+
 export function generateInitialRivalries() {
   const map = {};
   for (const r of SEEDED_RIVALRIES) {
@@ -341,7 +425,32 @@ export function generateInitialRivalries() {
       heat: r.heat,
       events: r.events.map(e => ({ ...e, id: nextId('rv') })),
       recentGames: [], // [{ season, day, homeId, awayId, homeScore, awayScore, ot, type, peakHeat, tag }]
+      seasonLog: null,
+      lastOffseasonSummary: null,
     };
+  }
+  // Ensure every natural geographic rivalry starts at least at its baseline floor
+  for (const [key, geo] of Object.entries(GEOGRAPHIC_RIVALRIES)) {
+    if (!map[key]) {
+      const [a, b] = key.split('__');
+      map[key] = {
+        key,
+        teams: [a, b],
+        label: geo.label,
+        heat: geo.floor,
+        events: [{
+          id: nextId('rv'),
+          year: 2025,
+          type: 'rivalry',
+          text: `${geo.label} — natural regional bragging rights keep tension elevated every season.`,
+        }],
+        recentGames: [],
+        seasonLog: null,
+        lastOffseasonSummary: null,
+      };
+    } else if ((map[key].heat || 0) < geo.floor) {
+      map[key].heat = geo.floor;
+    }
   }
   return map;
 }
@@ -364,6 +473,10 @@ export function ensureLeagueRivalries(league) {
       if (typeof p.finesTotal !== 'number') p.finesTotal = 0;
     }
   }
+  // Seed initial core roster snapshots if not yet captured
+  if (!league.prevSeasonCores && Array.isArray(league.teams) && Array.isArray(league.players)) {
+    captureSeasonCoreSnapshots(league);
+  }
   return league.rivalries;
 }
 
@@ -381,16 +494,267 @@ export function getOrCreateRivalry(league, teamAId, teamBId) {
   ensureLeagueRivalries(league);
   const key = rivalryKey(teamAId, teamBId);
   if (!league.rivalries[key]) {
+    const teamA = league.teams?.find(t => t.id === teamAId) || teamAId;
+    const teamB = league.teams?.find(t => t.id === teamBId) || teamBId;
+    const nat = getNaturalRivalryInfo(teamA, teamB);
     league.rivalries[key] = {
       key,
       teams: [teamAId, teamBId].sort(),
-      label: null,
-      heat: 8,
+      label: nat.label,
+      heat: Math.max(8, nat.floor),
       events: [],
       recentGames: [],
+      seasonLog: null,
+      lastOffseasonSummary: null,
     };
   }
   return league.rivalries[key];
+}
+
+// Record Playoff / Play-In elimination directly onto the rivalry so next season opens hot!
+export function recordPlayoffElimination(league, { winnerId, loserId, round = 1, gamesPlayed = 4, isPlayIn = false, conf = '' } = {}) {
+  if (!league || !winnerId || !loserId || winnerId === loserId) return null;
+  const riv = getOrCreateRivalry(league, winnerId, loserId);
+  const log = ensureRivalrySeasonLog(riv, league.seasonYear || 2026);
+  const roundNames = { 1: 'First Round', 2: 'Conference Semis', 3: 'Conference Finals', 4: 'NBA Finals' };
+  const roundLabel = isPlayIn ? `${conf ? `${conf} ` : ''}Play-In` : (roundNames[round] || `Round ${round}`);
+
+  let boost = isPlayIn ? 8 : (round === 4 ? 20 : round === 3 ? 16 : round === 2 ? 13 : 11);
+  if (!isPlayIn && gamesPlayed >= 7) boost += 5;
+  else if (!isPlayIn && gamesPlayed === 6) boost += 2;
+
+  riv.heat = clamp((riv.heat || 10) + boost, 0, 88);
+  log.playoffEliminatorId = winnerId;
+  log.playoffEliminatedId = loserId;
+  log.playoffRound = isPlayIn ? 0 : round;
+  log.playoffGames = gamesPlayed;
+
+  if (!riv.label && (round >= 2 || gamesPlayed >= 6)) {
+    riv.label = `${roundLabel} Playoff Grudge`;
+  }
+  const winTeam = league.teams?.find(t => t.id === winnerId);
+  const loseTeam = league.teams?.find(t => t.id === loserId);
+  const wAbbr = winTeam?.abbr || winnerId;
+  const lAbbr = loseTeam?.abbr || loserId;
+  const seriesNote = isPlayIn ? 'in a win-or-go-home Play-In clash' : `in ${gamesPlayed} games`;
+
+  riv.events.unshift({
+    id: nextId('rv'),
+    year: league.seasonYear || 2026,
+    day: league.currentDay || 1,
+    type: 'playoff',
+    text: `${roundLabel}: ${wAbbr} eliminated ${lAbbr} ${seriesNote} — bitter postseason grudge carries into next year.`,
+  });
+  if (riv.events.length > 14) riv.events.length = 14;
+  return riv;
+}
+
+// Record Free Agency poaching between two teams (with extra defector heat if joining the team that eliminated you!)
+export function recordFreeAgencyPoach(league, player, toTeamId) {
+  if (!league || !player || !toTeamId) return null;
+  const fromTeamId = player.lastTeamLeft?.teamId;
+  const leftYear = player.lastTeamLeft?.year;
+  if (!fromTeamId || fromTeamId === toTeamId) return null;
+  // Only count recent departures (current or immediately prior season) & meaningful rotation/star players
+  if (leftYear && Math.abs((league.seasonYear || 2026) - leftYear) > 1) return null;
+  if ((player.ovr || 70) < 76) return null;
+
+  const riv = getOrCreateRivalry(league, fromTeamId, toTeamId);
+  const log = ensureRivalrySeasonLog(riv, league.seasonYear || 2026);
+  const joinedEliminator = log.playoffEliminatorId === toTeamId && log.playoffEliminatedId === fromTeamId;
+
+  let boost = player.ovr >= 90 ? 18 : player.ovr >= 85 ? 14 : player.ovr >= 80 ? 10 : 6;
+  if (joinedEliminator) boost += 10;
+
+  riv.heat = clamp((riv.heat || 10) + boost, 0, 90);
+  log.offseasonMoves = (log.offseasonMoves || 0) + 1;
+  log.offseasonHeatAdded = (log.offseasonHeatAdded || 0) + boost;
+
+  const fromAbbr = league.teams?.find(t => t.id === fromTeamId)?.abbr || fromTeamId;
+  const toAbbr = league.teams?.find(t => t.id === toTeamId)?.abbr || toTeamId;
+  if (!riv.label && player.ovr >= 84) {
+    riv.label = `${player.lastName} Defection Rivalry`;
+  }
+  const eventText = joinedEliminator
+    ? `SHOCK DEFECTOR! ${player.name} (${player.ovr} OVR) left ${fromAbbr} to join ${toAbbr} — the exact team that just eliminated them!`
+    : `Free Agency: ${player.name} (${player.ovr} OVR) bolted ${fromAbbr} to sign with ${toAbbr} — return matchups will be hostile.`;
+
+  riv.events.unshift({
+    id: nextId('rv'),
+    year: league.seasonYear || 2026,
+    day: league.currentDay || 1,
+    type: 'trade',
+    text: eventText,
+  });
+  if (riv.events.length > 14) riv.events.length = 14;
+  if (joinedEliminator && Array.isArray(league.news)) {
+    league.news.unshift({
+      id: nextId('nw'),
+      day: league.currentDay || 1,
+      cat: 'Drama',
+      teamId: toTeamId,
+      text: eventText,
+    });
+  }
+  return riv;
+}
+
+// Record Trade rivalry impact between two teams (stars & key starters spark reunion heat and prevent offseason cooling)
+export function recordTradeRivalryImpact(league, teamAId, teamBId, outA = [], outB = []) {
+  if (!league || !teamAId || !teamBId || teamAId === teamBId) return null;
+  const moved = [...outA, ...outB].filter(p => (p?.ovr || 0) >= 79);
+  if (!moved.length) return null;
+
+  const topOvr = Math.max(...moved.map(p => p.ovr || 79));
+  const boost = topOvr >= 90 ? 16 : topOvr >= 84 ? 11 : 6;
+  const riv = getOrCreateRivalry(league, teamAId, teamBId);
+  const log = ensureRivalrySeasonLog(riv, league.seasonYear || 2026);
+  riv.heat = clamp((riv.heat || 10) + boost, 0, 88);
+  log.offseasonMoves = (log.offseasonMoves || 0) + 1;
+  log.offseasonHeatAdded = (log.offseasonHeatAdded || 0) + boost;
+
+  const aAbbr = league.teams?.find(t => t.id === teamAId)?.abbr || teamAId;
+  const bAbbr = league.teams?.find(t => t.id === teamBId)?.abbr || teamBId;
+  riv.events.unshift({
+    id: nextId('rv'),
+    year: league.seasonYear || 2026,
+    day: league.currentDay || 1,
+    type: 'trade',
+    text: `Trade fireworks: ${moved.map(p => p.name).join(' & ')} swapped between ${aAbbr} & ${bAbbr}, sparking reunion heat.`,
+  });
+  if (riv.events.length > 14) riv.events.length = 14;
+  return riv;
+}
+
+// Multi-year Offseason Rivalry Rollover:
+// - Evaluates core player continuity (similar main players vs rebuild/turnover)
+// - Preserves natural geographic/historic rivalry floors
+// - Cools gently (or sharply on rebuild) if last season ended cleanly
+// - Heats up entering the new season if there were playoff eliminations, playoff incidents, or offseason moves!
+export function rolloverRivalriesForNewSeason(league, newYear) {
+  if (!league?.teams || !Array.isArray(league.players)) return [];
+  ensureLeagueRivalries(league);
+  const teamMap = new Map(league.teams.map(t => [t.id, t]));
+  const prevCores = league.prevSeasonCores || {};
+  const newCores = {};
+  for (const t of league.teams) {
+    newCores[t.id] = getTeamCorePlayerIds(league.players, t.id, 5);
+  }
+
+  // Ensure every geographic rivalry exists in the map
+  for (const [key, geo] of Object.entries(GEOGRAPHIC_RIVALRIES)) {
+    if (!league.rivalries[key]) {
+      const [a, b] = key.split('__');
+      getOrCreateRivalry(league, a, b);
+    } else if (!league.rivalries[key].label) {
+      league.rivalries[key].label = geo.label;
+    }
+  }
+
+  const rolloverReport = [];
+
+  for (const riv of Object.values(league.rivalries)) {
+    if (!Array.isArray(riv.teams) || riv.teams.length !== 2) continue;
+    const [idA, idB] = riv.teams;
+    const teamA = teamMap.get(idA);
+    const teamB = teamMap.get(idB);
+    if (!teamA || !teamB) continue;
+
+    const nat = getNaturalRivalryInfo(teamA, teamB);
+    const curSetA = new Set(league.players.filter(p => p.teamId === idA).map(p => p.id));
+    const curSetB = new Set(league.players.filter(p => p.teamId === idB).map(p => p.id));
+    const prevA = prevCores[idA] || newCores[idA] || [];
+    const prevB = prevCores[idB] || newCores[idB] || [];
+    const overlapA = prevA.length ? prevA.filter(id => curSetA.has(id)).length / prevA.length : 1;
+    const overlapB = prevB.length ? prevB.filter(id => curSetB.has(id)).length / prevB.length : 1;
+    const pairContinuity = Math.round(((overlapA + overlapB) / 2) * 100) / 100;
+
+    const log = riv.seasonLog || {};
+    const hadPlayoffElim = Boolean(log.playoffEliminatorId);
+    const hadPlayoffIncidents = (log.playoffIncidents || 0) > 0;
+    const hadRegularIncidents = (log.regularIncidents || 0) > 0;
+    const hadOffseasonMoves = (log.offseasonMoves || 0) > 0;
+
+    const prevHeat = Math.round(riv.heat || nat.floor);
+    let nextHeat = prevHeat;
+    let reason = 'clean_offseason_cool';
+
+    if (hadPlayoffElim || hadPlayoffIncidents || hadOffseasonMoves) {
+      // Heated finish / playoff clash / offseason poaching: starts the new season HOT!
+      if (hadPlayoffElim && pairContinuity >= 0.55) {
+        const rematchSpark = 4 + (hadPlayoffIncidents ? 4 : 0) + (log.playoffGames >= 6 ? 2 : 0);
+        nextHeat = clamp(prevHeat + rematchSpark, nat.floor, 90);
+        reason = 'playoff_rematch_heating_up';
+        const wAbbr = teamMap.get(log.playoffEliminatorId)?.abbr || log.playoffEliminatorId;
+        const lAbbr = teamMap.get(log.playoffEliminatedId)?.abbr || log.playoffEliminatedId;
+        riv.events.unshift({
+          id: nextId('rv'),
+          year: newYear,
+          day: 1,
+          type: 'playoff',
+          text: `${newYear} Tip-Off: Core rosters return after ${wAbbr} knocked out ${lAbbr} — revenge tension enters the season sizzling.`,
+        });
+      } else if (hadPlayoffIncidents || hadOffseasonMoves) {
+        const spark = (hadPlayoffIncidents ? 4 : 0) + (hadOffseasonMoves ? 3 : 0);
+        nextHeat = clamp(prevHeat + spark, nat.floor, 90);
+        reason = hadOffseasonMoves ? 'offseason_transaction_spark' : 'playoff_incident_carryover';
+      } else {
+        // Playoff elim happened, but one or both teams blew up their core: softens slightly instead of spiking
+        nextHeat = clamp(prevHeat - 4, nat.floor, 88);
+        reason = 'playoff_elim_roster_turnover';
+      }
+    } else {
+      // Everything ended cleanly: cools naturally based on core continuity & geographic status
+      let coolAmt;
+      if (pairContinuity >= 0.72) {
+        // Main players are still here -> remembers old beef, cools only a little
+        coolAmt = nat.isGeographic ? 3 : 5;
+        reason = hadRegularIncidents ? 'high_continuity_simmer' : 'clean_cool_same_cores';
+        if (hadRegularIncidents) coolAmt = Math.max(1, coolAmt - 2);
+      } else if (pairContinuity >= 0.42) {
+        // Partial roster change -> cools moderately
+        coolAmt = nat.isGeographic ? 6 : 10;
+        reason = 'moderate_cool_partial_turnover';
+      } else {
+        // Major roster turnover / rebuild -> old player-driven beef fades sharply toward geographic floor
+        coolAmt = nat.isGeographic ? 9 : 16;
+        reason = 'sharp_cool_roster_rebuild';
+      }
+      nextHeat = Math.max(nat.floor, prevHeat - coolAmt);
+    }
+
+    riv.heat = Math.round(nextHeat);
+    riv.lastOffseasonSummary = {
+      year: newYear,
+      prevHeat,
+      newHeat: riv.heat,
+      delta: riv.heat - prevHeat,
+      pairContinuity,
+      isGeographic: nat.isGeographic,
+      floor: nat.floor,
+      reason,
+    };
+    // Reset per-season ledger for the new campaign
+    riv.seasonLog = {
+      season: newYear,
+      playoffEliminatorId: null,
+      playoffEliminatedId: null,
+      playoffRound: 0,
+      playoffGames: 0,
+      playoffIncidents: 0,
+      regularIncidents: 0,
+      offseasonMoves: 0,
+      offseasonHeatAdded: 0,
+    };
+    if (riv.events.length > 14) riv.events.length = 14;
+    if (riv.heat !== prevHeat || hadPlayoffElim || hadOffseasonMoves) {
+      rolloverReport.push({ key: riv.key, teams: riv.teams, ...riv.lastOffseasonSummary });
+    }
+  }
+
+  // Save new season's opening core rosters for next year's continuity check
+  league.prevSeasonCores = newCores;
+  return rolloverReport;
 }
 
 // Find active revenge-game / ex-team returnees for a matchup
@@ -424,6 +788,7 @@ export function computeStartingHeat({
     return { startHeat: 12, reasons: [], rivalry: null, returnees: [] };
   }
   const rivalry = league ? getOrCreateRivalry(league, homeTeam.id, awayTeam.id) : null;
+  const nat = getNaturalRivalryInfo(homeTeam, awayTeam);
   const reasons = [];
   let heat = 10;
 
@@ -431,6 +796,21 @@ export function computeStartingHeat({
     const rivAdd = Math.round((rivalry.heat - 8) * 0.85);
     heat += rivAdd;
     reasons.push(rivalry.label ? `${rivalry.label} (+${rivAdd})` : `Team Rivalry (+${rivAdd})`);
+  }
+
+  if (nat.isGeographic && (!rivalry || !rivalry.label || rivalry.heat <= nat.floor + 2)) {
+    reasons.push(`Natural ${nat.kind === 'metro' ? 'Cross-Town' : nat.kind === 'historic' ? 'Historic' : 'Geographic'} Rivalry (Floor ${nat.floor})`);
+  }
+
+  if (rivalry?.lastOffseasonSummary) {
+    const s = rivalry.lastOffseasonSummary;
+    if (s.reason === 'playoff_rematch_heating_up') {
+      reasons.push(`Playoff Rematch Carryover (${Math.round(s.pairContinuity * 100)}% cores back)`);
+    } else if (s.reason === 'offseason_transaction_spark') {
+      reasons.push(`Offseason Transaction Bad Blood`);
+    } else if (s.reason === 'sharp_cool_roster_rebuild' && s.delta < 0) {
+      reasons.push(`Roster Turnover Cooled Old Beef (${s.delta})`);
+    }
   }
 
   if (homeTeam.div && homeTeam.div === awayTeam.div) {
@@ -668,6 +1048,8 @@ export function applyDisciplineAndDrama(league, game, session) {
   // 2. Process major in-game drama events (fights, scuffles, teammate backup chemistry, leaving the bench)
   const incidents = session.dramaIncidents || [];
   const rivalry = getOrCreateRivalry(league, homeTeam.id, awayTeam.id);
+  const seasonLog = ensureRivalrySeasonLog(rivalry, league.seasonYear || 2026);
+  const natInfo = getNaturalRivalryInfo(homeTeam, awayTeam);
 
   for (const inc of incidents) {
     const p1 = pIndex.get(inc.playerId);
@@ -715,14 +1097,16 @@ export function applyDisciplineAndDrama(league, game, session) {
       const headline = `FIGHT! ${p1.name} (${t1.abbr})${p2 ? ` and ${p2.name} (${t2.abbr})` : ''} exchange blows — ${p1.name} suspended ${susp1} games & fined $${(fine1 / 1000).toFixed(0)}K.${benchNote}`;
       league.news.unshift({ id: nextId('nw'), day: league.currentDay, cat: 'Drama', teamId: t1.id, text: headline });
 
-      // Carry fight into persistent rivalry!
-      rivalry.heat = clamp((rivalry.heat || 12) + 16, 0, 85);
+      // Carry fight into persistent rivalry (even hotter if it exploded in the playoffs!)
+      rivalry.heat = clamp((rivalry.heat || 12) + (isPlayoff ? 20 : 16), 0, 90);
+      if (isPlayoff) seasonLog.playoffIncidents += 2;
+      else seasonLog.regularIncidents += 1;
       rivalry.events.unshift({
         id: nextId('rv'),
         year: league.seasonYear,
         day: league.currentDay,
         type: 'fight',
-        text: `On-court fight between ${p1.name} (${t1.abbr})${p2 ? ` & ${p2.name} (${t2.abbr})` : ''} sparked ejections, suspensions & fines.${benchNote}`,
+        text: `${isPlayoff ? 'Playoff ' : ''}On-court fight between ${p1.name} (${t1.abbr})${p2 ? ` & ${p2.name} (${t2.abbr})` : ''} sparked ejections, suspensions & fines.${benchNote}`,
       });
     }
 
@@ -751,13 +1135,15 @@ export function applyDisciplineAndDrama(league, game, session) {
     }
 
     if (inc.kind === 'scuffle' && p1) {
-      rivalry.heat = clamp((rivalry.heat || 10) + 6, 0, 85);
+      rivalry.heat = clamp((rivalry.heat || 10) + (isPlayoff ? 9 : 6), 0, 90);
+      if (isPlayoff) seasonLog.playoffIncidents += 1;
+      else seasonLog.regularIncidents += 1;
       rivalry.events.unshift({
         id: nextId('rv'),
         year: league.seasonYear,
         day: league.currentDay,
         type: 'scuffle',
-        text: `Heated scuffle involving ${p1.name} (${t1.abbr})${p2 ? ` and ${p2.name} (${t2.abbr})` : ''} forced officials to separate both teams.`,
+        text: `${isPlayoff ? 'Playoff ' : ''}Heated scuffle involving ${p1.name} (${t1.abbr})${p2 ? ` and ${p2.name} (${t2.abbr})` : ''} forced officials to separate both teams.`,
       });
     }
   }
@@ -769,7 +1155,13 @@ export function applyDisciplineAndDrama(league, game, session) {
   const hasScuffle = incidents.some(i => i.kind === 'scuffle');
   const totalTechs = Object.values(session.box?.home || {}).reduce((s, l) => s + (l.techs || 0), 0)
     + Object.values(session.box?.away || {}).reduce((s, l) => s + (l.techs || 0), 0);
+  const totalFlagrantPts = Object.values(session.box?.home || {}).reduce((s, l) => s + (l.flagrantPts || 0), 0)
+    + Object.values(session.box?.away || {}).reduce((s, l) => s + (l.flagrantPts || 0), 0);
   const tag = hasFight ? 'FIGHT' : hasScuffle ? 'SCUFFLE' : session.ot ? `${session.ot}OT` : isPlayoff ? 'PLAYOFF' : diff <= 3 ? 'THRILLER' : peakHeat >= 65 ? 'CHIPPY' : null;
+
+  if (isPlayoff && (totalFlagrantPts >= 1 || totalTechs >= 3)) {
+    seasonLog.playoffIncidents += 1;
+  }
 
   rivalry.recentGames = rivalry.recentGames || [];
   rivalry.recentGames.unshift({
@@ -790,20 +1182,20 @@ export function applyDisciplineAndDrama(league, game, session) {
 
   // Close thriller / playoff war / high-heat game adds persistent rivalry storyline
   if (isPlayoff && diff <= 5) {
-    rivalry.heat = clamp((rivalry.heat || 10) + 5, 0, 85);
+    rivalry.heat = clamp((rivalry.heat || 10) + 5, 0, 90);
     rivalry.events.unshift({
       id: nextId('rv'), year: league.seasonYear, day: league.currentDay, type: 'playoff',
       text: `Nail-biting playoff battle (${awayTeam.abbr} ${session.awayScore}–${session.homeScore} ${homeTeam.abbr}${session.ot ? ` in ${session.ot}OT` : ''}) raised the stakes.`,
     });
   } else if (!hasFight && !hasScuffle && peakHeat >= 68 && totalTechs >= 2) {
-    rivalry.heat = clamp((rivalry.heat || 10) + 4, 0, 85);
+    rivalry.heat = clamp((rivalry.heat || 10) + 4, 0, 90);
     rivalry.events.unshift({
       id: nextId('rv'), year: league.seasonYear, day: league.currentDay, type: 'chippy',
       text: `Chippy contest (${totalTechs} technicals, peak Heat ${peakHeat}) left tempers simmering between ${awayTeam.abbr} & ${homeTeam.abbr}.`,
     });
-  } else if (peakHeat < 35 && !isPlayoff && (rivalry.heat || 0) > 16) {
-    // Quiet non-rivalry game gently cools persistent heat by 1
-    rivalry.heat = Math.max(10, rivalry.heat - 1);
+  } else if (peakHeat < 35 && !isPlayoff && (rivalry.heat || 0) > Math.max(16, natInfo.floor)) {
+    // Quiet non-rivalry game gently cools persistent heat by 1 (never below natural geographic/division floor!)
+    rivalry.heat = Math.max(natInfo.floor, rivalry.heat - 1);
   }
 
   if (rivalry.events.length > 14) rivalry.events.length = 14;

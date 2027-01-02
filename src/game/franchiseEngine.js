@@ -16,7 +16,11 @@ import {
   ensureLeaguePersonalities, revealPlayerTrait, ALL_TRAIT_KEYS,
 } from './personalityEngine.js';
 import { ensureLeagueReferees, progressRefereesOffseason } from './refereeEngine.js';
-import { ensureLeagueRivalries, recordPlayerTeamMove, getOrCreateRivalry } from './heatRivalryEngine.js';
+import {
+  ensureLeagueRivalries, recordPlayerTeamMove, getOrCreateRivalry,
+  captureSeasonCoreSnapshots, recordPlayoffElimination, recordFreeAgencyPoach,
+  recordTradeRivalryImpact, rolloverRivalriesForNewSeason,
+} from './heatRivalryEngine.js';
 import { applyOffseasonWearRecovery } from './injuryEngine.js';
 
 export const TRADE_DEADLINE_DAY = 114;
@@ -481,6 +485,9 @@ export function applyPlayInGameOutcome(league, conf, slotKey, game) {
     pi.seed7 = slot.winnerId;
   } else if (slotKey === 'game8') {
     pi.seed8 = slot.winnerId;
+    recordPlayoffElimination(league, { winnerId: slot.winnerId, loserId: slot.loserId, round: 0, gamesPlayed: 1, isPlayIn: true, conf });
+  } else if (slotKey === 'game910') {
+    recordPlayoffElimination(league, { winnerId: slot.winnerId, loserId: slot.loserId, round: 0, gamesPlayed: 1, isPlayIn: true, conf });
   }
 
   // Unlock the #8 Seed elimination game as soon as both 7v8 and 9v10 are decided
@@ -638,6 +645,17 @@ export function applyPlayoffGameOutcome(league, seriesId, game) {
   else target.lowWins += 1;
   if (target.highWins === 4) target.winnerId = target.highId;
   if (target.lowWins === 4) target.winnerId = target.lowId;
+  if (target.winnerId) {
+    const loserId = target.winnerId === target.highId ? target.lowId : target.highId;
+    recordPlayoffElimination(league, {
+      winnerId: target.winnerId,
+      loserId,
+      round: target.round,
+      gamesPlayed: target.games.length,
+      isPlayIn: false,
+      conf: target.conf,
+    });
+  }
 
   advancePlayoffRoundIfReady(league);
   return true;
@@ -821,18 +839,7 @@ export function executeTrade(league, evalRes, teamAId, teamBId) {
     recordPlayerTeamMove(p, teamBId, teamAId, league.seasonYear);
     p.teamId = teamAId; p.contract.birdYears = 0; p.tradeDemand = false; p.morale = clamp((p.morale ?? 75) + 6, 40, 95);
   });
-  const bigStarsMoved = [...evalRes.outA, ...evalRes.outB].filter(p => p.ovr >= 84);
-  if (bigStarsMoved.length > 0) {
-    const riv = getOrCreateRivalry(league, teamAId, teamBId);
-    riv.heat = clamp((riv.heat || 10) + 10, 0, 85);
-    riv.events.unshift({
-      id: nextId('rv'),
-      year: league.seasonYear,
-      day: league.currentDay,
-      type: 'trade',
-      text: `Blockbuster swap sending ${bigStarsMoved.map(p => p.name).join(' & ')} between ${teamAId} & ${teamBId} ignited revenge-game heat.`,
-    });
-  }
+  recordTradeRivalryImpact(league, teamAId, teamBId, evalRes.outA, evalRes.outB);
   evalRes.picksA.forEach(pk => { pk.ownerTeamId = teamBId; });
   evalRes.picksB.forEach(pk => { pk.ownerTeamId = teamAId; });
 
@@ -1204,6 +1211,8 @@ export function simRemainingDraft(league) {
 }
 
 export function advanceToFreeAgency(league) {
+  // Snapshot each team's core players BEFORE expiring contracts leave in Free Agency!
+  captureSeasonCoreSnapshots(league);
   // Advance contracts by 1 year & release expiring contracts into Free Agency!
   const released = [];
   for (const p of league.players) {
@@ -1278,6 +1287,7 @@ export function offerFreeAgentContract(league, playerId, salary, years) {
     p.contract = { salary: Math.round(salary * 10) / 10, yearsLeft: years, option: null, birdYears: 0 };
     p.morale = 90;
     p.tradeDemand = false;
+    recordFreeAgencyPoach(league, p, teamId);
     autoAssignRotation(league.players.filter(x => x.teamId === teamId));
     league.news.unshift({
       id: nextId('nw'),
@@ -1354,6 +1364,7 @@ export function simFreeAgencyAI(league) {
     const sal = Math.min(fa.askingSalary || CAP.MIN_SALARY, Math.max(CAP.MIN_SALARY, CAP.SALARY_CAP - getTeamPayroll(league.players, pickTeam.id) > 6 ? fa.askingSalary : CAP.MIN_SALARY));
     fa.teamId = pickTeam.id;
     fa.contract = { salary: Math.round(sal * 10) / 10, yearsLeft: randInt(1, fa.age <= 27 ? 3 : 2), option: null, birdYears: 0 };
+    recordFreeAgencyPoach(league, fa, pickTeam.id);
     signed++;
     if (fa.ovr >= 80) {
       league.news.unshift({ id: nextId('nw'), day: league.currentDay, cat: 'Signing', text: `${pickTeam.name} sign free agent ${fa.name} (${fa.ovr} OVR) at $${fa.contract.salary.toFixed(1)}M/yr.` });
@@ -1523,6 +1534,7 @@ export function runProgressionAndStartNextSeason(league) {
   league.seasonYear = newYear;
   league.currentDay = 1;
   league.phase = 'regular';
+  league.lastRivalryRollover = rolloverRivalriesForNewSeason(league, newYear);
   league.schedule = generateBalancedSchedule(league.teams, newYear);
   league.playIn = null;
   league.playoffs = null;

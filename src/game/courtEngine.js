@@ -1787,8 +1787,8 @@ export class CourtEngine {
       const andOneMult = isHardFoul ? 0.10 : 0.62;
       const madeAndOne = Math.random() < finalProb * andOneMult;
       const heatFlagMult = liveHeat >= 80 ? 2.1 : liveHeat >= 60 ? 1.45 : 0.75;
-      const isFlagrant = !madeAndOne && isHardFoul && Math.random() < clamp((0.08 + Math.max(0, defTemp - 55) * 0.0022) * heatFlagMult + (defStanceId === 'message' ? 0.06 : 0), 0.02, 0.30);
-      const isFlagrant2 = isFlagrant && Math.random() < clamp((0.08 + Math.max(0, defTemp - 65) * 0.004) * (liveHeat >= 80 ? 1.9 : liveHeat >= 60 ? 1.1 : 0.5), 0.04, 0.36);
+      const isFlagrant = !madeAndOne && isHardFoul && Math.random() < clamp((0.045 + Math.max(0, defTemp - 55) * 0.0013) * heatFlagMult + (defStanceId === 'message' ? 0.04 : 0), 0.012, 0.20);
+      const isFlagrant2 = isFlagrant && Math.random() < clamp((0.12 + Math.max(0, defTemp - 65) * 0.0065) * (liveHeat >= 80 ? 1.85 : liveHeat >= 60 ? 1.15 : 0.55), 0.06, 0.42);
       const foulType = isFlagrant2 ? 'flagrant2' : isFlagrant ? 'flagrant1' : (isHardFoul ? 'hard' : (isRimShot && Math.random() < 0.38 ? 'blocking' : 'shooting'));
       const ftsCount = isThree ? 3 : 2;
       const defLine = this.session.box[closestDef.side]?.[closestDef.id];

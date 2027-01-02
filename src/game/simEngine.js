@@ -1215,8 +1215,8 @@ export function simPossession(session) {
     const curHeatF = getSessionHeat(session);
     const heatFlagMult = curHeatF >= 80 ? 2.1 : curHeatF >= 60 ? 1.45 : 0.75;
     const isHardFoul = isRim && Math.random() < clamp(0.24 + (teamDefPress - 0.55) * 0.4 + ((defender.attrs.strength - 65) * 0.004) + ((defTemp - 50) * 0.002) + (defStance.hardFoulBonus || 0) + (curHeatF >= 60 ? 0.08 : 0), 0.10, 0.68);
-    const isFlagrant = isHardFoul && Math.random() < clamp((0.035 + Math.max(0, defTemp - 55) * 0.0018) * heatFlagMult + (defStanceId === 'message' ? 0.05 : 0), 0.015, 0.24);
-    const isFlagrant2 = isFlagrant && Math.random() < clamp((0.07 + Math.max(0, defTemp - 65) * 0.004) * (curHeatF >= 80 ? 1.9 : curHeatF >= 60 ? 1.1 : 0.5), 0.04, 0.38);
+    const isFlagrant = isHardFoul && Math.random() < clamp((0.019 + Math.max(0, defTemp - 55) * 0.0010) * heatFlagMult + (defStanceId === 'message' ? 0.032 : 0), 0.008, 0.16);
+    const isFlagrant2 = isFlagrant && Math.random() < clamp((0.12 + Math.max(0, defTemp - 65) * 0.0065) * (curHeatF >= 80 ? 1.85 : curHeatF >= 60 ? 1.15 : 0.55), 0.06, 0.42);
     const madeAndOne = !isFlagrant && Math.random() < (makeProb * (isHardFoul ? 0.12 : 0.58));
     const ftPct = calcFtPct(shooter.attrs.ft, sLine.stamina);
     if (dLine.pf >= 6) logPbp(session, defSide, `${defender.name} fouls out (6 PF)!`, 'foul');
