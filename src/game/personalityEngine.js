@@ -596,7 +596,8 @@ export function computeTeamCulture(team, roster = []) {
     - roleFriction
     - compFriction
     - Math.max(0, (avgTemp - 56) * 0.16)
-    - demandPenalty;
+    - demandPenalty
+    + (team.chemistryCarry || 0);
 
   const chemistry = clamp(Math.round(rawChem), 25, 99);
   const coachStickiness = clamp(0.75 + (avgCoachability - 60) * 0.0085 + (leadershipAura * 0.012), 0.65, 1.32);
@@ -773,6 +774,10 @@ export function runDailyPersonalityPulse(league, day) {
   }
 
   for (const t of league.teams) {
+    if (typeof t.chemistryCarry === 'number' && Math.abs(t.chemistryCarry) > 0.05 && day % 7 === 0) {
+      t.chemistryCarry = Math.round(t.chemistryCarry * 0.85 * 10) / 10;
+      if (Math.abs(t.chemistryCarry) < 0.2) t.chemistryCarry = 0;
+    }
     const roster = teamRosterMap.get(t.id) || [];
     const culture = computeTeamCulture(t, roster);
     t.chemistry = culture.chemistry;

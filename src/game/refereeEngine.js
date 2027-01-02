@@ -527,7 +527,7 @@ export function tickCrewHeat(crew, delta = 0, extraCool = 0) {
     crew.heat = clamp(crew.heat + delta, 0, 100);
   } else {
     // Natural cooling between possessions (faster with high crewGameControl; weak crews let heat linger)
-    const cool = Math.max(0.02, 0.06 + (crew.crewGameControl / 100) * 0.24 + extraCool);
+    const cool = Math.max(0.02, 0.02 + (crew.crewGameControl / 100) * 0.08 + extraCool);
     crew.heat = Math.max(0, crew.heat - cool);
   }
   if (crew.heat > (crew.peakHeat || 0)) crew.peakHeat = crew.heat;

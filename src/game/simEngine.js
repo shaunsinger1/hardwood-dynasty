@@ -106,7 +106,9 @@ export function createGameSession({ game, homeTeam, awayTeam, allPlayers, refere
   const awayFive = pickInitialFive(awayRoster);
 
   const homeCulture = computeTeamCulture(homeTeam, homeRoster);
+  homeCulture.initialChemistry = homeCulture.chemistry;
   const awayCulture = computeTeamCulture(awayTeam, awayRoster);
+  awayCulture.initialChemistry = awayCulture.chemistry;
   const isPlayoff = game?.type === 'playoff' || game?.type === 'playin';
   const seriesGameNum = game?.seriesGameNum || 1;
   const refMap = Array.isArray(referees) ? new Map(referees.map(r => [r.id, r])) : null;
@@ -711,6 +713,28 @@ export function simPossession(session) {
 
     return false;
   };
+
+  // Arguing technical check at ANY Heat level on a random on-court player
+  const preTechHeat = getSessionHeat(session);
+  if (allTenPlayers.length > 0) {
+    const randActor = pick(allTenPlayers);
+    const isOffActor = offPlayers.includes(randActor);
+    const randSide = isOffActor ? offSide : defSide;
+    const randOppSide = isOffActor ? defSide : offSide;
+    const randOppPool = isOffActor ? defPlayers : offPlayers;
+    const randOpp = randOppPool.length ? pick(randOppPool) : (isOffActor ? defender : shooter);
+    const randTemp = ensurePlayerPersonality(randActor).temperament ?? 50;
+    const crewTechThreshold = session.crew?.crewTechThreshold ?? 55;
+    const actorStance = isOffActor ? offStance : defStance;
+    const argueOdds = 0.0022
+      * Math.pow(randTemp / 50, 2)
+      * clamp(1.6 - crewTechThreshold * 0.011, 0.6, 1.4)
+      * (1 + preTechHeat / 100)
+      * (actorStance?.techRiskMult ?? 1.0);
+    if (Math.random() < argueOdds) {
+      executeEscalation({ kind: 'tech', heatDelta: 5 }, randActor, randSide, randOpp, randOppSide);
+    }
+  }
 
   // Escalation ladder ambient check on chippy possessions (Heat >= 40)
   const liveHeat = getSessionHeat(session);
@@ -1954,9 +1978,15 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
     const learnRate = session.teamCulture?.[side]?.schemeLearningRate ?? 1.0;
     const curFam = typeof tm.schemeFamiliarity === 'number' ? tm.schemeFamiliarity : 68;
     tm.schemeFamiliarity = clamp(Math.round((curFam + 0.85 * learnRate) * 10) / 10, 20, 100);
-    if (session.teamCulture?.[side]?.chemistry) {
-      tm.chemistry = session.teamCulture[side].chemistry;
+    const tc = session.teamCulture?.[side];
+    if (tc && typeof tc.chemistry === 'number' && typeof tc.initialChemistry === 'number') {
+      const liveChemDelta = Math.round((tc.chemistry - tc.initialChemistry) * 10) / 10;
+      if (Math.abs(liveChemDelta) > 0.05) {
+        tm.chemistryCarry = clamp(Math.round(((tm.chemistryCarry || 0) + liveChemDelta) * 10) / 10, -12, 12);
+      }
     }
+    const rosterNow = league.players.filter(p => p.teamId === tm.id);
+    tm.chemistry = computeTeamCulture(tm, rosterNow).chemistry;
   }
 
   // Tick down existing injuries/knocks, suspensions, update fatigue, and run Step 2 realistic injury checks

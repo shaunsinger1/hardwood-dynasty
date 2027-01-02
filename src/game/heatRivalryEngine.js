@@ -742,8 +742,10 @@ export function applyDisciplineAndDrama(league, game, session) {
         }
       }
       if (backedUp >= 2 && hungDry === 0) {
+        t1.chemistryCarry = clamp((t1.chemistryCarry || 0) + 2, -12, 12);
         t1.chemistry = clamp((t1.chemistry ?? 75) + 2, 25, 99);
       } else if (hungDry > 0) {
+        t1.chemistryCarry = clamp((t1.chemistryCarry || 0) - 2, -12, 12);
         t1.chemistry = clamp((t1.chemistry ?? 75) - 2, 25, 99);
       }
     }
