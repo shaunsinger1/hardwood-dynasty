@@ -848,25 +848,40 @@ export class CourtRenderer3D {
     waistband.position.y = 3.12;
     body.add(waistband);
 
-    // Articulated Legs: facing +Z with +Y up -> anatomical LEFT is +X, anatomical RIGHT is -X!
+    // True 2-Segment Articulated Legs (Hip -> Thigh -> Knee -> Shin + Sneaker)
+    // Facing +Z with +Y up -> anatomical LEFT is +X, anatomical RIGHT is -X!
     const makeLeg = (sideSign) => {
       const hip = new THREE.Group();
       hip.position.set(sideSign * 0.24, 2.38, 0);
       const legMat = app.legSleeve === 'both' ? sleeveMat : skinMat;
-      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.17, 1.25, 10), shortsMat);
-      upper.position.y = -0.52;
+
+      // Upper thigh (shorts leg)
+      const thighLen = 1.12;
+      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.17, thighLen, 10), shortsMat);
+      upper.position.y = -thighLen * 0.5;
       hip.add(upper);
 
-      const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.12, 1.35, 10), legMat);
-      lower.position.y = -1.56;
+      // Articulated Knee pivot
+      const knee = new THREE.Group();
+      knee.position.set(0, -thighLen, 0);
+      const kneeCap = new THREE.Mesh(new THREE.SphereGeometry(0.155, 8, 8), legMat);
+      knee.add(kneeCap);
+
+      // Lower shin + calf
+      const shinLen = 1.14;
+      const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.115, shinLen, 10), legMat);
+      lower.position.y = -shinLen * 0.5;
       lower.castShadow = true;
-      hip.add(lower);
+      knee.add(lower);
 
-      const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.26, 0.68), shoeMat);
-      shoe.position.set(0, -2.24, 0.14);
+      // Basketball sneaker
+      const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.25, 0.68), shoeMat);
+      shoe.position.set(0, -shinLen - 0.04, 0.15);
       shoe.castShadow = true;
-      hip.add(shoe);
+      knee.add(shoe);
 
+      hip.add(knee);
+      hip.knee = knee;
       body.add(hip);
       return hip;
     };
@@ -1040,10 +1055,13 @@ export class CourtRenderer3D {
 
       // Cleanly reset all procedural joint transforms each frame so no pose leaks between moves
       rig.body.position.set(0, 0, 0);
+      rig.body.rotation.order = 'YXZ';
       rig.body.rotation.set(0, baseYaw, 0);
       rig.headGroup.rotation.set(0, 0, 0);
       rig.leftLeg.rotation.set(0, 0, 0);
       rig.rightLeg.rotation.set(0, 0, 0);
+      if (rig.leftLeg.knee) rig.leftLeg.knee.rotation.set(0, 0, 0);
+      if (rig.rightLeg.knee) rig.rightLeg.knee.rotation.set(0, 0, 0);
       rig.leftArm.shoulder.rotation.set(0, 0, 0);
       rig.leftArm.elbow.rotation.set(0, 0, 0);
       rig.rightArm.shoulder.rotation.set(0, 0, 0);
@@ -1052,43 +1070,99 @@ export class CourtRenderer3D {
       // Ground rings stay glued to hardwood floor even when player jumps!
       rig.ctrlRing.position.y = -pos.y + 0.07;
       rig.hotRing.position.y = -pos.y + 0.055;
-      rig.ctrlRing.visible = e.id === engine.controlledId;
+      rig.ctrlRing.visible = engine.userSide !== 'spectate' && e.id === engine.controlledId;
       const line = engine.session?.box?.[e.side]?.[e.id];
       rig.hotRing.visible = (line?.hotStreak ?? 0) >= 3;
 
       // Procedural limb animations
+      const nowSec = performance.now() * 0.001;
       const spd = Math.hypot(e.vx || 0, e.vy || 0);
-      const runSwing = spd > 0.9 ? Math.sin(e.runPhase || 0) * Math.min(0.52, spd * 0.036) : 0;
+      const runPhase = e.runPhase || 0;
+      const runSwing = spd > 1.1 ? Math.sin(runPhase) * Math.min(0.62, spd * 0.040) : 0;
       const hasBall = engine.ball?.state === 'held' && engine.ball?.holderId === e.id;
-      const isShooting = hasBall && engine.shotMeter?.active;
       const anim = e.anim && e.anim.duration > 0 ? e.anim : null;
       const animType = anim?.type || null;
-      const isDunk = animType === 'dunk' || animType === 'layup';
+      const isShotRelease = animType === 'jumper' || animType === 'floater' || animType === 'post_hook' || animType === 'fadeaway';
+      const isShooting = (hasBall && engine.shotMeter?.active) || isShotRelease;
+      const isDunk = animType === 'dunk' || animType === 'layup' || animType === 'reverse_layup';
+      const isPass = animType === 'pass';
       const isBlock = animType === 'block';
       const isSteal = animType === 'steal';
       const isJump = e.z > 0.35;
+      const isOffense = e.side === engine.possession;
 
-      // Base stance crouch & athletic running legs (may be overridden by full-body move choreography below)
-      const crouch = (e.isDefStance || e.isPosting) && !isJump ? 0.32 : 0;
-      rig.body.position.y = -crouch;
-      rig.body.rotation.x = spd > 2 ? 0.1 : crouch > 0 ? 0.14 : 0;
+      // Subtle living athletic rhythm bounce when ready on the floor (eliminates frozen statue look!)
+      const readyBounce = !isJump && spd <= 1.2 ? Math.sin(nowSec * 4.2 + (e.slot || 0) * 1.7) * 0.035 : 0;
 
-      // Legs (reflects true Left-Leg, Right-Leg, or Two-Foot takeoff mechanics!)
+      // Articulated Bent-Knee Athletic Base Posture & Running Stride
       if (isJump) {
         const takeoff = e.activeTakeoffLeg || 'left';
-        if (takeoff === 'left') {
-          rig.leftLeg.rotation.x = 0.24;   // left plant leg extended trailing
-          rig.rightLeg.rotation.x = -0.52; // right knee driven high
-        } else if (takeoff === 'right') {
-          rig.rightLeg.rotation.x = 0.24;  // right plant leg extended trailing
-          rig.leftLeg.rotation.x = -0.52;  // left knee driven high
+        rig.body.rotation.x = isDunk ? 0.22 : -0.04;
+        if (isDunk) {
+          if (takeoff === 'left') {
+            rig.leftLeg.rotation.x = 0.22;
+            if (rig.leftLeg.knee) rig.leftLeg.knee.rotation.x = 0.28;
+            rig.rightLeg.rotation.x = -0.82;
+            if (rig.rightLeg.knee) rig.rightLeg.knee.rotation.x = 1.12;
+          } else if (takeoff === 'right') {
+            rig.rightLeg.rotation.x = 0.22;
+            if (rig.rightLeg.knee) rig.rightLeg.knee.rotation.x = 0.28;
+            rig.leftLeg.rotation.x = -0.82;
+            if (rig.leftLeg.knee) rig.leftLeg.knee.rotation.x = 1.12;
+          } else {
+            rig.leftLeg.rotation.x = -0.35;
+            rig.rightLeg.rotation.x = -0.35;
+            if (rig.leftLeg.knee) rig.leftLeg.knee.rotation.x = 0.68;
+            if (rig.rightLeg.knee) rig.rightLeg.knee.rotation.x = 0.68;
+          }
         } else {
-          rig.leftLeg.rotation.x = -0.18;  // explosive two-foot power gather
-          rig.rightLeg.rotation.x = -0.18;
+          // Clean athletic vertical jump-shot / contest legs with natural slight knee tuck
+          rig.leftLeg.rotation.x = -0.16;
+          rig.rightLeg.rotation.x = -0.22;
+          if (rig.leftLeg.knee) rig.leftLeg.knee.rotation.x = 0.34;
+          if (rig.rightLeg.knee) rig.rightLeg.knee.rotation.x = 0.40;
         }
+      } else if (e.isDefStance) {
+        // Real NBA low bent-knee defensive slide stance!
+        const slidePulse = spd > 1.2 ? Math.sin(runPhase * 1.1) * 0.14 : 0;
+        rig.body.position.y = -0.32 + readyBounce;
+        rig.body.rotation.x = 0.22;
+        rig.leftLeg.rotation.x = -0.56 + slidePulse;
+        rig.leftLeg.rotation.z = 0.20;
+        if (rig.leftLeg.knee) rig.leftLeg.knee.rotation.x = 0.96;
+        rig.rightLeg.rotation.x = -0.56 - slidePulse;
+        rig.rightLeg.rotation.z = -0.20;
+        if (rig.rightLeg.knee) rig.rightLeg.knee.rotation.x = 0.96;
+      } else if (e.isPosting) {
+        // Wide low post-seal base!
+        rig.body.position.y = -0.35;
+        rig.body.rotation.x = 0.25;
+        rig.leftLeg.rotation.x = -0.60;
+        rig.leftLeg.rotation.z = 0.24;
+        if (rig.leftLeg.knee) rig.leftLeg.knee.rotation.x = 1.02;
+        rig.rightLeg.rotation.x = -0.60;
+        rig.rightLeg.rotation.z = -0.24;
+        if (rig.rightLeg.knee) rig.rightLeg.knee.rotation.x = 1.02;
+      } else if (spd > 1.2) {
+        // Compact, natural NBA running stride (controlled knee lift & heel recovery, never splits!)
+        const strideBob = Math.abs(Math.cos(runPhase)) * 0.09;
+        rig.body.position.y = -0.11 + strideBob;
+        rig.body.rotation.x = clamp(0.10 + spd * 0.008, 0.12, 0.22);
+        const legSwing = runSwing * 0.72;
+        rig.leftLeg.rotation.x = -0.14 + legSwing;
+        rig.rightLeg.rotation.x = -0.14 - legSwing;
+        if (rig.leftLeg.knee) rig.leftLeg.knee.rotation.x = 0.26 + Math.max(0, legSwing) * 0.72;
+        if (rig.rightLeg.knee) rig.rightLeg.knee.rotation.x = 0.26 + Math.max(0, -legSwing) * 0.72;
       } else {
-        rig.leftLeg.rotation.x = runSwing;
-        rig.rightLeg.rotation.x = -runSwing;
+        // Living bent-knee athletic ready stance (NEVER ramrod-straight peg legs!)
+        rig.body.position.y = -0.14 + readyBounce;
+        rig.body.rotation.x = 0.10;
+        rig.leftLeg.rotation.x = -0.30;
+        rig.leftLeg.rotation.z = 0.10;
+        if (rig.leftLeg.knee) rig.leftLeg.knee.rotation.x = 0.56;
+        rig.rightLeg.rotation.x = -0.30;
+        rig.rightLeg.rotation.z = -0.10;
+        if (rig.rightLeg.knee) rig.rightLeg.knee.rotation.x = 0.56;
       }
 
       // Full-body move choreography helper:
@@ -1096,7 +1170,7 @@ export class CourtRenderer3D {
       // For arm on side sX: shoulder.x < 0 swings forward/up; shoulder.y = -sX*(+) swings forward arm ACROSS midline;
       // shoulder.z = +sX*(+) abducts hanging arm outward; body.rotation.z = -sX*(+) leans torso toward sX.
       const isFullBodyMove = Boolean(
-        anim && !isShooting && !isDunk && !isBlock && !isSteal && (
+        anim && !isShooting && !isDunk && !isBlock && !isSteal && !isPass && (
           animType === 'crossover' || animType === 'between_legs' || animType === 'behind_back'
           || animType === 'spin' || animType === 'in_and_out' || animType === 'hesitation'
           || animType === 'shammgod' || animType === 'snatch_back' || animType === 'stutter_step'
@@ -1107,31 +1181,45 @@ export class CourtRenderer3D {
 
       if (isShooting || isDunk) {
         const shootLeft = e.activeShootHand === 'left';
+        const shotT = anim ? clamp(1 - anim.timer / anim.duration, 0, 1) : 0.45;
+        const follow = isShotRelease ? Math.min(1, shotT * 2.2) : 0.35;
         if (shootLeft) {
-          rig.leftArm.shoulder.rotation.x = -2.72;
-          rig.leftArm.shoulder.rotation.z = -0.12;
-          rig.leftArm.elbow.rotation.x = -0.32;
-          rig.rightArm.shoulder.rotation.x = -2.18;
+          rig.leftArm.shoulder.rotation.x = -2.42 - follow * 0.46;
+          rig.leftArm.shoulder.rotation.z = -0.10;
+          rig.leftArm.elbow.rotation.x = -0.62 + follow * 0.50;
+          rig.rightArm.shoulder.rotation.x = -2.08 - follow * 0.18;
           rig.rightArm.shoulder.rotation.z = 0.22;
-          rig.rightArm.elbow.rotation.x = -0.52;
+          rig.rightArm.elbow.rotation.x = -0.58;
         } else {
-          rig.rightArm.shoulder.rotation.x = -2.72;
-          rig.rightArm.shoulder.rotation.z = 0.12;
-          rig.rightArm.elbow.rotation.x = -0.32;
-          rig.leftArm.shoulder.rotation.x = -2.18;
+          rig.rightArm.shoulder.rotation.x = -2.42 - follow * 0.46;
+          rig.rightArm.shoulder.rotation.z = 0.10;
+          rig.rightArm.elbow.rotation.x = -0.62 + follow * 0.50;
+          rig.leftArm.shoulder.rotation.x = -2.08 - follow * 0.18;
           rig.leftArm.shoulder.rotation.z = -0.22;
-          rig.leftArm.elbow.rotation.x = -0.52;
+          rig.leftArm.elbow.rotation.x = -0.58;
         }
+      } else if (isPass) {
+        const pBell = Math.sin(clamp(1 - anim.timer / anim.duration, 0, 1) * Math.PI);
+        rig.body.rotation.x = 0.22 * pBell + 0.10;
+        rig.leftArm.shoulder.rotation.x = -0.75 - 0.85 * pBell;
+        rig.leftArm.shoulder.rotation.z = -0.14 + 0.26 * pBell;
+        rig.leftArm.elbow.rotation.x = -0.95 + 0.72 * pBell;
+        rig.rightArm.shoulder.rotation.x = -0.75 - 0.85 * pBell;
+        rig.rightArm.shoulder.rotation.z = 0.14 - 0.26 * pBell;
+        rig.rightArm.elbow.rotation.x = -0.95 + 0.72 * pBell;
       } else if (isBlock) {
         const highLeft = e.activeContestHand === 'left';
-        rig.leftArm.shoulder.rotation.x = highLeft ? -2.95 : -2.35;
-        rig.rightArm.shoulder.rotation.x = highLeft ? -2.35 : -2.95;
+        rig.leftArm.shoulder.rotation.x = highLeft ? -2.95 : -2.25;
+        rig.leftArm.elbow.rotation.x = highLeft ? -0.12 : -0.45;
+        rig.rightArm.shoulder.rotation.x = highLeft ? -2.25 : -2.95;
+        rig.rightArm.elbow.rotation.x = highLeft ? -0.45 : -0.12;
       } else if (isSteal) {
         rig.rightArm.shoulder.rotation.x = -1.45;
         rig.rightArm.shoulder.rotation.y = 0.35;
         rig.rightArm.elbow.rotation.x = -0.25;
-        rig.leftArm.shoulder.rotation.x = -0.55;
-        rig.leftArm.shoulder.rotation.z = 0.32;
+        rig.leftArm.shoulder.rotation.x = -0.75;
+        rig.leftArm.elbow.rotation.x = -0.95;
+        rig.leftArm.shoulder.rotation.z = 0.24;
       } else if (isFullBodyMove) {
         const t = clamp(1 - anim.timer / anim.duration, 0, 1);
         const bell = Math.sin(t * Math.PI);
@@ -1519,21 +1607,39 @@ export class CourtRenderer3D {
           }
         }
       } else if (e.isDefStance) {
-        // Wide active hands on defense (shading shooter's strong side)
-        rig.leftArm.shoulder.rotation.x = -0.85;
-        rig.leftArm.shoulder.rotation.z = 0.72;
-        rig.leftArm.elbow.rotation.x = -0.55;
-        rig.rightArm.shoulder.rotation.x = -0.85;
-        rig.rightArm.shoulder.rotation.z = -0.72;
-        rig.rightArm.elbow.rotation.x = -0.55;
+        // Authentic NBA lockdown stance: bent elbows, one hand high contesting shot pocket, one hand active in ball lane (NO T-pose!)
+        const activeWave = Math.sin(nowSec * 6.5 + (e.slot || 0)) * 0.08;
+        rig.leftArm.shoulder.rotation.x = -1.12 + activeWave;
+        rig.leftArm.shoulder.rotation.z = 0.34;
+        rig.leftArm.elbow.rotation.x = -1.08;
+        rig.rightArm.shoulder.rotation.x = -0.82 - activeWave;
+        rig.rightArm.shoulder.rotation.z = -0.38;
+        rig.rightArm.elbow.rotation.x = -1.16;
+      } else if (spd <= 1.2 && isOffense) {
+        // Off-ball catch-and-shoot ready stance: hands up & open at chest waiting for the pass!
+        rig.leftArm.shoulder.rotation.x = -0.78;
+        rig.leftArm.shoulder.rotation.z = -0.14;
+        rig.leftArm.elbow.rotation.x = -1.18;
+        rig.rightArm.shoulder.rotation.x = -0.78;
+        rig.rightArm.shoulder.rotation.z = 0.14;
+        rig.rightArm.elbow.rotation.x = -1.18;
+      } else if (spd <= 1.2) {
+        // Off-ball help-defense ready posture (arms bent & alert in passing lanes)
+        rig.leftArm.shoulder.rotation.x = -0.64;
+        rig.leftArm.shoulder.rotation.z = 0.28;
+        rig.leftArm.elbow.rotation.x = -1.05;
+        rig.rightArm.shoulder.rotation.x = -0.64;
+        rig.rightArm.shoulder.rotation.z = -0.28;
+        rig.rightArm.elbow.rotation.x = -1.05;
       } else {
-        // Natural athletic running arm swing
-        rig.leftArm.shoulder.rotation.x = -runSwing * 0.85;
+        // Athletic bent-elbow running / sprinting arm pump (hands stay hip-to-chest height, never overhead!)
+        const armSwing = runSwing * 0.65;
+        rig.leftArm.shoulder.rotation.x = -0.10 - armSwing;
         rig.leftArm.shoulder.rotation.z = 0.14;
-        rig.leftArm.elbow.rotation.x = -0.45;
-        rig.rightArm.shoulder.rotation.x = runSwing * 0.85;
+        rig.leftArm.elbow.rotation.x = -0.82 - Math.max(0, -armSwing) * 0.25;
+        rig.rightArm.shoulder.rotation.x = -0.10 + armSwing;
         rig.rightArm.shoulder.rotation.z = -0.14;
-        rig.rightArm.elbow.rotation.x = -0.45;
+        rig.rightArm.elbow.rotation.x = -0.82 - Math.max(0, armSwing) * 0.25;
       }
     }
 

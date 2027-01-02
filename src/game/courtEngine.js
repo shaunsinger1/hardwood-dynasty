@@ -1550,9 +1550,6 @@ export class CourtEngine {
       limbFinishMod += rimBio.finishBonus;
       limbBlockMult = rimBio.blockRiskMult;
       if (shooter.vz > 0) shooter.vz *= rimBio.vertScale;
-      if (rimBio.isShielded && rimBio.finishHand !== shooterLimbs.dominantHand && Math.random() < 0.55) {
-        this.addFloat(shooter.x, shooter.y - 2.6, `${rimBio.finishHand.toUpperCase()} HAND!`, '#38bdf8', 0.9);
-      }
     } else {
       shooter.activeShootHand = shooterLimbs.dominantHand;
       shooter.activeTakeoffLeg = shooterLimbs.jumpFoot;
@@ -1574,6 +1571,14 @@ export class CourtEngine {
     const defContestBio = evaluateDefensiveContestBiomech(contestDef, shooter, shooter.activeShootHand);
     if (contestDef) contestDef.activeContestHand = defContestBio.contestHand;
 
+    // Reactive nearby AI defender leaps to contest/swat as the shooter rises!
+    if (contestDef && contestDef.id !== this.controlledId && contestDef.z <= 0.1 && contestDefD < 5.4) {
+      const contestChance = clamp(0.54 + ((contestDef.player.attrs.defIQ ?? 68) - 60) * 0.009 + (d < 9 ? 0.14 : 0), 0.38, 0.90);
+      if (Math.random() < contestChance) {
+        this.executeAIContestJump(contestDef, shooter);
+      }
+    }
+
     const fatigueMod = line ? (line.stamina - 85) * 0.0014 : 0;
     const contestPen = contest * 0.21 * contestResist * defContestBio.contestMult;
     let finalProb = clamp(baseProb + typeBonus + spaceBonus + dkBonus + limbFinishMod + timingMod + userBoost + fatigueMod - contestPen + (guaranteedBoost ? 0.18 : 0), 0.05, guaranteedBoost && contest < 0.7 ? 0.96 : 0.94);
@@ -1583,8 +1588,9 @@ export class CourtEngine {
     if (!isThree && d < 14 && shotType !== 'floater') {
       const blkMult = (shotType === 'post_hook' ? 0.55 : 1.0) * limbBlockMult;
       for (const def of defList) {
-        if (dist(shooter.x, shooter.y, def.x, def.y) < 3.4 && def.z > 0.7) {
-          if (Math.random() < (0.24 + (def.player.attrs.block / 100) * 0.22) * blkMult) {
+        if (dist(shooter.x, shooter.y, def.x, def.y) < 3.6 && def.z > 0.2) {
+          const blkBase = def.z > 0.7 ? 0.16 : 0.10;
+          if (Math.random() < (blkBase + (def.player.attrs.block / 100) * 0.16) * blkMult) {
             blockedBy = def;
             break;
           }
@@ -1827,7 +1833,33 @@ export class CourtEngine {
     }
 
     const made = Math.random() < finalProb;
-    const dur = shotType === 'dunk' ? clamp(0.24 + d * 0.015, 0.22, 0.45) : clamp(0.45 + d * 0.024, 0.42, 1.08);
+    const isRimFinish = shotType === 'dunk' || shotType === 'layup' || shotType === 'reverse_layup';
+    const dur = shotType === 'dunk'
+      ? clamp(0.24 + d * 0.015, 0.22, 0.40)
+      : isRimFinish
+        ? clamp(0.34 + d * 0.018, 0.30, 0.54)
+        : clamp(0.46 + d * 0.022, 0.44, 0.96);
+
+    // Square shooter toward rim, elevate into a real jump shot / layup / dunk, and hold follow-through!
+    shooter.facing = Math.atan2(hy - shooter.y, hx - shooter.x);
+    shooter.anim = {
+      type: shotType || 'jumper',
+      timer: isRimFinish ? 0.54 : 0.62,
+      duration: isRimFinish ? 0.54 : 0.62,
+      startFacing: shooter.facing,
+    };
+    const vertBoost = ((shooter.player.attrs.vert ?? 72) - 60) * 0.06;
+    if (shooter.z < 0.4) {
+      shooter.z = 0.25;
+      shooter.vz = shotType === 'dunk' ? (13.8 + vertBoost) : isRimFinish ? (11.8 + vertBoost * 0.8) : (9.8 + vertBoost * 0.55);
+    }
+    // Reactive nearby AI defender leaps to contest the release!
+    if (closestDef && closestDef.id !== this.controlledId && closestDef.z <= 0.1 && dist(closestDef.x, closestDef.y, shooter.x, shooter.y) < 5.6) {
+      if (Math.random() < clamp(0.55 + ((closestDef.player.attrs.defIQ ?? 68) - 60) * 0.008, 0.35, 0.88)) {
+        this.executeAIContestJump(closestDef, shooter);
+      }
+    }
+
     this.ball.state = 'shot';
     this.ball.holderId = null;
     this.ball.shotInfo = {
@@ -1850,9 +1882,6 @@ export class CourtEngine {
     };
     this.ball.trail = [];
     this.screenActive = null;
-    if (d < 4.8 && shooter.player.attrs.vert >= 74 && shotType !== 'dunk') {
-      shooter.z = 1.4; shooter.vz = 8;
-    }
   }
 
   recordShotCoord(shooter, zone, made, pts) {
@@ -2051,6 +2080,8 @@ export class CourtEngine {
       ? { passHand: from.dribbleHand || 'right', deflectRiskMult: 1.0, speedMult: 1.0 }
       : evaluatePassLimbAngle(from, to, opps);
     from.activePassHand = passBio.passHand;
+    from.facing = Math.atan2(to.y - from.y, to.x - from.x);
+    from.anim = { type: 'pass', timer: 0.28, duration: 0.28, startFacing: from.facing };
     this.ball.state = 'pass';
     this.ball.holderId = null;
     this.ball.passFromId = from.id;
@@ -2061,12 +2092,15 @@ export class CourtEngine {
     this.ball.passSpeedMult = passBio.speedMult;
     this.ball.isDriveAndKick = !isInbound && fromPaint && toPerim;
     this.ball.isInboundPass = !!isInbound;
+    this.ball.passCheckedIds = new Set();
     this.lastPasserId = from.id;
     this.assistTimer = 3.2;
     if (!isInbound && this.tactics) {
       this.tactics.passesThisPoss = (this.tactics.passesThisPoss || 0) + 1;
     }
     to.catchShootTimer = isInbound ? 0 : 1.25;
+    to.holdTimer = 0;
+    to.driveCommitTimer = 0;
     this.shotMeter.active = false;
     sfx.pass();
   }
@@ -3608,24 +3642,68 @@ export class CourtEngine {
       e.x = clamp(e.x + e.vx * dt, minX, maxX);
       e.y = clamp(e.y + e.vy * dt, minY, maxY);
       const spd = Math.hypot(e.vx, e.vy);
+      const isShotOrPassAnim = Boolean(
+        e.anim && e.anim.timer > 0 && (
+          e.anim.type === 'jumper' || e.anim.type === 'layup' || e.anim.type === 'dunk'
+          || e.anim.type === 'reverse_layup' || e.anim.type === 'floater'
+          || e.anim.type === 'post_hook' || e.anim.type === 'fadeaway' || e.anim.type === 'pass'
+        )
+      );
       const lockMoveFacing = Boolean(
         e.anim && e.anim.timer > 0 && typeof e.anim.startFacing === 'number'
-        && (DRIBBLE_MOVES[e.anim.type] || e.anim.type === 'pump_fake' || e.anim.type === 'pivot_drag')
+        && (DRIBBLE_MOVES[e.anim.type] || e.anim.type === 'pump_fake' || e.anim.type === 'pivot_drag' || isShotOrPassAnim)
       );
+      let targetFacing = e.facing;
       if (e.isPosting) {
-        e.facing = this.attackRight(e.side) ? Math.PI : 0;
+        targetFacing = this.attackRight(e.side) ? Math.PI : 0;
         e.runPhase = spd > 0.8 ? (e.runPhase || 0) + spd * dt * 0.35 : 0;
-      } else if (e.isDefStance) {
-        e.facing = Math.atan2(this.ball.y - e.y, this.ball.x - e.x);
-        e.runPhase = spd > 0.8 ? (e.runPhase || 0) + spd * dt * 0.48 : 0;
       } else if (lockMoveFacing) {
-        e.facing = e.anim.startFacing;
+        targetFacing = e.anim.startFacing;
         e.runPhase = spd > 1.2 ? (e.runPhase || 0) + spd * dt * 0.32 : 0;
-      } else if (spd > 1.2) {
-        e.facing = Math.atan2(e.vy, e.vx);
-        e.runPhase = (e.runPhase || 0) + spd * dt * 0.42;
+      } else if (e.side !== this.possession) {
+        // NBA Defense: always maintain Ball-You-Man vision triangle!
+        const toBallX = this.ball.x - e.x;
+        const toBallY = this.ball.y - e.y;
+        const toBallLen = Math.hypot(toBallX, toBallY) || 1;
+        if (e.isDefStance || toBallLen < 9.0) {
+          targetFacing = Math.atan2(toBallY, toBallX);
+        } else {
+          const oppMates = this.getTeamEntities(this.possession);
+          const myMark = oppMates.find(o => o.slot === e.slot) || oppMates[0];
+          if (myMark) {
+            const toMarkX = myMark.x - e.x;
+            const toMarkY = myMark.y - e.y;
+            const toMarkLen = Math.hypot(toMarkX, toMarkY) || 1;
+            const bx = (toBallX / toBallLen) * 0.65 + (toMarkX / toMarkLen) * 0.35;
+            const by = (toBallY / toBallLen) * 0.65 + (toMarkY / toMarkLen) * 0.35;
+            targetFacing = Math.atan2(by, bx);
+          } else {
+            targetFacing = Math.atan2(toBallY, toBallX);
+          }
+        }
+        e.runPhase = spd > 0.8 ? (e.runPhase || 0) + spd * dt * (e.isDefStance ? 0.48 : 0.42) : 0;
+      } else if (this.ball.holderId === e.id) {
+        // Ball handler: face the attacking basket when probing, or sprint vector when driving hard
+        const hx = this.attackRight(e.side) ? COURT_DIMS.HOOP_X_RIGHT : COURT_DIMS.HOOP_X_LEFT;
+        const hy = COURT_DIMS.HOOP_Y;
+        targetFacing = spd > 4.2 ? Math.atan2(e.vy, e.vx) : Math.atan2(hy - e.y, hx - e.x);
+        e.runPhase = spd > 1.0 ? (e.runPhase || 0) + spd * dt * 0.42 : 0;
       } else {
-        e.runPhase = 0;
+        // Off-ball offense: face velocity when sprinting into a cut, otherwise square eyes & chest to the ball!
+        targetFacing = spd > 3.6
+          ? Math.atan2(e.vy, e.vx)
+          : Math.atan2(this.ball.y - e.y, this.ball.x - e.x);
+        e.runPhase = spd > 0.9 ? (e.runPhase || 0) + spd * dt * 0.42 : 0;
+      }
+      if (typeof targetFacing === 'number' && Number.isFinite(targetFacing)) {
+        if (lockMoveFacing) {
+          e.facing = targetFacing;
+        } else {
+          let diff = targetFacing - (e.facing || 0);
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          e.facing = (e.facing || 0) + diff * Math.min(1, dt * 12.0);
+        }
       }
     }
 
@@ -3653,54 +3731,54 @@ export class CourtEngine {
             const scr = a.id === this.screenActive.screenerId ? a : b;
             const def = scr === a ? b : a;
             const scrSet = scr.player.attrs.screenSetting ?? scr.player.attrs.strength ?? 65;
-            if (Math.hypot(scr.vx, scr.vy) > 4.2 && this.bumpCooldown <= 0 && Math.random() < clamp(0.20 - ((scrSet - 60) * 0.0022), 0.05, 0.30)) {
-              this.bumpCooldown = 0.8;
+            if (Math.hypot(scr.vx, scr.vy) > 6.8 && this.bumpCooldown <= 0 && Math.random() < clamp(0.018 - ((scrSet - 60) * 0.00025), 0.005, 0.025)) {
+              this.bumpCooldown = 3.5;
               this.screenActive = null;
               this.callFoul(scr, def, 'charging');
               return;
             }
             const scrPower = scrSet * 0.60 + scr.player.attrs.strength * 0.30 + scr.player.attrs.offIQ * 0.10;
             const defNav = (def.player.attrs.screenNav ?? def.player.attrs.perimD) * 0.58 + (def.player.attrs.hipFluidity ?? def.player.attrs.speed) * 0.24 + def.player.attrs.defIQ * 0.18;
-            const skinnyChance = defNav >= scrPower - 4 ? clamp(0.24 + (defNav - scrPower) * 0.016, 0.12, 0.72) : 0.05;
+            const skinnyChance = defNav >= scrPower - 4 ? clamp(0.26 + (defNav - scrPower) * 0.016, 0.14, 0.72) : 0.08;
             if (Math.random() < skinnyChance) {
-              // Defender gets skinny and slips through!
+              // Defender gets skinny and slips through cleanly!
               def.x += (def === b ? 1 : -1) * nx * push * 0.9;
               def.y += (def === b ? 1 : -1) * ny * push * 0.9;
-              if (this.bumpCooldown <= 0) {
-                this.bumpCooldown = 0.55;
-                this.addFloat(def.x, def.y - 2.1, 'GETS SKINNY!', '#4ea5d9', 0.85);
-              }
             } else {
-              // Defender hits the brick wall / dies on screen!
-              const pushMult = clamp(1.6 + (scrPower - defNav) * 0.02, 1.3, 2.5);
+              // Solid NBA screen creates real separation for the ball handler!
+              const pushMult = clamp(1.5 + (scrPower - defNav) * 0.018, 1.25, 2.2);
               if (a.id === this.screenActive.screenerId) { b.x += nx * push * pushMult; b.y += ny * push * pushMult; }
               else { a.x -= nx * push * pushMult; a.y -= ny * push * pushMult; }
-              const stunDur = clamp(0.38 + (scrPower - defNav) * 0.014, 0.32, 0.95);
+              const stunDur = clamp(0.35 + (scrPower - defNav) * 0.012, 0.30, 0.80);
               if (def.stunTimer < 0.2) {
                 def.stunTimer = stunDur;
-                this.addFloat(def.x, def.y - 2.2, scrPower > defNav + 10 ? 'DIED ON SCREEN!' : 'SCREENED!', '#e5a343', 0.95);
               }
             }
           } else if (a.side !== b.side && (a.id === this.ball.holderId || b.id === this.ball.holderId)) {
-            // Physical body contact between ball handler and defender!
+            // Directional 1v1 body contact: defenders must be SQUARELY in front of the driver's path to cut them off!
             const off = a.id === this.ball.holderId ? a : b;
             const def = off === a ? b : a;
             const offSpd = Math.hypot(off.vx, off.vy);
             const poa = def.player.attrs.poaD ?? def.player.attrs.perimD;
             const hip = def.player.attrs.hipFluidity ?? def.player.attrs.speed;
-            const defPower = poa * 0.45 + def.player.attrs.strength * 0.35 + hip * 0.2 + (def.isDefStance ? 14 : 0) - (def.turbo < 20 ? 12 : 0);
-            const offPower = off.player.attrs.strength * 0.5 + off.player.attrs.handle * 0.3 + off.player.attrs.speed * 0.2;
+            const defPower = poa * 0.45 + def.player.attrs.strength * 0.35 + hip * 0.2 + (def.isDefStance ? 7 : 0) - (def.turbo < 20 ? 12 : 0);
+            const offPower = off.player.attrs.strength * 0.45 + off.player.attrs.handle * 0.30 + off.player.attrs.speed * 0.25;
 
-            if (def.isDefStance && defPower >= offPower && offSpd > 5.5) {
-              // Defender walls up & cuts off the drive!
-              off.vx *= 0.38; off.vy *= 0.38;
-              off.x += (off === a ? -1 : 1) * nx * push * 1.4;
-              off.y += (off === a ? -1 : 1) * ny * push * 1.4;
+            // Measure whether defender is squarely ahead of the driver's velocity vector
+            const toDefX = (def.x - off.x) / d;
+            const toDefY = (def.y - off.y) / d;
+            const squareDot = offSpd > 0.5 ? ((off.vx / offSpd) * toDefX + (off.vy / offSpd) * toDefY) : 0;
+            const isSquaredUp = def.isDefStance && def.stunTimer <= 0 && squareDot > 0.62;
+
+            if (isSquaredUp && defPower >= offPower + 5 && offSpd > 6.2) {
+              // Defender beats the driver to the spot & walls up the driving lane!
+              off.vx *= 0.58; off.vy *= 0.58;
+              off.x += (off === a ? -1 : 1) * nx * push * 1.15;
+              off.y += (off === a ? -1 : 1) * ny * push * 1.15;
               if (this.bumpCooldown <= 0) {
-                this.bumpCooldown = 0.65;
-                this.addFloat(off.x, off.y - 2, 'WALL UP!', '#e5a343', 0.8);
-                // Hard body bump can jar the ball loose on low handle or tired legs
-                const bobbleRisk = (off.player.attrs.handle < 68 || off.turbo < 18) ? 0.22 : 0.06;
+                this.bumpCooldown = 1.65;
+                // Hard chest bump can jar the ball loose on low handle or tired legs
+                const bobbleRisk = (off.player.attrs.handle < 66 || off.turbo < 15) ? 0.16 : 0.035;
                 if (Math.random() < bobbleRisk && this.ball.state === 'held') {
                   this.launchLooseBall({
                     x: this.ball.x,
@@ -3730,11 +3808,13 @@ export class CourtEngine {
                   this.addFloat(off.x, off.y - 2.6, 'BOBBLE!', '#e35d56', 1.0);
                 }
               }
-            } else if (offPower > defPower + 8 && offSpd > 7) {
-              // Strong/fast driver bumps defender off balance
-              def.x += (def === b ? 1 : -1) * nx * push * 1.8;
-              def.y += (def === b ? 1 : -1) * ny * push * 1.8;
-              def.stunTimer = Math.max(def.stunTimer, 0.22);
+            } else if ((offPower > defPower + 4 || squareDot <= 0.62) && offSpd > 6.0) {
+              // Driver turns the corner / gets a step past the defender's hip without losing speed!
+              def.x += (def === b ? 1 : -1) * nx * push * 1.55;
+              def.y += (def === b ? 1 : -1) * ny * push * 1.55;
+              if (offPower > defPower + 8) {
+                def.stunTimer = Math.max(def.stunTimer, 0.18);
+              }
             } else {
               a.x -= nx * push; a.y -= ny * push;
               b.x += nx * push; b.y += ny * push;
@@ -4187,17 +4267,17 @@ export class CourtEngine {
 
     const dx = tx - e.x, dy = ty - e.y;
     const d = Math.hypot(dx, dy);
-    const sprintBoost = plan.sprint && e.turbo > 12 ? 1.16 : 0.94;
-    if (plan.sprint && d > 2.2) e.turbo = Math.max(0, e.turbo - dt * 11);
-    else e.turbo = Math.min(100, e.turbo + dt * 14);
+    const sprintBoost = plan.sprint && e.turbo > 10 ? 1.22 : 0.96;
+    if (plan.sprint && d > 1.8) e.turbo = Math.max(0, e.turbo - dt * 10);
+    else e.turbo = Math.min(100, e.turbo + dt * 15);
 
     // Don't immediately overwrite a dribble move's burst velocity!
     const inMove = Boolean(e.anim && e.anim.timer > 0 && DRIBBLE_MOVES[e.anim.type]);
-    const spdCap = maxSpd * sprintBoost * (isOffense ? 0.98 : (e.isDefStance ? 0.88 : 0.96));
-    const spd = d > 0.9 ? Math.min(spdCap, d * 5.2) : 0;
+    const spdCap = maxSpd * sprintBoost * (isOffense ? 1.0 : (e.isDefStance ? 0.90 : 0.99));
+    const spd = d > 0.55 ? Math.min(spdCap, d * 5.8) : 0;
     const desiredVx = d > 0.1 ? (dx / d) * spd : 0;
     const desiredVy = d > 0.1 ? (dy / d) * spd : 0;
-    const blend = inMove ? 3.2 : (e.isDefStance ? 11.0 : 9.0);
+    const blend = inMove ? 3.2 : (e.isDefStance ? 12.8 : (plan.sprint ? 11.4 : 9.8));
     e.vx += (desiredVx - e.vx) * Math.min(1, blend * dt);
     e.vy += (desiredVy - e.vy) * Math.min(1, blend * dt);
   }
@@ -4469,13 +4549,21 @@ export class CourtEngine {
       if (!isInboundPass) {
         const opps = this.getTeamEntities(to.side === 'home' ? 'away' : 'home');
         const isSkipPass = (b.passDist || 12) > 24;
-        const laneRadius = isSkipPass ? 2.65 : 2.0;
+        const laneRadius = isSkipPass ? 2.5 : 1.85;
         const handDeflectMult = b.passDeflectMult || 1.0;
-        for (const opp of opps) {
-          const dOpp = dist(b.x, b.y, opp.x, opp.y);
-          const touchChance = ((opp.player.attrs.steal / 100) * 0.24 + 0.05 + (isSkipPass ? 0.06 : 0)) * handDeflectMult;
-          if (dOpp < laneRadius && Math.random() < touchChance) {
-            if (Math.random() < 0.42 && dOpp < 1.75) {
+        if (!b.passCheckedIds) b.passCheckedIds = new Set();
+        const distFromPasser = fromEnt ? dist(b.x, b.y, fromEnt.x, fromEnt.y) : 99;
+        const distToReceiver = dist(b.x, b.y, to.x, to.y);
+        // Only defenders truly in the passing lane (not hugging the passer or catching hip) can jump a pass!
+        if (distFromPasser > 2.6 && distToReceiver > 2.2) {
+          for (const opp of opps) {
+            if (b.passCheckedIds.has(opp.id)) continue;
+            const dOpp = dist(b.x, b.y, opp.x, opp.y);
+            if (dOpp < laneRadius) {
+              b.passCheckedIds.add(opp.id);
+              const touchChance = clamp(((opp.player.attrs.steal / 100) * 0.16 + (isSkipPass ? 0.08 : 0.015)) * handDeflectMult, 0.03, 0.30);
+              if (Math.random() < touchChance) {
+                if (Math.random() < 0.34 && dOpp < 1.55) {
               // Clean interception
               b.state = 'held'; b.holderId = opp.id; b.lastTouchedSide = opp.side;
               b.vx = 0; b.vy = 0; b.vz = 0; b.trail = [];
@@ -4540,11 +4628,13 @@ export class CourtEngine {
               if (sLine) sLine.deflections = (sLine.deflections || 0) + 1;
               this.addFloat(opp.x, opp.y - 2, contactType === 'light_fingertip' ? 'TIPPED!' : 'DEFLECTED!', '#e5a343', 1.05);
               sfx.dribble();
-              return;
+                return;
+              }
             }
           }
         }
       }
+    }
 
       if (d < 2.2) {
         const wasDriveKick = !!b.isDriveAndKick;
@@ -4588,8 +4678,20 @@ export class CourtEngine {
       const p = clamp(info.t / info.dur, 0, 1);
       b.x = info.startX + (info.targetX - info.startX) * p;
       b.y = info.startY + (info.targetY - info.startY) * p;
-      const peak = info.isFreeThrow ? 12.2 : (info.isThree ? 18.5 : 13.0);
-      b.z = 5.6 + (9.8 - 5.6) * p + Math.sin(p * Math.PI) * peak;
+      const st = info.shotType || 'jumper';
+      const startZ = st === 'dunk' ? 8.6 : (st === 'layup' || st === 'reverse_layup') ? 6.9 : 6.6;
+      const peak = st === 'dunk'
+        ? 1.2
+        : (st === 'layup' || st === 'reverse_layup')
+          ? 2.8
+          : (st === 'floater' || st === 'post_hook')
+            ? 5.2
+            : info.isFreeThrow
+              ? 5.0
+              : info.isThree
+                ? 7.6
+                : 5.5;
+      b.z = startZ + (10.0 - startZ) * p + Math.sin(p * Math.PI) * peak;
       b.spinAngle = (b.spinAngle || 0) - dt * 16; // crisp shooter's backspin
       b.trail.push({ x: b.x, y: b.y, z: b.z });
       if (b.trail.length > 14) b.trail.shift();
@@ -4659,7 +4761,6 @@ export class CourtEngine {
               b.lastDribbleSound = nowMs;
               sfx.dribble();
             }
-            this.addFloat(e.x, e.y - 2.1, b.z < 2.4 ? 'OFF LEG!' : 'DEFLECTED!', '#e5a343', 0.85);
             break;
           }
         }

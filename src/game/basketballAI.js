@@ -237,30 +237,32 @@ export function evaluateAIShotQuality(shooter, hoopX, hoopY, atkRight, contest, 
   const dunkAttr = attrs.dunk ?? 65;
 
   let baseQ = 0;
-  if (d < 6.2) {
+  if (d < 6.5) {
     // At the rim: layup / dunk
     const fin = Math.max(layupAttr, dunkAttr, closeAttr);
-    baseQ = 0.86 + (fin - 70) * 0.004 - contest * 0.42;
-  } else if (d < 11.5) {
+    baseQ = 0.86 + (fin - 70) * 0.004 - contest * 0.38;
+  } else if (d < 12.5) {
     // Floater / paint touch
-    baseQ = 0.62 + (closeAttr - 68) * 0.005 - contest * 0.48;
+    baseQ = 0.60 + (closeAttr - 68) * 0.005 - contest * 0.44;
   } else if (is3 && d < 28.5) {
-    // Perimeter 3PT shot: depends strongly on shooter's 3PT rating & openness!
-    if (threeAttr < 64 && shotClock > 4) return 0.08;
-    baseQ = 0.48 + (threeAttr - 70) * 0.011 - contest * 0.62;
-    if (shooter.catchShootTimer > 0) baseQ += 0.14; // Rhythm catch-and-shoot bonus!
-    if (shooter.driveKickBoostTimer > 0) baseQ += 0.12;
+    // Perimeter 3PT shot: realistic NBA spacing — open good shooters fire cleanly!
+    if (threeAttr < 66 && shotClock > 4) return 0.06;
+    baseQ = 0.51 + (threeAttr - 70) * 0.010 - contest * 0.56;
+    if (shooter.catchShootTimer > 0 && contest < 0.38) baseQ += 0.13; // Open catch-and-shoot rhythm!
+    if (shooter.driveKickBoostTimer > 0 && contest < 0.42) baseQ += 0.11;
+    // Don't heave contested early-clock 3s when the play hasn't developed
+    if (shotClock > 16.5 && !isTransition && contest > 0.28) baseQ -= 0.12;
   } else if (!is3 && d < 22) {
     // Midrange pull-up / turnaround
-    baseQ = 0.36 + (midAttr - 72) * 0.009 - contest * 0.56;
-    if (shooter.isPosting && (attrs.post ?? 60) >= 74) baseQ += 0.18;
+    baseQ = 0.46 + (midAttr - 72) * 0.009 - contest * 0.52;
+    if (shooter.isPosting && (attrs.post ?? 60) >= 74) baseQ += 0.20;
   } else {
     // Deep logo heave — only at buzzer!
     baseQ = shotClock <= 2.2 ? 0.45 : 0.02;
   }
 
-  if (isTransition && d < 10) baseQ += 0.16;
-  if (shotClock <= 4.5) baseQ += (4.5 - shotClock) * 0.11;
+  if (isTransition && d < 10) baseQ += 0.14;
+  if (shotClock <= 4.5) baseQ += (4.5 - shotClock) * 0.12;
   return clamp(baseQ, 0, 1);
 }
 
@@ -276,10 +278,10 @@ export function pickAIDribbleMove(handler, primaryDef, dHoop, atkRight) {
   const defD = primaryDef ? dist(handler.x, handler.y, primaryDef.x, primaryDef.y) : 9;
 
   // High-handle guards unlock flashy moves; bigs stick to simple crossovers/spins/hesi
-  if (dHoop > 18 && dHoop < 27 && three >= 78 && spd > 6 && defD < 4.5 && Math.random() < 0.36) {
+  if (dHoop > 18 && dHoop < 27 && three >= 78 && spd > 6 && defD < 4.5 && Math.random() < 0.30) {
     return 'snatch_back'; // Create instant 3PT separation!
   }
-  if (defD < 3.4 && spd > 7.5 && Math.random() < 0.28) {
+  if (defD < 3.4 && spd > 7.5 && Math.random() < 0.32) {
     return 'spin'; // Spin off a tight body-up defender toward the rim!
   }
   if (handle >= 86 && defD < 4.8 && Math.random() < 0.14) {
@@ -392,30 +394,42 @@ export function computeOffensiveAI(engine, e, dt) {
   // ===== CASE 3: BALL HANDLER (CPU OFFENSE OR SPECTATE) =====
   if (isHolder) {
     engine.aiDecisionTimer -= dt;
+    e.holdTimer = (e.holdTimer || 0) + dt;
+    e.driveCommitTimer = Math.max(0, (e.driveCommitTimer || 0) - dt);
     const dHoop = dist(e.x, e.y, hoopX, hoopY);
     const contest = engine.getContestLevel(e);
     const nearestDef = [...opps].sort((a, b) => dist(e.x, e.y, a.x, a.y) - dist(e.x, e.y, b.x, b.y))[0];
     const defD = nearestDef ? dist(e.x, e.y, nearestDef.x, nearestDef.y) : 99;
     const otherMates = mates.filter(m => m.id !== e.id);
+    const isNonCreator = e.slot >= 3 || (e.player.attrs.handle ?? 65) < 68;
+    const primaryCreator = [...otherMates].sort((a, b) => ((b.slot === 0 ? 18 : 0) + (b.player.attrs.handle ?? 65)) - ((a.slot === 0 ? 18 : 0) + (a.player.attrs.handle ?? 65)))[0];
 
-    // 3A. FAST BREAK / TRANSITION PUSH!
+    // 3A. FAST BREAK / TRANSITION PUSH & INSTANT BIG-TO-GUARD OUTLET!
     if (!inFrontCourt) {
+      // Big grabbed a defensive board or steal -> outlet cleanly to PG / lead handler instead of dribbling into halfcourt traffic!
+      if (isNonCreator && primaryCreator && e.holdTimer > 0.25 && engine.aiDecisionTimer <= 0.12) {
+        const pgContest = engine.getContestLevel(primaryCreator);
+        if (pgContest < 0.65 && primaryCreator.id !== engine.lastPasserId) {
+          engine.aiDecisionTimer = 0.35;
+          return { tx: e.x, ty: e.y, sprint: false, action: { type: 'pass', target: primaryCreator } };
+        }
+      }
       // Check for an outlet pass ahead to a sprinting teammate!
-      if (engine.aiDecisionTimer <= 0) {
+      if (engine.aiDecisionTimer <= 0 && e.holdTimer > 0.32) {
         const aheadMate = otherMates
-          .filter(m => (atkRight ? m.x > e.x + 12 : m.x < e.x - 12))
+          .filter(m => m.id !== engine.lastPasserId && (atkRight ? m.x > e.x + 13 : m.x < e.x - 13))
           .map(m => ({ m, c: engine.getContestLevel(m), d: dist(m.x, m.y, hoopX, hoopY) }))
           .filter(o => o.c < 0.38)
           .sort((a, b) => a.d - b.d)[0];
-        if (aheadMate && (e.slot >= 3 || Math.random() < 0.65)) {
-          engine.aiDecisionTimer = 0.42;
+        if (aheadMate && (isNonCreator || Math.random() < 0.55)) {
+          engine.aiDecisionTimer = 0.38;
           return { tx: e.x, ty: e.y, sprint: true, action: { type: 'pass', target: aheadMate.m } };
         }
       }
       // Push straight upcourt in the center lane with urgency!
       return {
         tx: hoopX - atkDir * 22,
-        ty: clamp(e.y * 0.5 + 25 * 0.5, 14, 36),
+        ty: clamp(e.y * 0.5 + 25 * 0.5, 13, 37),
         sprint: true,
         action: null,
       };
@@ -424,8 +438,9 @@ export function computeOffensiveAI(engine, e, dt) {
     // 3B. DEAD DRIBBLE ('picked_up'): Must shoot or pass immediately — never travel!
     if (e.dribbleState === 'picked_up') {
       const sq = evaluateAIShotQuality(e, hoopX, hoopY, atkRight, contest, engine.shotClock, isFastBreak);
-      if (sq >= 0.48 || engine.shotClock <= 3.5) {
-        return { tx: e.x, ty: e.y, sprint: false, action: { type: 'shoot', shotType: dHoop < 7 ? 'layup' : 'jumper' } };
+      if (sq >= 0.44 || engine.shotClock <= 3.5) {
+        const sType = dHoop < 7.2 ? 'layup' : (dHoop < 12 ? 'floater' : 'jumper');
+        return { tx: e.x, ty: e.y, sprint: false, action: { type: 'shoot', shotType: sType } };
       }
       const bestPass = otherMates
         .map(m => ({ m, c: engine.getContestLevel(m), d: dist(m.x, m.y, hoopX, hoopY) }))
@@ -435,93 +450,152 @@ export function computeOffensiveAI(engine, e, dt) {
       }
     }
 
-    // 3C. HIGH-IQ DECISION TICK (Shoot / Pump Fake / Pass / Call Screen / Dribble Move!)
-    if (engine.aiDecisionTimer <= 0) {
-      const shotQ = evaluateAIShotQuality(e, hoopX, hoopY, atkRight, contest, engine.shotClock, isFastBreak);
+    // 3B2. FINISH AT THE RIM IMMEDIATELY WHEN YOU PENETRATE DEEP INTO THE PAINT!
+    const isDunker = (e.player.attrs.dunk ?? 60) >= 72;
+    const rimTriggerDist = isDunker && contest < 0.55 ? 5.6 : 6.4;
+    if (dHoop < rimTriggerDist && (e.driveCommitTimer > 0 || contest < 0.68 || engine.shotClock <= 6)) {
+      const sType = dHoop < 5.8 && (e.player.attrs.dunk ?? 60) >= 68 && contest < 0.72 ? 'dunk'
+        : (dHoop < 6.8 ? 'layup' : 'floater');
+      e.driveCommitTimer = 0;
+      engine.aiDecisionTimer = 0.55;
+      return { tx: e.x, ty: e.y, sprint: false, action: { type: 'shoot', shotType: sType } };
+    }
 
-      // 1) Take high-value NBA shot! (Rim finish, wide-open catch-and-shoot 3, or late clock)
-      const shootThresh = engine.shotClock <= 5.5 ? 0.34 : (isFastBreak ? 0.52 : 0.62);
-      if (shotQ >= shootThresh || (engine.shotClock <= 2.4 && dHoop < 30)) {
-        // Smart pump fake against a flying closeout defender!
-        const defFlying = nearestDef && Math.hypot(nearestDef.vx || 0, nearestDef.vy || 0) > 9.5 && defD < 5.5 && defD > 2.2;
-        if (defFlying && e.dribbleState === 'triple_threat' && (e.player.attrs.offIQ ?? 68) >= 72 && engine.shotClock > 6 && Math.random() < 0.42) {
-          engine.aiDecisionTimer = 0.42;
-          return { tx: e.x, ty: e.y, sprint: false, action: { type: 'pump_fake' } };
-        }
+    // 3B3. RHYTHM CATCH-AND-SHOOT: Fire cleanly when open in rhythm!
+    if ((e.catchShootTimer > 0.18 || e.driveKickBoostTimer > 0) && contest < 0.36 && e.holdTimer > 0.18 && engine.aiDecisionTimer <= 0.15) {
+      const quickQ = evaluateAIShotQuality(e, hoopX, hoopY, atkRight, contest, engine.shotClock, isFastBreak);
+      if (quickQ >= 0.52) {
         engine.aiDecisionTimer = 0.55;
-        const sType = dHoop < 5.5 && (e.player.attrs.dunk ?? 60) >= 74 && contest < 0.55 ? 'dunk'
+        const sType = dHoop < 5.8 && (e.player.attrs.dunk ?? 60) >= 68 ? 'dunk'
           : dHoop < 7.8 ? 'layup'
           : 'jumper';
         return { tx: e.x, ty: e.y, sprint: false, action: { type: 'shoot', shotType: sType } };
       }
+    }
 
-      // 2) Hit a wide-open roller, backdoor cutter, or drive-and-kick corner shooter ("good to great" pass!)
-      const passCandidates = otherMates.map(m => {
-        const mc = engine.getContestLevel(m);
-        const md = dist(m.x, m.y, hoopX, hoopY);
-        const mIs3 = isThreePointSpot(m.x, m.y, atkRight);
-        const m3Attr = m.player.attrs.three ?? 60;
-        const mFin = Math.max(m.player.attrs.layup ?? 70, m.player.attrs.dunk ?? 65);
-        const isRoller = engine.screenActive?.screenerId === m.id && engine.screenActive?.rolled;
-        const isPostSeal = playName === 'Post-Up' && m.slot >= 3 && md < 12;
-        let val = 0;
-        if (md < 8.5 && mc < 0.48) val = 0.92 + (mFin - 70) * 0.004 - mc * 0.5; // Wide-open layup / roller!
-        else if (mIs3 && m3Attr >= 72 && mc < 0.34) val = 0.78 + (m3Attr - 72) * 0.007 - mc * 0.55; // Open shooter!
-        else if (isRoller && mc < 0.55) val = 0.85;
-        else if (isPostSeal && tactics.passesThisPoss < 2 && mc < 0.65) val = 0.72;
-        else if (mc < 0.28 && m.player.ovr >= 82 && m.slot <= 2) val = 0.56; // Swing to star creator
-        else if (tactics.passesThisPoss < 2 && mc < 0.42 && Math.abs(m.y - e.y) > 14) val = 0.48; // Reversal swing pass!
-        return { m, val, mc, md };
-      }).sort((a, b) => b.val - a.val);
-
-      const bestTarget = passCandidates[0];
+    // 3C. HIGH-IQ DECISION TICK (Drive Commitment / Shoot / Pump Fake / Pass / Call Screen / Dribble Move!)
+    if (engine.aiDecisionTimer <= 0) {
+      const shotQ = evaluateAIShotQuality(e, hoopX, hoopY, atkRight, contest, engine.shotClock, isFastBreak);
       const beingDoubled = opps.filter(d => dist(e.x, e.y, d.x, d.y) < 5.5).length >= 2;
-      const passThreshold = beingDoubled ? 0.42 : (dHoop < 12 && contest >= 0.52 ? 0.50 : 0.64);
-      if (bestTarget && bestTarget.val >= passThreshold && engine.shotClock > 3.5) {
-        engine.aiDecisionTimer = randRange(0.32, 0.58);
-        return { tx: e.x, ty: e.y, sprint: false, action: { type: 'pass', target: bestTarget.m } };
+      const inPaintDrive = e.driveCommitTimer > 0 && dHoop < 17 && !beingDoubled && contest < 0.60;
+
+      // 0) Big/non-creator stuck on the perimeter with no open catch-and-shoot -> hand off to guard creator!
+      if (isNonCreator && dHoop > 15.5 && shotQ < 0.52 && primaryCreator && e.holdTimer > 0.45 && primaryCreator.id !== engine.lastPasserId && engine.shotClock > 4.5) {
+        const pgC = engine.getContestLevel(primaryCreator);
+        if (pgC < 0.60) {
+          engine.aiDecisionTimer = 0.55;
+          return { tx: e.x, ty: e.y, sprint: false, action: { type: 'pass', target: primaryCreator } };
+        }
       }
 
-      // 3) Call a REAL Pick & Roll / Pick & Pop screen when set up on the perimeter!
+      // 1) Take high-value NBA shot! (Rim finish, floater, open 3, mid-range pull-up, or late clock)
+      const shootThresh = engine.shotClock <= 5.5 ? 0.34
+        : dHoop < 10.5 ? 0.48
+        : isFastBreak ? 0.50
+        : (e.catchShootTimer > 0.15 ? 0.50 : 0.53);
+      if ((shotQ >= shootThresh && !inPaintDrive) || (dHoop < 9.2 && shotQ >= 0.46) || (engine.shotClock <= 2.4 && dHoop < 30)) {
+        // Smart pump fake against a flying closeout defender!
+        const defFlying = nearestDef && Math.hypot(nearestDef.vx || 0, nearestDef.vy || 0) > 9.0 && defD < 5.5 && defD > 2.2;
+        if (defFlying && e.dribbleState === 'triple_threat' && (e.player.attrs.offIQ ?? 68) >= 72 && engine.shotClock > 6 && Math.random() < 0.35) {
+          engine.aiDecisionTimer = 0.42;
+          e.driveCommitTimer = 1.35; // Attack the closeout!
+          return { tx: e.x, ty: e.y, sprint: false, action: { type: 'pump_fake' } };
+        }
+        engine.aiDecisionTimer = 0.62;
+        const sType = dHoop < 5.8 && (e.player.attrs.dunk ?? 60) >= 68 && contest < 0.72 ? 'dunk'
+          : dHoop < 7.8 ? 'layup'
+          : (dHoop < 12.5 && contest >= 0.30 ? 'floater' : 'jumper');
+        return { tx: e.x, ty: e.y, sprint: false, action: { type: 'shoot', shotType: sType } };
+      }
+
+      // 2) Call a REAL Pick & Roll / Pick & Pop screen early in the half-court possession!
       if (
         !engine.screenActive &&
+        !isNonCreator &&
         tactics.screensThisPoss < 2 &&
         dHoop >= 18 && dHoop <= 30 &&
         engine.shotClock >= 7.5 &&
-        (playName === 'Pick & Roll' || playName === 'Horns' || Math.random() < 0.42)
+        (playName === 'Pick & Roll' || playName === 'Horns' || Math.random() < 0.45)
       ) {
-        engine.aiDecisionTimer = 0.62;
+        engine.aiDecisionTimer = 0.65;
         tactics.possessionPhase = 'ball_screen';
         return { tx: e.x, ty: e.y, sprint: false, action: { type: 'call_screen' } };
       }
 
+      // 3) Purposeful NBA passing (NO hot-potato! Hit cutters, rollers, open 3PT shooters, and weak-side reversals)
+      const allowPass = beingDoubled || e.holdTimer >= 0.85 || (dHoop < 13 && contest >= 0.50);
+      if (allowPass && !inPaintDrive && engine.shotClock > 3.2) {
+        const passCandidates = otherMates
+          .filter(m => beingDoubled || engine.shotClock < 5.5 || m.id !== engine.lastPasserId)
+          .map(m => {
+            const mc = engine.getContestLevel(m);
+            const md = dist(m.x, m.y, hoopX, hoopY);
+            const mIs3 = isThreePointSpot(m.x, m.y, atkRight);
+            const m3Attr = m.player.attrs.three ?? 60;
+            const mFin = Math.max(m.player.attrs.layup ?? 70, m.player.attrs.dunk ?? 65);
+            const isRoller = engine.screenActive?.screenerId === m.id && engine.screenActive?.rolled;
+            const isPostSeal = playName === 'Post-Up' && m.slot >= 3 && md < 12;
+            let val = 0;
+            if (md < 8.8 && mc < 0.48) val = 0.96 + (mFin - 70) * 0.004 - mc * 0.45; // Wide-open cutter / roller!
+            else if (isRoller && mc < 0.56) val = 0.88;
+            else if (dHoop < 15 && mIs3 && m3Attr >= 70 && mc < 0.34) val = 0.86 + (m3Attr - 70) * 0.006; // True Drive & Kick!
+            else if (isPostSeal && tactics.passesThisPoss < 2 && mc < 0.62) val = 0.76;
+            else if (mIs3 && m3Attr >= 74 && mc < 0.28 && e.holdTimer > 0.95) val = 0.76; // Open catch-and-shoot wing/corner 3!
+            else if (tactics.passesThisPoss < 2 && mc < 0.38 && Math.abs(m.y - e.y) > 15 && e.holdTimer > 1.2) val = 0.66; // Clean weak-side reversal
+            return { m, val, mc, md };
+          }).sort((a, b) => b.val - a.val);
+
+        const bestTarget = passCandidates[0];
+        const passThreshold = beingDoubled ? 0.42 : (dHoop < 14 && contest >= 0.50 ? 0.54 : 0.68);
+        if (bestTarget && bestTarget.val >= passThreshold) {
+          engine.aiDecisionTimer = randRange(0.50, 0.82);
+          return { tx: e.x, ty: e.y, sprint: false, action: { type: 'pass', target: bestTarget.m } };
+        }
+      }
+
       // 4) Low-post backdown & post move if a big has deep block position!
-      if (dHoop < 12 && (e.player.attrs.post ?? 55) >= 72 && defD < 4.5) {
+      if (dHoop < 12.5 && (e.player.attrs.post ?? 55) >= 70 && defD < 4.8) {
         e.isPosting = true;
         engine.aiDecisionTimer = 0.48;
         const pMoves = ['drop_step', 'post_spin', 'shimmy'];
-        return { tx: hoopX - atkDir * 5.0, ty: hoopY + (e.y < 25 ? -3 : 3), sprint: false, action: { type: 'post_move', moveId: pMoves[Math.floor(Math.random() * pMoves.length)] } };
+        return { tx: hoopX - atkDir * 4.5, ty: hoopY + (e.y < 25 ? -3 : 3), sprint: false, action: { type: 'post_move', moveId: pMoves[Math.floor(Math.random() * pMoves.length)] } };
       }
 
-      // 5) Attack defender 1v1 with a REAL choreographed dribble move!
+      // 5) Attack defender 1v1 with a REAL choreographed dribble move -> then commit to driving the gap!
       if (
         nearestDef &&
-        defD < 5.6 &&
+        !isNonCreator &&
+        defD < 5.8 &&
         engine.shotClock >= 4.0 &&
         (!e.anim || e.anim.timer <= 0.05) &&
         (e.dribbleRecovery || 0) <= 0.05 &&
-        tactics.movesThisPoss < 3 &&
-        Math.random() < (0.38 + ((e.player.attrs.handle ?? 70) - 65) * 0.012)
+        tactics.movesThisPoss < 2 &&
+        Math.random() < (0.34 + ((e.player.attrs.handle ?? 70) - 65) * 0.009)
       ) {
         const moveId = pickAIDribbleMove(e, nearestDef, dHoop, atkRight);
-        engine.aiDecisionTimer = randRange(0.45, 0.72);
+        e.driveCommitTimer = moveId === 'snatch_back' ? 0 : 1.35;
+        engine.aiDecisionTimer = randRange(0.52, 0.82);
         return { tx: e.x, ty: e.y, sprint: true, action: { type: 'dribble_move', moveId } };
       }
 
-      engine.aiDecisionTimer = randRange(0.32, 0.58);
+      // 6) Commit to a fierce RIM DRIVE whenever a creator spots an open driving lane!
+      const driveRating = ((e.player.attrs.speed ?? 72) + (e.player.attrs.handle ?? 70) + (e.player.attrs.layup ?? 72)) / 3;
+      const canSlash = !isNonCreator && e.holdTimer > 0.65 && dHoop > 7.5 && dHoop < 25.5 && (!nearestDef || nearestDef.stunTimer > 0.05 || contest < 0.42 || Boolean(engine.screenActive));
+      if (canSlash && e.driveCommitTimer <= 0 && Math.random() < clamp(0.24 + (driveRating - 70) * 0.009, 0.18, 0.46)) {
+        e.driveCommitTimer = randRange(1.30, 1.75);
+        engine.aiDecisionTimer = randRange(0.60, 0.90);
+        return {
+          tx: hoopX - atkDir * 2.6,
+          ty: clamp(hoopY + (nearestDef && e.y >= nearestDef.y ? 3.2 : -3.2), 14, 36),
+          sprint: true,
+          action: null,
+        };
+      }
+
+      engine.aiDecisionTimer = randRange(0.45, 0.78);
     }
 
-    // 3D. ACTIVE BALL-HANDLER MOVEMENT (Attack gaps, curl off screens, NEVER wander in sine waves!)
+    // 3D. ACTIVE BALL-HANDLER MOVEMENT (Run perimeter plays, curl off screens, explode on committed drives!)
     // If a ball screen is set, drive tightly around the screener's hip!
     if (engine.screenActive && !engine.screenActive.rolled) {
       const sc = engine.screenActive;
@@ -531,77 +605,92 @@ export function computeOffensiveAI(engine, e, dt) {
         return {
           tx: sc.x - atkDir * 1.4,
           ty: sc.y + (sc.flipSide || 1) * 1.8,
-          sprint: false,
+          sprint: true,
           action: null,
         };
       }
-      // Explode tightly off the screen toward the elbow / lane!
+      // Explode tightly off the screen straight down the lane!
+      e.driveCommitTimer = Math.max(e.driveCommitTimer || 0, 1.45);
       return {
-        tx: hoopX - atkDir * 11.5,
-        ty: clamp(sc.y + (sc.flipSide || 1) * 5.2, 8, W - 8),
+        tx: hoopX - atkDir * 4.5,
+        ty: clamp(sc.y + (sc.flipSide || 1) * 3.6, 12, W - 12),
         sprint: true,
         action: null,
       };
     }
 
-    // If primary defender is stunned (ankle-broken!) or driving lane is open -> EXPLODE TO THE RIM!
-    const laneOpen = !nearestDef || nearestDef.stunTimer > 0.1 || contest < 0.42;
-    if (laneOpen && dHoop < 27) {
-      // Angle around the defender toward the open side of the rim!
-      const avoidY = nearestDef ? (e.y >= nearestDef.y ? 2.8 : -2.8) : 0;
+    // Committed rim drive, ankle-broken defender, OR fast break -> EXPLODE STRAIGHT TO THE BASKET!
+    const attackingRim = e.driveCommitTimer > 0 || (nearestDef && nearestDef.stunTimer > 0.08) || (isFastBreak && contest < 0.40);
+    if (attackingRim && dHoop < 28) {
+      const avoidY = nearestDef ? (e.y >= nearestDef.y ? 3.0 : -3.0) : 0;
       return {
-        tx: hoopX - atkDir * 3.8,
+        tx: hoopX - atkDir * 2.5,
         ty: clamp(hoopY + avoidY, 15, 35),
         sprint: true,
         action: null,
       };
     }
 
-    // Otherwise probe aggressively toward the strong-hand driving elbow or weak-side gap
+    // Otherwise run authentic NBA perimeter spacing & probe at the 3PT arc / top of key while the play develops!
     const limbs = getEffectiveLimbs(e.player);
     const strongSideY = limbs.dominantHand === 'left'
-      ? (atkRight ? 17 : 33)
-      : (atkRight ? 33 : 17);
+      ? (atkRight ? 18 : 32)
+      : (atkRight ? 32 : 18);
+    const probeShift = Math.sin((tactics.possessionElapsed || 0) * 1.25) * 4.5;
+    const idealPerimDist = isNonCreator ? 15.5 : 24.5;
     return {
-      tx: hoopX - atkDir * clamp(dHoop - 3.5, 13, 23),
-      ty: clamp(strongSideY + (nearestDef && Math.abs(nearestDef.y - strongSideY) < 4 ? (strongSideY > 25 ? -9 : 9) : 0), 9, W - 9),
+      tx: hoopX - atkDir * clamp(dHoop > idealPerimDist + 2 ? dHoop - 3.5 : idealPerimDist, 18.5, 26.5),
+      ty: clamp(strongSideY + probeShift, 8.5, W - 8.5),
       sprint: false,
       action: null,
     };
   }
 
-  // ===== CASE 4: OFF-BALL OFFENSIVE TEAMMATES (TRANSITION LANES, CUTS, SPACING & RELOCATION!) =====
+  // ===== CASE 4: OFF-BALL OFFENSIVE TEAMMATES (LIVING NBA MOTION, EXCHANGES, CUTS & RELOCATION!) =====
   // 4A. Transition lanes: wings fill wide corners, big runs straight to rim!
   if (isFastBreak && holder && holder.side === e.side) {
     if (e.slot === 4) {
       // Rim runner sprints hard down the middle!
-      return { tx: hoopX - atkDir * 5.0, ty: hoopY, sprint: true, action: null };
+      return { tx: hoopX - atkDir * 4.8, ty: hoopY, sprint: true, action: null };
     }
     if (e.slot === 1 || e.slot === 2) {
       // Wing sprinters fill opposite corner 3s!
-      return { tx: hoopX - atkDir * 7.5, ty: e.slot === 1 ? 3.8 : W - 3.8, sprint: true, action: null };
+      return { tx: hoopX - atkDir * 7.2, ty: e.slot === 1 ? 3.6 : W - 3.6, sprint: true, action: null };
     }
     // Trailer big/guard trails to top of the 3PT arc!
     return { tx: hoopX - atkDir * 24.5, ty: e.slot === 3 ? 18 : 32, sprint: true, action: null };
   }
 
-  // 4B. Half-court play landmarks + dynamic NBA off-ball intelligence!
+  // 4B. Half-court play landmarks + continuous living NBA off-ball intelligence!
   const spots = TACTICAL_PLAYS[playName] || TACTICAL_PLAYS['5-Out'];
-  const spot = spots[e.slot % spots.length];
+  // Weak-side wing/corner dynamic NBA motion exchange every ~3.6 seconds so wings never stand like statues!
+  const motionCycle = Math.floor((tactics.possessionElapsed || 0) / 3.6);
+  let effectiveSlot = e.slot % spots.length;
+  if (playName !== 'Post-Up' && playName !== 'Pin-Down' && (motionCycle % 2 === 1)) {
+    // Swap SG (1) <-> PF (3) or SF (2) <-> C (4) on the weak side for real NBA flare/exchange action!
+    if (holder && holder.y < 25) {
+      if (effectiveSlot === 2) effectiveSlot = 4;
+      else if (effectiveSlot === 4) effectiveSlot = 2;
+    } else {
+      if (effectiveSlot === 1) effectiveSlot = 3;
+      else if (effectiveSlot === 3) effectiveSlot = 1;
+    }
+  }
+  const spot = spots[effectiveSlot];
   let tx = atkRight ? spot[0] : L - spot[0];
   let ty = spot[1];
   let sprint = false;
 
-  const holderDrivingPaint = holder && holder.side === e.side && dist(holder.x, holder.y, hoopX, hoopY) < 15.5;
+  const holderDrivingPaint = holder && holder.side === e.side && dist(holder.x, holder.y, hoopX, hoopY) < 16.0;
   const myDef = [...opps].sort((a, b) => dist(e.x, e.y, a.x, a.y) - dist(e.x, e.y, b.x, b.y))[0];
 
   if (holderDrivingPaint) {
     if ((e.player.attrs.three ?? 55) >= 65) {
       // Relocate cleanly into the open corner / 45° window for Drive & Kick!
-      const isCorner = e.slot === 1 || e.slot === 3 || Math.abs(spot[1] - 25) > 17;
+      const isCorner = effectiveSlot === 1 || effectiveSlot === 3 || Math.abs(spot[1] - 25) > 17;
       if (isCorner) {
-        tx = atkRight ? 88.0 : 6.0;
-        ty = e.y < 25 ? 2.4 : W - 2.4;
+        tx = atkRight ? 87.8 : 6.2;
+        ty = e.y < 25 ? 2.5 : W - 2.5;
       } else {
         tx = atkRight ? 67.5 : L - 67.5;
         ty = holder.y < 25 ? 42.5 : 7.5;
@@ -609,14 +698,14 @@ export function computeOffensiveAI(engine, e, dt) {
       sprint = true;
     } else if (e.slot >= 3) {
       // Non-shooting big slides to the opposite "Dunker Spot" for an easy dump-off dunk!
-      tx = hoopX - atkDir * 5.2;
-      ty = holder.y < 25 ? 31.0 : 19.0;
+      tx = hoopX - atkDir * 5.0;
+      ty = holder.y < 25 ? 31.2 : 18.8;
       sprint = true;
     }
   } else if (playName === 'Pin-Down' && e.slot === 1) {
     // Shooter curls around PF pin-down screen out to the right wing for a catch-and-shoot 3!
-    const curlPhase = (tactics.possessionElapsed % 5.0) / 5.0;
-    if (curlPhase < 0.45) {
+    const curlPhase = (tactics.possessionElapsed % 4.4) / 4.4;
+    if (curlPhase < 0.42) {
       tx = atkRight ? 84 : 10;
       ty = 36;
     } else {
@@ -624,14 +713,28 @@ export function computeOffensiveAI(engine, e, dt) {
       ty = 41.5;
       sprint = true;
     }
-  } else if (myDef && dist(myDef.x, myDef.y, hoopX, hoopY) > dist(e.x, e.y, hoopX, hoopY) + 1.5 && tactics.possessionElapsed > 2.5 && ((Math.floor(tactics.possessionElapsed * 0.5) + e.slot) % 4 === 0)) {
+  } else if (myDef && dist(myDef.x, myDef.y, hoopX, hoopY) > dist(e.x, e.y, hoopX, hoopY) + 1.2 && tactics.possessionElapsed > 2.0 && ((Math.floor(tactics.possessionElapsed * 0.65) + e.slot) % 3 === 0)) {
     // Defender overplaying the passing lane -> SHARP BACKDOOR CUT TO THE BASKET!
-    tx = hoopX - atkDir * 5.5;
+    tx = hoopX - atkDir * 5.2;
     ty = hoopY + (e.y < 25 ? -3.5 : 3.5);
     sprint = true;
   } else if (playName === 'Post-Up' && e.slot === 4) {
     // Seal low block cleanly!
     e.isPosting = dist(e.x, e.y, tx, ty) < 3.5;
+  } else {
+    // Subtle living NBA spacing adjustment (V-cut / lift-and-drift along the arc so nobody freezes!)
+    const phase = (tactics.possessionElapsed || 0) * 1.15 + e.slot * 1.7;
+    const isCornerSpot = Math.abs(spot[1] - 25) > 18;
+    if (isCornerSpot) {
+      // Lift slightly toward wing & drift back to corner to widen the passing lane
+      tx += atkDir * Math.sin(phase) * -2.2;
+      ty = clamp(ty + (ty < 25 ? 1 : -1) * (Math.sin(phase) * 1.4 + 1.0), 2.5, W - 2.5);
+    } else {
+      // Active perimeter V-cut / relocate into the ball handler's clean passing angle
+      tx += atkDir * Math.cos(phase) * 1.8;
+      ty = clamp(ty + Math.sin(phase) * 2.8, 5.5, W - 5.5);
+    }
+    sprint = dist(e.x, e.y, tx, ty) > 6.5;
   }
 
   return { tx, ty, sprint, action: null };
@@ -872,16 +975,18 @@ function maybeAIDefensivePlay(engine, def, holder, defHoopX, defHoopY, dt, aggMu
   if (!def || !holder || def.stunTimer > 0) return null;
   const d = dist(def.x, def.y, holder.x, holder.y);
 
-  // 1. Active steal poke when ball handler exposes the ball or dribbles carelessly close!
-  if (d < 3.6 && (!def.aiStealCooldown || def.aiStealCooldown <= 0)) {
+  // 1. Disciplined, selective steal poke only when ball handler exposes the ball or defender is an elite ball-hawk!
+  if (d < 3.4 && (!def.aiStealCooldown || def.aiStealCooldown <= 0)) {
     const prot = evaluateDribbleProtection(holder, def, W);
     const stlAttr = def.player.attrs.steal ?? 65;
     const hndAttr = holder.player.attrs.handle ?? 70;
-    const exposedBonus = prot.exposed ? 2.1 : 0.55;
-    const perSecChance = clamp((0.18 + (stlAttr - hndAttr) * 0.008) * exposedBonus * aggMult, 0.04, 0.75);
-    if (Math.random() < perSecChance * dt) {
-      def.aiStealCooldown = randRange(1.6, 3.0);
-      return { type: 'steal_poke', target: holder };
+    if (prot.exposed || stlAttr >= 78) {
+      const exposedBonus = prot.exposed ? 1.55 : 0.38;
+      const perSecChance = clamp((0.09 + (stlAttr - hndAttr) * 0.004) * exposedBonus * aggMult, 0.02, 0.28);
+      if (Math.random() < perSecChance * dt) {
+        def.aiStealCooldown = randRange(3.2, 5.4);
+        return { type: 'steal_poke', target: holder };
+      }
     }
   }
 
