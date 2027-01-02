@@ -187,9 +187,19 @@ export default function App() {
   }, 100);
 
   // Dynamic orientation & pinch-to-zoom:
-  // Free portrait <-> landscape + pinch-to-zoom everywhere outside live 5v5 gameplay;
-  // sensor-landscape + locked 1x viewport during live 5v5 gameplay.
-  const isInLiveGameplay = Boolean(liveSession && liveSession.mode === 'play');
+  // Free portrait <-> landscape + pinch-to-zoom everywhere outside active live 5v5 court gameplay
+  // (including Simcast and Postgame / Post-Simcast Box Scores!);
+  // sensor-landscape + locked 1x viewport ONLY while live 5v5 court play is active.
+  const [liveCourtActive, setLiveCourtActive] = useState(false);
+  useEffect(() => {
+    if (!liveSession) {
+      setLiveCourtActive(false);
+    } else {
+      setLiveCourtActive(liveSession.mode === 'play' && !liveSession.session?.done);
+    }
+  }, [liveSession]);
+
+  const isInLiveGameplay = Boolean(liveSession && liveCourtActive);
   useEffect(() => {
     try {
       const vp = document.querySelector('meta[name="viewport"]');
@@ -602,6 +612,7 @@ export default function App() {
         }}
         onFinish={handleFinishLiveGame}
         onExitWithoutSave={() => setLiveSession(null)}
+        onLiveCourtChange={setLiveCourtActive}
       />
     );
   }

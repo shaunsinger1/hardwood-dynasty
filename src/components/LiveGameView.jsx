@@ -65,10 +65,13 @@ export function LiveGameView({
   onToggleSound,
   onFinish,
   onExitWithoutSave,
+  onLiveCourtChange,
 }) {
   const initSide = userSide === 'away' ? 'away' : 'home';
   const [mode, setMode] = useState(initialMode);
   const [activeUserSide, setActiveUserSide] = useState(userSide);
+  const [postgameStatTab, setPostgameStatTab] = useState('traditional');
+  const [postgameTeamFilter, setPostgameTeamFilter] = useState('both');
   const [hud, setHud] = useState({
     homeScore: session.homeScore,
     awayScore: session.awayScore,
@@ -482,6 +485,20 @@ export function LiveGameView({
   const latestVerdict = hud.lastChallengeResult || session.lastChallengeResult || null;
   const activeVerdict = !hud.ended && !activeChallenge && latestVerdict && latestVerdict.at !== dismissedVerdictAt ? latestVerdict : null;
   const isLiveCourt = mode === 'play' && !hud.ended;
+
+  // Immediately unlock portrait/landscape rotation, scrolling, and pinch-to-zoom
+  // the moment live 5v5 court play transitions to Simcast or ends on the Postgame Box Score!
+  useEffect(() => {
+    onLiveCourtChange?.(isLiveCourt);
+    return () => onLiveCourtChange?.(false);
+  }, [isLiveCourt, onLiveCourtChange]);
+
+  useEffect(() => {
+    if (hud.ended) {
+      setShowPauseDrawer(false);
+      try { window.scrollTo({ top: 0, behavior: 'instant' }); } catch { window.scrollTo(0, 0); }
+    }
+  }, [hud.ended]);
   const offTeamAbbr = hud.possession === 'home' ? home.abbr : away.abbr;
   const defTeamAbbr = hud.possession === 'home' ? away.abbr : home.abbr;
   const defSchemeShort = DEFENSIVE_SCHEMES[hud.defScheme]?.short || 'MAN';
@@ -1433,7 +1450,8 @@ export function LiveGameView({
                 <button className="btn" onClick={() => setShowPhysicsLab(true)}><SlidersHorizontal size={14} /> Ball Physics Lab</button>
                 <button className="btn" onClick={handleEnterSimcast}>Switch to Simcast</button>
                 <button
-                  className="btn btn-danger"
+                  className="btn"
+                  style={{ borderColor: 'rgba(229,163,67,0.55)', color: '#fbbf24' }}
                   onClick={() => setConfirmAction({
                     title: 'Sim Rest of Game?',
                     message: 'Are you sure you want to simulate the rest of this game to the final buzzer?',
@@ -1443,6 +1461,12 @@ export function LiveGameView({
                   })}
                 >
                   Sim Rest of Game
+                </button>
+                <button
+                  className="btn btn-danger"
+                  onClick={requestExitGame}
+                >
+                  Quit Game
                 </button>
               </div>
             </div>
@@ -1481,18 +1505,26 @@ export function LiveGameView({
         </div>
       )}
 
-      {/* Postgame Final Recap */}
+      {/* Postgame / Post-Simcast Final Recap — Fully Scrollable, Rotatable (Portrait <-> Landscape) & Pinch-Zoomable */}
       {hud.ended && (
-        <div className="page-body stack-md" style={{ maxWidth: 1200 }}>
+        <div
+          className="page-body stack-md"
+          style={{
+            maxWidth: 1200,
+            width: '100%',
+            paddingBottom: 'max(48px, env(safe-area-inset-bottom))',
+            touchAction: 'pan-x pan-y pinch-zoom',
+          }}
+        >
           <div className="panel panel-pad stack-md">
-            <div className="row-between row-wrap">
+            <div className="row-between row-wrap" style={{ gap: 12 }}>
               <div>
-                <div className="eyebrow">Postgame Report</div>
-                <h2 className="font-display" style={{ fontSize: 38, fontWeight: 800 }}>
+                <div className="eyebrow">Postgame Report · Final</div>
+                <h2 className="font-display" style={{ fontSize: 'clamp(22px, 5vw, 38px)', fontWeight: 800, lineHeight: 1.12 }}>
                   {away.name} {session.awayScore} — {home.name} {session.homeScore}
                 </h2>
                 {mvp && mvpLine && (
-                  <div className="row" style={{ gap: 8, marginTop: 6 }}>
+                  <div className="row row-wrap" style={{ gap: 8, marginTop: 6 }}>
                     <span className="tag tag-gold">PLAYER OF THE GAME</span>
                     <span style={{ fontWeight: 700 }}>{mvp.name}</span>
                     <span className="text-secondary font-mono" style={{ fontSize: 12 }}>
@@ -1501,42 +1533,167 @@ export function LiveGameView({
                   </div>
                 )}
               </div>
-              <button className="btn btn-primary btn-lg" onClick={() => { if (!session.done) finalizeSession(session); onFinish(session); }}>
-                Save &amp; Continue
-              </button>
+              <div className="row row-wrap" style={{ gap: 8 }}>
+                <button className="btn btn-primary btn-lg" onClick={() => { if (!session.done) finalizeSession(session); onFinish(session); }}>
+                  Save &amp; Continue
+                </button>
+              </div>
+            </div>
+
+            {/* Postgame Box Score Controls (Immediately visible without digging!) */}
+            <div className="row-between row-wrap" style={{ gap: 8, paddingTop: 4 }}>
+              <div className="row row-wrap" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${postgameTeamFilter === 'both' ? 'btn-primary' : ''}`}
+                  onClick={() => setPostgameTeamFilter('both')}
+                >
+                  Both Teams
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${postgameTeamFilter === 'away' ? 'btn-primary' : ''}`}
+                  onClick={() => setPostgameTeamFilter('away')}
+                >
+                  {away.abbr} ({session.awayScore})
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${postgameTeamFilter === 'home' ? 'btn-primary' : ''}`}
+                  onClick={() => setPostgameTeamFilter('home')}
+                >
+                  {home.abbr} ({session.homeScore})
+                </button>
+              </div>
+              <div className="row" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${postgameStatTab === 'traditional' ? 'btn-primary' : ''}`}
+                  onClick={() => setPostgameStatTab('traditional')}
+                >
+                  Traditional
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${postgameStatTab === 'advanced' ? 'btn-primary' : ''}`}
+                  onClick={() => setPostgameStatTab('advanced')}
+                >
+                  Advanced
+                </button>
+              </div>
+            </div>
+
+            {/* Full Scrollable Postgame Box Scores */}
+            <div className={postgameTeamFilter === 'both' ? 'grid-2' : 'stack-md'}>
+              {(postgameTeamFilter === 'both' ? ['away', 'home'] : [postgameTeamFilter]).map(sk => {
+                const tm = sk === 'home' ? home : away;
+                const allRows = Object.values(session.box?.[sk] || {});
+                const activeRows = allRows.filter(
+                  l => (l.min || 0) > 0 || (l.fga || 0) > 0 || (l.fta || 0) > 0 || (l.pts || 0) > 0
+                    || (l.reb || 0) > 0 || (l.ast || 0) > 0 || (l.stl || 0) > 0 || (l.blk || 0) > 0
+                    || (l.tov || 0) > 0 || (l.pf || 0) > 0
+                );
+                const rows = (activeRows.length > 0 ? activeRows : allRows.slice(0, 8))
+                  .sort((a, b) => (b.pts || 0) - (a.pts || 0) || (b.min || 0) - (a.min || 0));
+                return (
+                  <div key={sk} className="panel" style={{ overflow: 'hidden' }}>
+                    <div className="panel-header">
+                      <div className="panel-title">{tm.city} {tm.name} ({tm.abbr}) Box Score</div>
+                      <span className="font-mono text-gold" style={{ fontWeight: 700, fontSize: 13 }}>
+                        {sk === 'home' ? session.homeScore : session.awayScore} PTS
+                      </span>
+                    </div>
+                    <div className="table-wrap" style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch', touchAction: 'pan-x pan-y pinch-zoom' }}>
+                      {postgameStatTab === 'traditional' ? (
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th>Player</th>
+                              <th className="num">MIN</th>
+                              <th className="num">PTS</th>
+                              <th className="num">REB</th>
+                              <th className="num">AST</th>
+                              <th className="num">STL</th>
+                              <th className="num">BLK</th>
+                              <th className="num">FG</th>
+                              <th className="num">3PT</th>
+                              <th className="num">FT</th>
+                              <th className="num">TOV</th>
+                              <th className="num">PF</th>
+                              <th className="num">+/-</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {rows.map(l => (
+                              <tr key={l.playerId}>
+                                <td style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>{l.name}</td>
+                                <td className="num">{Math.round(l.min || 0)}</td>
+                                <td className="num" style={{ fontWeight: 700 }}>{l.pts || 0}</td>
+                                <td className="num">{l.reb || 0}</td>
+                                <td className="num">{l.ast || 0}</td>
+                                <td className="num">{l.stl || 0}</td>
+                                <td className="num">{l.blk || 0}</td>
+                                <td className="num">{l.fgm || 0}-{l.fga || 0}</td>
+                                <td className="num">{l.tpm || 0}-{l.tpa || 0}</td>
+                                <td className="num">{l.ftm || 0}-{l.fta || 0}</td>
+                                <td className="num">{l.tov || 0}</td>
+                                <td className="num">{l.pf || 0}</td>
+                                <td className={`num ${(l.plusMinus || 0) > 0 ? 'text-win' : (l.plusMinus || 0) < 0 ? 'text-loss' : ''}`}>
+                                  {(l.plusMinus || 0) > 0 ? '+' : ''}{l.plusMinus || 0}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th>Player</th>
+                              <th className="num">MIN</th>
+                              <th className="num">PTS</th>
+                              <th className="num">TS%</th>
+                              <th className="num">eFG%</th>
+                              <th className="num">GmSc</th>
+                              <th className="num">OREB</th>
+                              <th className="num">DREB</th>
+                              <th className="num">+/-</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {rows.map(l => {
+                              const tsa = (l.fga || 0) + 0.44 * (l.fta || 0);
+                              const tsPct = tsa > 0 ? (((l.pts || 0) / (2 * tsa)) * 100).toFixed(1) : '—';
+                              const efgPct = (l.fga || 0) > 0 ? ((((l.fgm || 0) + 0.5 * (l.tpm || 0)) / l.fga) * 100).toFixed(1) : '—';
+                              const gmSc = calcGameScore(l).toFixed(1);
+                              return (
+                                <tr key={l.playerId}>
+                                  <td style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>{l.name}</td>
+                                  <td className="num">{Math.round(l.min || 0)}</td>
+                                  <td className="num" style={{ fontWeight: 700 }}>{l.pts || 0}</td>
+                                  <td className="num">{tsPct === '—' ? '—' : `${tsPct}%`}</td>
+                                  <td className="num">{efgPct === '—' ? '—' : `${efgPct}%`}</td>
+                                  <td className="num" style={{ fontWeight: 700 }}>{gmSc}</td>
+                                  <td className="num">{l.oreb || 0}</td>
+                                  <td className="num">{l.dreb || 0}</td>
+                                  <td className={`num ${(l.plusMinus || 0) > 0 ? 'text-win' : (l.plusMinus || 0) < 0 ? 'text-loss' : ''}`}>
+                                    {(l.plusMinus || 0) > 0 ? '+' : ''}{l.plusMinus || 0}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
             <div className="grid-2">
               <ShotChart shots={session.shots.filter(s => s.side === 'away')} title={`${away.name} Shot Chart`} />
               <ShotChart shots={session.shots.filter(s => s.side === 'home')} title={`${home.name} Shot Chart`} />
-            </div>
-
-            <div className="grid-2">
-              {['away', 'home'].map(sk => {
-                const tm = sk === 'home' ? home : away;
-                const rows = Object.values(session.box[sk]).filter(l => l.min > 0.1 || l.fga > 0).sort((a, b) => b.pts - a.pts);
-                return (
-                  <div key={sk} className="panel table-wrap">
-                    <div className="panel-header"><div className="panel-title">{tm.abbr} Box Score</div></div>
-                    <table className="data-table">
-                      <thead><tr><th>Player</th><th className="num">PTS</th><th className="num">REB</th><th className="num">AST</th><th className="num">FG</th><th className="num">3PT</th><th className="num">+/-</th></tr></thead>
-                      <tbody>
-                        {rows.map(l => (
-                          <tr key={l.playerId}>
-                            <td>{l.name}</td>
-                            <td className="num" style={{ fontWeight: 700 }}>{l.pts}</td>
-                            <td className="num">{l.reb}</td>
-                            <td className="num">{l.ast}</td>
-                            <td className="num">{l.fgm}-{l.fga}</td>
-                            <td className="num">{l.tpm}-{l.tpa}</td>
-                            <td className={`num ${l.plusMinus > 0 ? 'text-win' : l.plusMinus < 0 ? 'text-loss' : ''}`}>{l.plusMinus > 0 ? '+' : ''}{l.plusMinus}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                );
-              })}
             </div>
           </div>
         </div>
