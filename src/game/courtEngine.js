@@ -61,6 +61,8 @@ import {
   resetPossessionTactics,
   computeOffensiveAI,
   computeDefensiveAI,
+  getLiveGameContext,
+  computePumpFakeBiteChance,
 } from './basketballAI.js';
 
 export { DEFENSIVE_SCHEMES, DEFENSIVE_SCHEME_IDS };
@@ -1697,9 +1699,20 @@ export class CourtEngine {
     const defStance = getStanceDef(defStanceId);
     const liveHeat = getSessionHeat(this.session);
 
-    // Chippiness & stance shooting modifier in live play
+    // Chippiness, stance & organic NBA run momentum (modulated by Resilience — no cheesy screen shake!)
     const chipMod = getChippinessShootMod(shooter.player, liveHeat, defStanceId);
-    finalProb = clamp(finalProb + chipMod - (defStance.defMod || 0) + (offStance.shootPoise || 0), 0.12, 0.92);
+    let momentumMod = 0;
+    const runPts = this.tactics?.activeRunPts || 0;
+    if (runPts >= 6) {
+      if (this.tactics.activeRunSide === shooter.side) {
+        momentumMod = Math.min(0.045, 0.02 + (runPts - 6) * 0.005); // Team on a run plays loose & rhythmic
+      } else {
+        const res = ensurePlayerPersonality(shooter.player).resilience ?? 65;
+        // High-resilience veterans stay calm and lock in; low-resilience players tighten up slightly under a big run
+        if (res < 66) momentumMod = -clamp((66 - res) * 0.0014, 0, 0.035);
+      }
+    }
+    finalProb = clamp(finalProb + chipMod + momentumMod - (defStance.defMod || 0) + (offStance.shootPoise || 0), 0.12, 0.92);
 
     const drawAttr = shooter.player.attrs.drawFoul ?? 60;
     const discAttr = closestDef?.player.attrs.defDiscipline ?? closestDef?.player.attrs.defIQ ?? 60;
@@ -3738,7 +3751,9 @@ export class CourtEngine {
               return;
             }
             const scrPower = scrSet * 0.60 + scr.player.attrs.strength * 0.30 + scr.player.attrs.offIQ * 0.10;
-            const defNav = (def.player.attrs.screenNav ?? def.player.attrs.perimD) * 0.58 + (def.player.attrs.hipFluidity ?? def.player.attrs.speed) * 0.24 + def.player.attrs.defIQ * 0.18;
+            const liveCtx = this._gameContext;
+            const backlineCallout = (liveCtx?.defSide === def.side && liveCtx?.defAura?.leaderId && liveCtx?.defAura?.isBackline) ? 8 : 0;
+            const defNav = (def.player.attrs.screenNav ?? def.player.attrs.perimD) * 0.58 + (def.player.attrs.hipFluidity ?? def.player.attrs.speed) * 0.24 + def.player.attrs.defIQ * 0.18 + backlineCallout;
             const skinnyChance = defNav >= scrPower - 4 ? clamp(0.26 + (defNav - scrPower) * 0.016, 0.14, 0.72) : 0.08;
             if (Math.random() < skinnyChance) {
               // Defender gets skinny and slips through cleanly!
@@ -4091,10 +4106,10 @@ export class CourtEngine {
     if (!e || (e.anim && e.anim.timer > 0.05)) return;
     e.anim = { type: 'pump_fake', timer: 0.36, duration: 0.36, fromHand: e.dribbleHand || 'right', dir: 1, startFacing: e.facing };
     const opps = this.getTeamEntities(e.side === 'home' ? 'away' : 'home');
+    const ctx = getLiveGameContext(this);
     for (const def of opps) {
       if (dist(e.x, e.y, def.x, def.y) < 5.2 && def.z <= 0.1) {
-        const iq = def.player.attrs.defIQ ?? 65;
-        if (Math.random() < clamp(0.55 - (iq - 65) * 0.008, 0.18, 0.72)) {
+        if (Math.random() < computePumpFakeBiteChance(def, ctx)) {
           def.z = 0.5;
           def.vz = 9.5;
           def.stunTimer = 0.52;
@@ -4256,28 +4271,29 @@ export class CourtEngine {
     let tx = plan.tx ?? e.x;
     let ty = plan.ty ?? e.y;
 
-    // Avoid 3-second key violations for AI
-    if (isOffense && (e.offKeyTimer || 0) > 1.85 && this.ball.holderId !== e.id) {
-      ty = e.y < 25 ? 14.2 : 35.8;
-    } else if (!isOffense && (e.defKeyTimer || 0) > 1.85) {
-      ty = e.y < 25 ? 14.2 : 35.8;
+    // Avoid 3-second key violations for AI (step cleanly out of paint well before 3.0s!)
+    if (isOffense && (e.offKeyTimer || 0) > 1.25 && this.ball.holderId !== e.id) {
+      ty = e.y < 25 ? 14.0 : 36.0;
+    } else if (!isOffense && (e.defKeyTimer || 0) > 1.45) {
+      ty = e.y < 25 ? 14.0 : 36.0;
     }
     tx = clamp(tx, 2.2, L - 2.2);
     ty = clamp(ty, 2.2, W - 2.2);
 
     const dx = tx - e.x, dy = ty - e.y;
     const d = Math.hypot(dx, dy);
+    const motorMult = clamp(plan.motorMult ?? 1.0, 0.88, 1.12);
     const sprintBoost = plan.sprint && e.turbo > 10 ? 1.22 : 0.96;
     if (plan.sprint && d > 1.8) e.turbo = Math.max(0, e.turbo - dt * 10);
     else e.turbo = Math.min(100, e.turbo + dt * 15);
 
     // Don't immediately overwrite a dribble move's burst velocity!
     const inMove = Boolean(e.anim && e.anim.timer > 0 && DRIBBLE_MOVES[e.anim.type]);
-    const spdCap = maxSpd * sprintBoost * (isOffense ? 1.0 : (e.isDefStance ? 0.90 : 0.99));
+    const spdCap = maxSpd * sprintBoost * motorMult * (isOffense ? 1.0 : (e.isDefStance ? 0.90 : 0.99));
     const spd = d > 0.55 ? Math.min(spdCap, d * 5.8) : 0;
     const desiredVx = d > 0.1 ? (dx / d) * spd : 0;
     const desiredVy = d > 0.1 ? (dy / d) * spd : 0;
-    const blend = inMove ? 3.2 : (e.isDefStance ? 12.8 : (plan.sprint ? 11.4 : 9.8));
+    const blend = (inMove ? 3.2 : (e.isDefStance ? 12.8 : (plan.sprint ? 11.4 : 9.8))) * (0.92 + motorMult * 0.08);
     e.vx += (desiredVx - e.vx) * Math.min(1, blend * dt);
     e.vy += (desiredVy - e.vy) * Math.min(1, blend * dt);
   }
@@ -4549,21 +4565,25 @@ export class CourtEngine {
       if (!isInboundPass) {
         const opps = this.getTeamEntities(to.side === 'home' ? 'away' : 'home');
         const isSkipPass = (b.passDist || 12) > 24;
-        const laneRadius = isSkipPass ? 2.5 : 1.85;
+        const laneRadius = isSkipPass ? 1.85 : 1.45;
         const handDeflectMult = b.passDeflectMult || 1.0;
+        const passerSkill = fromEnt
+          ? ((fromEnt.player.attrs.pass ?? 70) * 0.55 + (fromEnt.player.attrs.offIQ ?? 68) * 0.45)
+          : 70;
+        const passSkillMult = clamp(1.22 - (passerSkill - 62) * 0.018, 0.32, 1.30);
         if (!b.passCheckedIds) b.passCheckedIds = new Set();
         const distFromPasser = fromEnt ? dist(b.x, b.y, fromEnt.x, fromEnt.y) : 99;
         const distToReceiver = dist(b.x, b.y, to.x, to.y);
         // Only defenders truly in the passing lane (not hugging the passer or catching hip) can jump a pass!
-        if (distFromPasser > 2.6 && distToReceiver > 2.2) {
+        if (distFromPasser > 2.8 && distToReceiver > 2.4) {
           for (const opp of opps) {
             if (b.passCheckedIds.has(opp.id)) continue;
             const dOpp = dist(b.x, b.y, opp.x, opp.y);
             if (dOpp < laneRadius) {
               b.passCheckedIds.add(opp.id);
-              const touchChance = clamp(((opp.player.attrs.steal / 100) * 0.16 + (isSkipPass ? 0.08 : 0.015)) * handDeflectMult, 0.03, 0.30);
+              const touchChance = clamp(((opp.player.attrs.steal / 100) * 0.11 + (isSkipPass ? 0.04 : 0.01)) * handDeflectMult * passSkillMult, 0.015, 0.20);
               if (Math.random() < touchChance) {
-                if (Math.random() < 0.34 && dOpp < 1.55) {
+                if (Math.random() < 0.34 && dOpp < 1.35) {
               // Clean interception
               b.state = 'held'; b.holderId = opp.id; b.lastTouchedSide = opp.side;
               b.vx = 0; b.vy = 0; b.vz = 0; b.trail = [];
