@@ -1109,23 +1109,36 @@ export class CourtRenderer3D {
         rig.leftArm.shoulder.rotation.x = -0.5;
         rig.leftArm.shoulder.rotation.z = 0.3;
       } else if (hasBall) {
-        // Active Left or Right Hand dribbling (off-arm acts as shield/guard arm!)
-        const dribblePulse = Math.sin((e.dribblePhase || performance.now() * 0.012)) * 0.38;
-        const rightDrib = e.dribbleHand !== 'left';
-        if (rightDrib) {
-          rig.rightArm.shoulder.rotation.x = -0.78 + dribblePulse;
-          rig.rightArm.elbow.rotation.x = -0.65;
-          rig.rightArm.shoulder.rotation.z = -0.22;
-          rig.leftArm.shoulder.rotation.x = -0.58;
-          rig.leftArm.elbow.rotation.x = -0.75;
-          rig.leftArm.shoulder.rotation.z = 0.42;
+        const isTwoHandHold = e.dribbleState === 'picked_up' || (e.dribbleState === 'triple_threat' && spd < 1.6);
+        if (isTwoHandHold) {
+          // Two-hand Triple-Threat / Dead-Dribble secure chest-hip hold!
+          rig.rightArm.shoulder.rotation.x = -0.92;
+          rig.rightArm.elbow.rotation.x = -1.05;
+          rig.rightArm.shoulder.rotation.z = 0.25;
+          rig.leftArm.shoulder.rotation.x = -0.92;
+          rig.leftArm.elbow.rotation.x = -1.05;
+          rig.leftArm.shoulder.rotation.z = -0.25;
         } else {
-          rig.leftArm.shoulder.rotation.x = -0.78 + dribblePulse;
-          rig.leftArm.elbow.rotation.x = -0.65;
-          rig.leftArm.shoulder.rotation.z = 0.22;
-          rig.rightArm.shoulder.rotation.x = -0.58;
-          rig.rightArm.elbow.rotation.x = -0.75;
-          rig.rightArm.shoulder.rotation.z = -0.42;
+          // Tight close-to-hip NBA dribble synced to ball bounce phase (off-arm shields defender!)
+          const bPhase = engine.ball?.dribblePhase || 0;
+          const u = bPhase - Math.floor(bPhase);
+          const dribblePulse = Math.sin(u * Math.PI * 2) * 0.28;
+          const rightDrib = e.dribbleHand !== 'left';
+          if (rightDrib) {
+            rig.rightArm.shoulder.rotation.x = -0.62 + dribblePulse;
+            rig.rightArm.elbow.rotation.x = -0.82;
+            rig.rightArm.shoulder.rotation.z = -0.14;
+            rig.leftArm.shoulder.rotation.x = -0.58;
+            rig.leftArm.elbow.rotation.x = -0.88;
+            rig.leftArm.shoulder.rotation.z = 0.36;
+          } else {
+            rig.leftArm.shoulder.rotation.x = -0.62 + dribblePulse;
+            rig.leftArm.elbow.rotation.x = -0.82;
+            rig.leftArm.shoulder.rotation.z = 0.14;
+            rig.rightArm.shoulder.rotation.x = -0.58;
+            rig.rightArm.elbow.rotation.x = -0.88;
+            rig.rightArm.shoulder.rotation.z = -0.36;
+          }
         }
       } else if (e.isDefStance) {
         // Wide active hands on defense (shading shooter's strong side)

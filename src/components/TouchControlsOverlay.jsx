@@ -24,13 +24,22 @@ export function shouldShowTouchControls(mode = getTouchControlsMode()) {
   return typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
 }
 
-function VirtualStick({ size = 112, knobSize = 44, label, accent = '#e5a343', onMove, onFlick }) {
+function VirtualStick({ size = 112, knobSize = 44, label, accent = '#e5a343', onMove, onFlick, holdTick = false }) {
   const baseRef = useRef(null);
   const pointerIdRef = useRef(null);
   const flickedRef = useRef(false);
+  const lastVecRef = useRef({ x: 0, y: 0 });
+  const holdTimerRef = useRef(null);
   const [knob, setKnob] = useState({ x: 0, y: 0, active: false });
 
   const maxR = (size - knobSize) / 2;
+
+  const stopHoldTick = () => {
+    if (holdTimerRef.current) {
+      clearInterval(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  };
 
   const updateFromEvent = (e) => {
     const rect = baseRef.current?.getBoundingClientRect();
@@ -46,6 +55,7 @@ function VirtualStick({ size = 112, knobSize = 44, label, accent = '#e5a343', on
     }
     const nx = dx / maxR;
     const ny = dy / maxR;
+    lastVecRef.current = { x: nx, y: ny };
     setKnob({ x: dx, y: dy, active: true });
     if (onMove) onMove(nx, ny);
     if (onFlick && !flickedRef.current && Math.hypot(nx, ny) > 0.62) {
@@ -55,8 +65,10 @@ function VirtualStick({ size = 112, knobSize = 44, label, accent = '#e5a343', on
   };
 
   const reset = () => {
+    stopHoldTick();
     pointerIdRef.current = null;
     flickedRef.current = false;
+    lastVecRef.current = { x: 0, y: 0 };
     setKnob({ x: 0, y: 0, active: false });
     if (onMove) onMove(0, 0);
   };
@@ -70,6 +82,14 @@ function VirtualStick({ size = 112, knobSize = 44, label, accent = '#e5a343', on
         pointerIdRef.current = e.pointerId;
         baseRef.current?.setPointerCapture?.(e.pointerId);
         updateFromEvent(e);
+        if (holdTick && onMove) {
+          stopHoldTick();
+          holdTimerRef.current = setInterval(() => {
+            if (pointerIdRef.current !== null) {
+              onMove(lastVecRef.current.x, lastVecRef.current.y);
+            }
+          }, 40);
+        }
       }}
       onPointerMove={(e) => {
         if (pointerIdRef.current !== e.pointerId) return;
@@ -323,7 +343,8 @@ export function TouchControlsOverlay({ engineRef, hud, userSide }) {
             knobSize={36}
             label={onOffense ? 'PRO STICK' : 'CONTEST'}
             accent="#4ea5d9"
-            onFlick={(rx, ry) => engineRef.current?.touchRightStick(rx, ry)}
+            holdTick
+            onMove={(rx, ry) => engineRef.current?.setTouchRightStick(rx, ry)}
           />
         </div>
 

@@ -54,6 +54,20 @@ const COMBOS = [
     desc: 'Crouch and slide laterally using Lateral Ability & Hip Fluidity (drains Stamina). Walls up drives!',
   },
   {
+    name: '2K Pro-Stick: Flowing Moves (Keep Moving)',
+    keys: 'F / Right Stick Flicks & Spin',
+    pad: 'RS Flick Off-Hand (Cross), Diag-Back (Between Legs), Back (Behind Back), Same-Hand (In & Out), Rotate (Spin)',
+    touch: 'Pro-Stick Flick / Rotate',
+    desc: 'Crossovers, Between-the-Legs, Behind-the-Back, Spins, and In-and-Outs keep your momentum flowing smoothly.',
+  },
+  {
+    name: '2K Pro-Stick: Plant & Pace Moves (Slow / Freeze)',
+    keys: 'Right Stick Holds & Quick Brakes',
+    pad: 'RS Hold Same-Hand (Hesi), Hold Off-Hand (Shammgod), Flick Forward (Stutter), Sprint + Flick Back (Snatch Back)',
+    touch: 'Pro-Stick Hold / Brake Flick',
+    desc: 'Hesitations, Shammgods, Snatch Backs, and Stutter Steps brake or plant you to freeze defenders — chain cleanly into a Flow move for a combo boost!',
+  },
+  {
     name: 'Hard Foul vs Touch Foul',
     keys: 'Hold Shift + F or Space on Driver',
     pad: 'Hold RT / R2 + X / Y near Shooter',
@@ -80,14 +94,15 @@ const KEYBOARD_MAP = [
 
 const MECHANICS_CODES = [
   { title: 'Gravity & Spacing', detail: 'High-3PT shooters (80+ 3PT, Deep Range) pull defenders tight to the arc, opening driving lanes. Non-shooters (<55 3PT) get sagged off, clogging the paint!' },
-  { title: 'Creating Space & Dribble Moves', detail: 'Crossovers/spins create blow-bys, but expose the ball mid-move and drain Turbo. Crossing over with low Turbo (<20) or low Handle into a set defender risks a Lost-Ball turnover!' },
+  { title: 'Skill-Based 1v1 Dribble Battles (4 Outcomes)', detail: 'Every dribble move resolves into Clean Win, Small Win, Neutral, or Turnover based on timing, defender read, ratings, strong vs. weak off-hand, and fatigue. Flashy moves (Shammgod, Spin) pay off bigger but risk more turnovers; repeating or spamming moves during recovery gets read & stripped!' },
+  { title: 'Real Dribble Pickup, Pivot Foot & Traveling', detail: 'You start in Triple Threat [TT], transition to Live Dribble [L]/[R], and once you pick up your dribble (pump fake / gather stop -> [DEAD]), you CANNOT start dribbling again! You can pivot legally on your pivot foot, but trying to dribble again = DOUBLE DRIBBLE, and dragging/running off your pivot foot or up-and-down = TRAVELING!' },
   { title: 'Pick & Roll / Screens (Risk vs Reward)', detail: 'Screens wall off defenders and free rollers to the rim. Risk: if your screener is still moving when colliding with a defender, an Illegal Moving Screen offensive foul is called!' },
   { title: 'Passing (Skip Pass vs Short Pass)', detail: 'Cross-court skip passes punish help defenders for wide-open 3s, but spend longer in the air with higher interception/deflection risk than short crisp passes.' },
   { title: 'Block Jumps & Steal Gambles', detail: 'Blocks & steals create instant turnovers, but whiffing a steal lunge (0.36s stun) or mistiming a jump contest (0.25s landing recovery) opens an immediate blow-by lane!' },
   { title: 'Playbook Identity (5-Out · PnR · Horns · Post · Iso)', detail: '5-Out maximizes spacing (-ORB presence). PnR creates rim/roll pressure (screen foul risk). Horns opens elbow/corner reads (tighter lanes). Post-Up draws fouls & doubles (5s back-to-basket risk). Iso clears a side for 1v1 stars (low assist / high fatigue).' },
-  { title: 'Dribble Height & Steals', detail: 'Shorter guards with high Ball Handle have lower, tighter dribbles that are harder to steal. Tall players dribble higher and are more vulnerable during crossovers.' },
+  { title: 'Dribble Height & Strong/Off-Hand Protection', detail: 'Tighter hip-pocket dribbles protect the ball. Shield the ball away from the defender with your body; using a weak off-hand narrows move timing and spikes turnover risk.' },
   { title: 'NBA Fouls, Hard vs Touch & Bonus', detail: '5th team foul in a quarter = 2 Bonus FTs. 6 PFs = Foul Out. Includes Touch, Hard, Reaching, Blocking, Charging, Transition Take (1 FT + Ball), Clear Path (2 FTs + Ball), and Flagrant 1/2.' },
-  { title: 'NBA Violations', detail: '24s Shot Clock (14s on OREB), 8s Backcourt, 5s Back-to-Basket, 3s Offensive & Defensive Key, Out-of-Bounds on loose balls & dribbles.' },
+  { title: 'NBA Violations', detail: '24s Shot Clock (14s on OREB), 8s Backcourt, 5s Back-to-Basket, 3s Offensive & Defensive Key, Traveling, Double Dribble, and Out-of-Bounds on loose balls & dribbles.' },
 ];
 
 export function ControlsGuideModal({ onClose, onStartTutorial }) {

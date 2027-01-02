@@ -41,6 +41,18 @@ import {
   evaluateDriveAndFootwork,
   evaluateDefensiveContestBiomech,
 } from './limbBiomechanics.js';
+import {
+  DRIBBLE_BATTLE_CONFIG,
+  DRIBBLE_MOVES,
+  ProStickTracker,
+  resolveProStickMove,
+  ensureEntityDribbleState,
+  resetDribbleOnCatch,
+  pickUpDribble,
+  resolveDribbleBattle,
+  loadDribbleControlScheme,
+  saveDribbleControlScheme,
+} from './dribbleEngine.js';
 
 const L = COURT_DIMS.LENGTH; // 94 ft
 const W = COURT_DIMS.WIDTH;  // 50 ft
@@ -323,8 +335,12 @@ export class CourtEngine {
     this.netWave = { left: 0, right: 0 };
     this.banner = { text: '', sub: '', timer: 0, color: '#e5a343' };
 
-    // Entities & tunable 3D ball physics settings
+    // Entities & tunable 3D ball physics + Pro-Stick dribble engine
     this.physicsCfg = loadBallPhysicsConfig();
+    this.dribbleControlScheme = loadDribbleControlScheme();
+    this.padProStick = new ProStickTracker();
+    this.touchProStick = new ProStickTracker();
+    this._prevBallHolderId = null;
     this.entities = [];
     this.controlledId = null;
     this.ball = {
@@ -426,6 +442,16 @@ export class CourtEngine {
           dribbleMoveDur,
           dribbleHeightFactor,
           dribbleHand: ensurePlayerLimbs(p).dominantHand,
+          dribbleState: 'triple_threat',
+          dribbleRecovery: 0,
+          recentMoves: [],
+          lastMoveCategory: null,
+          lastMoveEndedAt: 0,
+          gatherSteps: 0,
+          gatherStepDist: 0,
+          pivotX: L / 2 + (side === 'home' ? -10 : 10),
+          pivotY: 12 + slot * 6.5,
+          deadDribbleJabUsed: false,
           pivotFoot: ensurePlayerLimbs(p).dominantHand === 'right' ? 'left' : 'right',
           activeShootHand: ensurePlayerLimbs(p).dominantHand,
           activeTakeoffLeg: ensurePlayerLimbs(p).jumpFoot,
@@ -1032,30 +1058,14 @@ export class CourtEngine {
       setVirtualKey('KeyW', y < -DZ || dUp);
       setVirtualKey('KeyS', y > DZ || dDown);
 
-      // Right stick: Pro Stick (2K dribble/post/contest) OR Icon Pass 1..4
+      // Right stick: 2K Pro-Stick (Flicks, Holds & Rotations) OR Icon Pass 1..4
       const rx = gp.axes[2] || 0, ry = gp.axes[3] || 0;
       if (rightStickMode === 'prostick') {
-        const mag = Math.hypot(rx, ry);
-        if (mag > 0.65 && !this._rsCooldown && !this.paused && this.phase !== 'ended' && this.userSide !== 'spectate') {
-          this._rsCooldown = true;
-          if (onOffense) {
-            const ctrl = this.getEntity(this.controlledId);
-            const atkR = this.attackRight(this.userSide);
-            const awayDir = atkR ? -1 : 1;
-            const wr = this.screenDirToWorld(rx, ry);
-            let move = 'crossover';
-            if (ctrl?.isPosting) {
-              if (Math.abs(wr.x) > Math.abs(wr.y)) move = (wr.x * awayDir > 0.35) ? 'shimmy' : 'drop_step';
-              else move = 'post_spin';
-            } else if (Math.abs(wr.x) > Math.abs(wr.y)) {
-              move = (wr.x * awayDir > 0.35) ? 'behind_back' : 'spin';
-            }
-            this.triggerCrossover(move);
-          } else {
-            this.triggerJumpOrContest();
-          }
-        } else if (mag < 0.3) {
-          this._rsCooldown = false;
+        if (!this.paused && this.phase !== 'ended' && this.userSide !== 'spectate') {
+          const gest = this.padProStick.update(rx, ry, performance.now());
+          if (gest) this.handleProStickGesture(gest);
+        } else {
+          this.padProStick.reset();
         }
       } else {
         setVirtualKey('Digit1', ry < -0.7);
@@ -1065,6 +1075,33 @@ export class CourtEngine {
       }
     };
     this._padRaf = requestAnimationFrame(poll);
+  }
+
+  setDribbleControlScheme(schemeId) {
+    this.dribbleControlScheme = schemeId || 'pro_stick_2k';
+    saveDribbleControlScheme(this.dribbleControlScheme);
+  }
+
+  handleProStickGesture(gest) {
+    if (!gest || this.paused || this.phase === 'ended' || this.userSide === 'spectate') return;
+    if (this.possession === this.userSide) {
+      const ctrl = this.getEntity(this.controlledId);
+      if (!ctrl) return;
+      const wr = this.screenDirToWorld(gest.rx || 0, gest.ry || 0);
+      const move = resolveProStickMove({
+        scheme: this.dribbleControlScheme,
+        gesture: gest.gesture,
+        worldX: wr.x,
+        worldY: wr.y,
+        facing: ctrl.facing || 0,
+        dribbleHand: ctrl.dribbleHand || 'right',
+        moveSpeed: Math.hypot(ctrl.vx || 0, ctrl.vy || 0),
+        isPosting: !!ctrl.isPosting,
+      });
+      this.triggerCrossover(move);
+    } else {
+      this.triggerJumpOrContest();
+    }
   }
 
   destroy() {
@@ -1101,24 +1138,19 @@ export class CourtEngine {
   setTouchSprint(on) { this.touchSprint = !!on; }
   setTouchStance(on) { this.touchStance = !!on; }
 
+  // Continuous Pro-Stick feed from Touch Right Stick (supports flicks, holds & spin rotations!)
+  setTouchRightStick(rx, ry) {
+    if (this.paused || this.phase === 'ended' || this.userSide === 'spectate') {
+      this.touchProStick.reset();
+      return;
+    }
+    const gest = this.touchProStick.update(clamp(rx, -1, 1), clamp(ry, -1, 1), performance.now());
+    if (gest) this.handleProStickGesture(gest);
+  }
+
   touchRightStick(rx, ry) {
     if (this.paused || this.phase === 'ended' || this.userSide === 'spectate') return;
-    if (this.possession === this.userSide) {
-      const ctrl = this.getEntity(this.controlledId);
-      const atkR = this.attackRight(this.userSide);
-      const awayDir = atkR ? -1 : 1;
-      const wr = this.screenDirToWorld(rx, ry);
-      let move = 'crossover';
-      if (ctrl?.isPosting) {
-        if (Math.abs(wr.x) > Math.abs(wr.y)) move = (wr.x * awayDir > 0.35) ? 'shimmy' : 'drop_step';
-        else move = 'post_spin';
-      } else if (Math.abs(wr.x) > Math.abs(wr.y)) {
-        move = (wr.x * awayDir > 0.35) ? 'behind_back' : 'spin';
-      }
-      this.triggerCrossover(move);
-    } else {
-      this.triggerJumpOrContest();
-    }
+    this.handleProStickGesture({ gesture: 'flick', rx, ry, sweepDir: 0 });
   }
 
   touchShootDown(forceRim = false) {
@@ -1317,17 +1349,40 @@ export class CourtEngine {
     }
   }
 
+  callViolation(violator, callout = 'TRAVELING!', logMsg = null) {
+    if (!violator || this.phase !== 'play') return;
+    const oppSide = violator.side === 'home' ? 'away' : 'home';
+    const vLine = this.session.box?.[violator.side]?.[violator.id];
+    if (vLine) vLine.tov += 1;
+    this.shotMeter.active = false;
+    this.addFloat(violator.x, violator.y - 2.6, callout, '#e35d56', 1.45);
+    this.logPlay(oppSide, logMsg || `${callout} on ${violator.player.name} — turnover!`, 'tov');
+    sfx.whistle?.();
+    const spot = this.computeNBAInboundSpot('foul', violator.x, violator.y, oppSide);
+    this.setupPossession(oppSide, false, spot);
+    this.inboundTimer = 0.55;
+  }
+
   triggerShotFakeOrPivotDrag(shooter, wasDriving) {
+    // Up-and-down check: already jumped off the floor and aborted shot without releasing -> TRAVELING!
+    if ((shooter.z || 0) > 0.85) {
+      this.callViolation(shooter, 'TRAVELING!', `UP-AND-DOWN TRAVELING on ${shooter.player.name}!`);
+      return;
+    }
+
+    // Real basketball rule: once you pump-fake or gather-stop after a live dribble, your dribble is PICKED UP!
+    const pickedUpNow = pickUpDribble(shooter, wasDriving ? 'gather_stop' : 'pump_fake');
+
     if (wasDriving) {
       // Pivot Drag / Gather step on a drive
-      shooter.vx *= 0.42;
-      shooter.vy *= 0.42;
+      shooter.vx *= 0.35;
+      shooter.vy *= 0.35;
       shooter.anim = { type: 'pivot_drag', timer: 0.34, duration: 0.34, fromHand: shooter.dribbleHand || 'right', dir: 1 };
-      this.addFloat(shooter.x, shooter.y - 2.2, 'PIVOT DRAG!', '#4ea5d9', 0.9);
+      this.addFloat(shooter.x, shooter.y - 2.2, pickedUpNow ? 'GATHER · DEAD DRIBBLE' : 'PIVOT DRAG!', '#4ea5d9', 0.95);
     } else {
       // Pump Fake / Shot Fake
       shooter.anim = { type: 'pump_fake', timer: 0.28, duration: 0.28, fromHand: shooter.dribbleHand || 'right', dir: 1 };
-      this.addFloat(shooter.x, shooter.y - 2.2, 'SHOT FAKE!', '#e5a343', 0.85);
+      this.addFloat(shooter.x, shooter.y - 2.2, pickedUpNow ? 'SHOT FAKE · PICKUP' : 'SHOT FAKE!', '#e5a343', 0.9);
     }
 
     // Bait nearby defenders into jumping!
@@ -1983,13 +2038,36 @@ export class CourtEngine {
 
   triggerCrossover(moveType = null) {
     const e = this.getEntity(this.controlledId);
-    if (!e || e.turbo < 12 || (e.anim && e.anim.timer > 0.05)) return;
-    e.turbo = Math.max(0, e.turbo - 13);
-    this.onTutorialEvent?.('crossover');
+    if (!e || (e.anim && e.anim.timer > 0.05)) return;
+    const limbs = getEffectiveLimbs(e.player);
+    ensureEntityDribbleState(e, limbs.dominantHand);
+    const hasBall = this.ball.state === 'held' && this.ball.holderId === e.id;
     const atkRight = this.attackRight(e.side);
 
+    // Real NBA Rule: Once you pick up your dribble, you CANNOT start dribbling again!
+    if (hasBall && e.dribbleState === 'picked_up') {
+      if (!e.deadDribbleJabUsed && !e.isPosting) {
+        // First flick while dead-dribble performs a legal Pivot Jab fake without bouncing the ball
+        e.deadDribbleJabUsed = true;
+        e.anim = { type: 'pivot_drag', timer: 0.28, duration: 0.28, fromHand: e.dribbleHand || 'right', dir: e.pivotFoot === 'left' ? 1 : -1 };
+        this.addFloat(e.x, e.y - 2.3, 'PIVOT JAB (DEAD DRIBBLE)', '#e5a343', 0.95);
+        return;
+      }
+      // Trying to bounce/dribble again after picking up the dribble -> real DOUBLE DRIBBLE violation!
+      this.callViolation(e, 'DOUBLE DRIBBLE!', `DOUBLE DRIBBLE on ${e.player.name} — tried to dribble after pickup!`);
+      return;
+    }
+
+    // Starting a dribble move from Triple Threat legally initiates a live dribble!
+    if (hasBall && e.dribbleState === 'triple_threat') {
+      e.dribbleState = 'live';
+    }
+
     // Post-up footwork & moves when holding Post-Up
-    if (e.isPosting && this.ball.holderId === e.id) {
+    if (e.isPosting && hasBall) {
+      if (e.turbo < 10) return;
+      e.turbo = Math.max(0, e.turbo - 10);
+      this.onTutorialEvent?.('crossover');
       const postMoves = ['drop_step', 'post_spin', 'shimmy'];
       const pMove = (moveType && postMoves.includes(moveType))
         ? moveType
@@ -2001,7 +2079,6 @@ export class CourtEngine {
       const footBio = evaluateDriveAndFootwork(e, atkRight ? 1 : -1, latDir, false);
       e.activePushLeg = footBio.pushLeg;
       if (pMove === 'drop_step') {
-        // Drop-stepping off the pivot foot into the lane switches ball to outside protected hand!
         e.dribbleHand = (atkRight ? latDir < 0 : latDir > 0) ? 'left' : 'right';
         e.vx += (atkRight ? 1 : -1) * 14 * footBio.speedMult;
         e.vy += latDir * 9 * footBio.speedMult;
@@ -2012,7 +2089,6 @@ export class CourtEngine {
         e.vy += latDir * 11 * footBio.speedMult;
         this.addFloat(e.x, e.y - 2.2, 'POST SPIN!', '#4ea5d9', 0.9);
       } else {
-        // Shimmy / pump fake baits defender into jumping!
         this.addFloat(e.x, e.y - 2.2, 'SHIMMY!', '#35c47a', 0.85);
       }
 
@@ -2033,81 +2109,140 @@ export class CourtEngine {
       return;
     }
 
-    const moves = ['crossover', 'behind_back', 'spin'];
-    const move = moveType || moves[(e.slot + Math.floor(performance.now() / 200)) % moves.length];
-    const fromHand = e.dribbleHand || 'right';
-    e.dribbleHand = fromHand === 'right' ? 'left' : 'right';
-    const dur = e.dribbleMoveDur || 0.27;
-    const latDir = e.dribbleHand === 'left' ? -1 : 1;
-    e.anim = { type: move, timer: dur, duration: dur, fromHand, dir: latDir };
+    // Select one of the 9 real dribble moves (Flowing vs. Pace-Change/Plant)
+    const fallbackCycle = ['crossover', 'between_legs', 'in_and_out', 'hesitation', 'behind_back', 'stutter_step'];
+    const moveId = (moveType && DRIBBLE_MOVES[moveType])
+      ? moveType
+      : fallbackCycle[(e.slot + Math.floor(performance.now() / 240)) % fallbackCycle.length];
+    const moveSpec = DRIBBLE_MOVES[moveId];
 
-    // Burst speed scales with handle, tighter dribble, push-off leg & new dribble hand rating!
-    const crossFoot = evaluateDriveAndFootwork(e, atkRight ? 1 : -1, latDir, false);
-    const crossLimbs = getEffectiveLimbs(e.player);
-    const newHandSkill = e.dribbleHand === 'left' ? crossLimbs.leftHand : crossLimbs.rightHand;
-    e.activePushLeg = crossFoot.pushLeg;
-    const handBurstScale = clamp(0.88 + ((newHandSkill - 60) / 39) * 0.20, 0.84, 1.10);
-    const burst = (11.5 + (1 - clamp((e.dribbleHeightFactor || 1) - 0.7, 0, 0.8)) * 5.5) * crossFoot.speedMult * handBurstScale;
-    if (move === 'behind_back') {
-      e.vx += (atkRight ? 1 : -1) * (burst * 0.75);
-      e.vy += latDir * (burst * 1.05);
-    } else if (move === 'spin') {
-      e.vx += (atkRight ? 1 : -1) * (burst * 1.15);
-      e.vy += latDir * (burst * 0.55);
-    } else {
-      e.vx += (atkRight ? 1 : -1) * burst;
-      e.vy += latDir * (burst * 0.95);
+    if (e.turbo < Math.max(4, moveSpec.turboCost - 3)) return;
+    e.turbo = Math.max(0, e.turbo - moveSpec.turboCost);
+    this.onTutorialEvent?.('crossover');
+
+    // Find closest on-ball defender for the skill-based 1v1 dribble battle
+    const opps = this.getTeamEntities(e.side === 'home' ? 'away' : 'home');
+    let primaryDef = null;
+    let bestDefD = 6.2;
+    for (const d of opps) {
+      const dd = dist(e.x, e.y, d.x, d.y);
+      if (dd < bestDefD) { bestDefD = dd; primaryDef = d; }
     }
 
-    // Shake nearby defender briefly (switching to shielded hand away from defender gives extra separation!)
-    const opps = this.getTeamEntities(e.side === 'home' ? 'away' : 'home');
     const eLine = this.session.box[e.side]?.[e.id];
+    const battle = resolveDribbleBattle({
+      offEntity: e,
+      defEntity: primaryDef,
+      moveId,
+      nowMs: performance.now(),
+      boxStamina: eLine?.stamina ?? 90,
+      courtW: W,
+    });
+
+    const fromHand = battle.fromHand;
+    e.dribbleHand = battle.toHand;
+    const dur = moveSpec.duration * clamp(e.dribbleHeightFactor || 1.0, 0.86, 1.15);
+    const latSign = e.dribbleHand === 'left' ? -1 : 1; // relative to player facing
+    e.anim = {
+      type: moveId,
+      category: moveSpec.category,
+      timer: dur,
+      duration: dur,
+      fromHand,
+      toHand: e.dribbleHand,
+      dir: latSign,
+      outcome: battle.outcome,
+    };
+
+    // Apply Flow (keeps moving) vs. Plant (slows / brakes / plants) kinetics!
+    const fx = Math.cos(e.facing || (atkRight ? 0 : Math.PI));
+    const fy = Math.sin(e.facing || (atkRight ? 0 : Math.PI));
+    const rx = -Math.sin(e.facing || (atkRight ? 0 : Math.PI));
+    const ry = Math.cos(e.facing || (atkRight ? 0 : Math.PI));
+    const footBio = evaluateDriveAndFootwork(e, fx + rx * latSign * 0.6, fy + ry * latSign * 0.6, moveId === 'snatch_back');
+    e.activePushLeg = footBio.pushLeg;
+
+    const kScale = footBio.speedMult * battle.burstScale;
+    e.vx *= moveSpec.keepSpeedMult;
+    e.vy *= moveSpec.keepSpeedMult;
+    e.vx += fx * moveSpec.forwardBurst * kScale + rx * (latSign * moveSpec.lateralBurst * kScale);
+    e.vy += fy * moveSpec.forwardBurst * kScale + ry * (latSign * moveSpec.lateralBurst * kScale);
+
     if (eLine) eLine.drives = (eLine.drives || 0) + 1;
-    for (const d of opps) {
-      if (dist(e.x, e.y, d.x, d.y) < 4.8) {
-        const dLine = this.session.box[d.side]?.[d.id];
-        if (dLine) dLine.poaMatchups = (dLine.poaMatchups || 0) + 1;
-        const protAfter = evaluateDribbleProtection(e, d, W);
-        const shieldEdge = protAfter.shielded ? 0.08 : protAfter.exposed ? -0.08 : 0;
-        const tightenBonus = (1.1 - (e.dribbleHeightFactor || 1)) * 0.16;
-        const offEdge = (e.player.attrs.handle * 0.55 + (e.player.attrs.firstStep ?? e.player.attrs.speed) * 0.45);
-        const defEdge = ((d.player.attrs.poaD ?? d.player.attrs.perimD) * 0.45 + (d.player.attrs.lateral ?? d.player.attrs.speed) * 0.30 + (d.player.attrs.defDiscipline ?? d.player.attrs.defIQ) * 0.25);
-        const stunChance = clamp(0.32 + (offEdge - defEdge) * 0.0085 + tightenBonus + shieldEdge, 0.08, 0.76);
-        if (Math.random() < stunChance) {
-          d.stunTimer = 0.55;
-          if (eLine) eLine.blowBys = (eLine.blowBys || 0) + 1;
-          if (dLine) dLine.blowByAllowed = (dLine.blowByAllowed || 0) + 1;
-          this.addFloat(d.x, d.y - 2, move === 'behind_back' ? 'SAUCE!' : 'ANKLES!', '#4ea5d9', 0.9);
-        } else if (d.isDefStance && (e.turbo < 20 || e.player.attrs.handle < 66) && Math.random() < 0.24) {
-          // Risk: tired or loose-handle crossover into a set defender jars the ball off their body/leg!
-          const nx = (e.x - d.x);
-          const ny = (e.y - d.y);
-          this.launchLooseBall({
-            x: this.ball.x,
-            y: this.ball.y,
-            z: Math.max(1.4, this.ball.z || 2.0),
-            vx: (e.vx || 0) * 1.1 + Math.cos(e.facing) * 6.5,
-            vy: (e.vy || 0) * 1.1 + Math.sin(e.facing) * 6.5,
-            vz: -4.5,
-            contact: {
-              type: 'still_body',
-              nx, ny, nz: 0.22,
-              hx: d.vx || 0,
-              hy: d.vy || 0,
-              hz: 0,
-              hitOffset: rand(-0.4, 0.4),
-              side: d.side,
-              playerId: d.id,
-              playerName: d.player.lastName,
-            },
-            pickupLock: 0.20,
-            lastLooseFromSide: e.side,
-            lastTouchedSide: d.side,
-            lastTouchedBy: d.id,
-          });
-          this.addFloat(e.x, e.y - 2.2, 'LOSE HANDLE!', '#e35d56', 1.0);
-          break;
-        }
+    if (primaryDef) {
+      const dLine = this.session.box[primaryDef.side]?.[primaryDef.id];
+      if (dLine) dLine.poaMatchups = (dLine.poaMatchups || 0) + 1;
+    }
+
+    // Resolve all 4 outcomes: clean_win | small_win | neutral | turnover
+    if (battle.outcome === 'clean_win') {
+      if (primaryDef) {
+        primaryDef.stunTimer = Math.max(primaryDef.stunTimer || 0, battle.defenderStun);
+        const dLine = this.session.box[primaryDef.side]?.[primaryDef.id];
+        if (eLine) eLine.blowBys = (eLine.blowBys || 0) + 1;
+        if (dLine) dLine.blowByAllowed = (dLine.blowByAllowed || 0) + 1;
+      }
+      const winLabel = battle.cleanComboWindow
+        ? `COMBO ${moveSpec.callout}`
+        : moveId === 'shammgod'
+          ? 'SHAMMGOD!!'
+          : moveSpec.category === 'plant'
+            ? `${moveSpec.callout} FROZEN!`
+            : `${moveSpec.callout} ANKLES!`;
+      this.addFloat(primaryDef ? primaryDef.x : e.x, (primaryDef ? primaryDef.y : e.y) - 2.2, winLabel, '#35c47a', 1.15);
+    } else if (battle.outcome === 'small_win') {
+      if (primaryDef) {
+        primaryDef.stunTimer = Math.max(primaryDef.stunTimer || 0, battle.defenderStun);
+      }
+      const smallLabel = moveSpec.category === 'plant' ? `${moveSpec.callout}` : `${moveSpec.callout} HALF STEP`;
+      this.addFloat(e.x, e.y - 2.2, smallLabel, '#4ea5d9', 0.9);
+    } else if (battle.outcome === 'neutral') {
+      if (battle.isSpamming) {
+        this.addFloat(e.x, e.y - 2.2, 'SPAM PENALTY!', '#e5a343', 0.85);
+      } else if (battle.repeatCount >= 1 && primaryDef) {
+        this.addFloat(primaryDef.x, primaryDef.y - 2.0, 'READ IT!', '#94a3b8', 0.85);
+      }
+    } else if (battle.outcome === 'turnover' && hasBall) {
+      // Failed dribble -> real 3D rigid-body loose-ball poke/carom!
+      const def = primaryDef;
+      const nx = def ? (e.x - def.x) : -fx;
+      const ny = def ? (e.y - def.y) : -fy;
+      const contactType = def && (def.player.attrs.steal >= 78 || battle.repeatCount >= 1) ? 'hard_swipe' : 'medium_deflection';
+      this.launchLooseBall({
+        x: this.ball.x,
+        y: this.ball.y,
+        z: Math.max(1.2, this.ball.z || 1.7),
+        vx: (e.vx || 0) * 0.9 + fx * 6.5,
+        vy: (e.vy || 0) * 0.9 + fy * 6.5,
+        vz: -3.2,
+        contact: {
+          type: contactType,
+          nx, ny, nz: 0.22,
+          hx: (def?.vx || 0) + nx * 10,
+          hy: (def?.vy || 0) + ny * 10,
+          hz: 1.8,
+          hitOffset: rand(-0.4, 0.4),
+          side: def ? def.side : e.side,
+          playerId: def ? def.id : e.id,
+          playerName: def ? def.player.lastName : e.player.lastName,
+        },
+        pickupLock: 0.20,
+        lastLooseFromSide: e.side,
+        lastTouchedSide: def ? def.side : e.side,
+        lastTouchedBy: def ? def.id : e.id,
+      });
+      e.stunTimer = Math.max(e.stunTimer || 0, 0.34);
+      const tovTxt = battle.isSpamming
+        ? 'SPAM STRIPPED!'
+        : battle.usingWeakOffHand
+          ? 'OFF-HAND TURNOVER!'
+          : battle.repeatCount >= 1
+            ? 'PREDICTED · STRIPPED!'
+            : 'LOST HANDLE!';
+      this.addFloat(e.x, e.y - 2.3, tovTxt, '#e35d56', 1.15);
+      if (def) {
+        const dLine = this.session.box[def.side]?.[def.id];
+        if (dLine) dLine.deflections = (dLine.deflections || 0) + 1;
       }
     }
     sfx.dribble();
@@ -3564,6 +3699,7 @@ export class CourtEngine {
       accel = (11.0 + (hipAttr / 100) * 8.5) * staminaMult;
     }
 
+    e.dribbleRecovery = Math.max(0, (e.dribbleRecovery || 0) - dt);
     const nx = rawLen > 1 ? ix / rawLen : ix;
     const ny = rawLen > 1 ? iy / rawLen : iy;
 
@@ -3575,6 +3711,7 @@ export class CourtEngine {
       maxSpd *= footBio.speedMult;
     }
     if (hasBall) {
+      ensureEntityDribbleState(e, getEffectiveLimbs(e.player).dominantHand);
       const opps = this.getTeamEntities(e.side === 'home' ? 'away' : 'home');
       let nearestDef = null;
       let bestDefD = 8.0;
@@ -3586,9 +3723,53 @@ export class CourtEngine {
       e.handProtected = !prot.exposed;
       e.handExposed = prot.exposed;
       maxSpd *= prot.speedMult;
+
+      // Triple Threat -> Live Dribble transition when pushing stick past jab/pivot threshold
+      if (e.dribbleState === 'triple_threat' && rawLen >= 0.28 && !postHeld && !this.shotMeter.active) {
+        e.dribbleState = 'live';
+      }
+
+      // Real Basketball Rule: Once dribble is PICKED UP ('picked_up'), player is anchored to pivot foot!
+      if (e.dribbleState === 'picked_up' && !this.shotMeter.active) {
+        if (rawLen > 0.12) {
+          // Rotate facing smoothly on the pivot foot
+          e.facing = Math.atan2(ny, nx);
+        }
+        const pivDist = Math.hypot(e.x - (e.pivotX ?? e.x), e.y - (e.pivotY ?? e.y));
+        if (sprinting && rawLen > 0.45) {
+          // Trying to sprint/run away after picking up dribble -> accumulates illegal steps -> TRAVELING!
+          e.gatherStepDist = (e.gatherStepDist || 0) + dt * 9.5;
+          if (e.gatherStepDist > 4.2 || pivDist > 2.35) {
+            this.callViolation(e, 'TRAVELING!', `TRAVELING on ${e.player.name} — dragged pivot foot after picking up dribble!`);
+            return;
+          }
+          maxSpd *= 0.45;
+        } else {
+          // Legal pivot lean/step-around within PIVOT_RADIUS_FT (1.25ft) around pinned pivot foot
+          e.gatherStepDist = Math.max(0, (e.gatherStepDist || 0) - dt * 4.0);
+          if (pivDist >= DRIBBLE_BATTLE_CONFIG.PIVOT_RADIUS_FT) {
+            const toPivX = (e.pivotX - e.x) / (pivDist + 0.001);
+            const toPivY = (e.pivotY - e.y) / (pivDist + 0.001);
+            // Allow moving back toward pivot center, block sliding further away
+            const dotOut = nx * (-toPivX) + ny * (-toPivY);
+            if (dotOut > 0) {
+              maxSpd = 0;
+            } else {
+              maxSpd *= 0.35;
+            }
+          } else {
+            maxSpd *= 0.38;
+          }
+        }
+      }
     } else {
       e.handProtected = true;
       e.handExposed = false;
+    }
+
+    // Plant / pace-change dribble moves (Hesi, Shammgod, Snatch Back, Stutter) intentionally slow/plant the player!
+    if (e.anim && e.anim.timer > 0 && e.anim.category === 'plant') {
+      maxSpd *= 0.25;
     }
 
     const tx = rawLen > 0.05 ? nx * maxSpd : 0;
@@ -3596,8 +3777,8 @@ export class CourtEngine {
     e.vx += (tx - e.vx) * Math.min(1, accel * dt);
     e.vy += (ty - e.vy) * Math.min(1, accel * dt);
 
-    // Post-up bully back-down against nearby defender
-    if (postHeld && len > 0.1) {
+    // Post-up bully back-down against nearby defender (only legal if dribble is NOT picked up!)
+    if (postHeld && len > 0.1 && e.dribbleState !== 'picked_up') {
       const opps = this.getTeamEntities(e.side === 'home' ? 'away' : 'home');
       for (const def of opps) {
         const d = dist(e.x, e.y, def.x, def.y);
@@ -3864,12 +4045,23 @@ export class CourtEngine {
     b.behindPlayerId = null;
     b.dribbleSquash = Math.max(0, (b.dribbleSquash || 0) - dt * 6.5);
 
+    if (b.state !== 'held') {
+      this._prevBallHolderId = null;
+    }
+
     if (b.state === 'held' && b.holderId) {
       const h = this.getEntity(b.holderId);
       if (!h) {
+        this._prevBallHolderId = null;
         this.launchLooseBall({ vx: rand(-3, 3), vy: rand(-3, 3), z: 2.2, vz: 2.5, maxSpeed: 5 });
         return;
       }
+      // Automatic Triple-Threat reset whenever a new player catches/rebounds/steals the ball!
+      if (this._prevBallHolderId !== h.id) {
+        this._prevBallHolderId = h.id;
+        resetDribbleOnCatch(h);
+      }
+
       b.vx = 0; b.vy = 0; b.vz = 0;
       b.lastTouchedSide = h.side;
 
@@ -3878,83 +4070,143 @@ export class CourtEngine {
       const isInboundHold = this.phase === 'inbound' && h.id === this.inbounderId;
       const isFtHold = this.phase === 'freethrow' && this.freeThrow?.shooterId === h.id;
       const isFtAiming = isFtHold && (this.freeThrow.stage === 'aiming' || this.freeThrow.stage === 'release');
+      // AI players moving quickly transition triple_threat -> live automatically
+      if (h.id !== this.controlledId && h.dribbleState === 'triple_threat' && moveSpd > 2.0) {
+        h.dribbleState = 'live';
+      }
+      const isDeadDribble = h.dribbleState === 'picked_up';
+      const isTripleThreatHold = h.dribbleState === 'triple_threat' && !isFtHold && moveSpd < 1.6;
 
-      // Real constant NBA dribble cadence:
-      // Stationary: ~1.55 bounces/sec; Walking: ~1.95 bounces/sec; Sprinting: ~2.35 bounces/sec
+      // Real NBA dribble cadence (crisp, rhythmic, faster on drives & elite handles)
       const bouncesPerSec = isFtHold
         ? 1.35
-        : (moveSpd > 10 ? 2.35 : moveSpd > 2.2 ? 1.95 : 1.55) / Math.sqrt(dhf);
+        : (moveSpd > 10 ? 2.65 : moveSpd > 2.2 ? 2.20 : 1.75) / Math.sqrt(dhf);
       const prevPhase = b.dribblePhase || 0;
-      const isHoldingStatic = isInboundHold || this.shotMeter.active || isFtAiming || (h.anim && ['pump_fake', 'pivot_drag'].includes(h.anim.type));
+      const isHoldingStatic = isInboundHold || this.shotMeter.active || isFtAiming || isDeadDribble || isTripleThreatHold || (h.anim && ['pump_fake', 'pivot_drag'].includes(h.anim.type));
       if (!isHoldingStatic) {
         b.dribblePhase = prevPhase + dt * bouncesPerSec;
       }
 
-      const u = b.dribblePhase - Math.floor(b.dribblePhase); // 0 -> 1 each bounce (0 = floor hit, 0.5 = hand apex)
+      const u = b.dribblePhase - Math.floor(b.dribblePhase); // 0 -> 1 each bounce
       const hitFloor = !isHoldingStatic && Math.floor(b.dribblePhase) > Math.floor(prevPhase);
 
       const handSign = h.dribbleHand === 'left' ? -1 : 1;
-      const sideOffset = h.radius + 0.44;
-      const leadX = isHoldingStatic ? 0 : clamp(h.vx * 0.055, -0.85, 0.85);
-      const leadY = isHoldingStatic ? 0 : clamp(h.vy * 0.055, -0.85, 0.85);
+      // Tight, realistic hip-pocket offset close to the player's body (~0.95..1.12 ft from center!)
+      const pocketBase = (h.isPosting || moveSpd > 8.5)
+        ? DRIBBLE_BATTLE_CONFIG.POCKET_OFFSET_CROUCH
+        : DRIBBLE_BATTLE_CONFIG.POCKET_OFFSET_BASE;
+      const sideOffset = pocketBase + h.radius * 0.22;
+      const leadX = isHoldingStatic ? 0 : clamp(h.vx * 0.026, -0.34, 0.34);
+      const leadY = isHoldingStatic ? 0 : clamp(h.vy * 0.026, -0.34, 0.34);
+      const fx = Math.cos(h.facing);
+      const fy = Math.sin(h.facing);
+      const rx = -Math.sin(h.facing);
+      const ry = Math.cos(h.facing);
 
-      if (h.anim && h.anim.type === 'pump_fake') {
+      const activeMoveId = h.anim?.type;
+      const isDribbleAnim = !!(activeMoveId && DRIBBLE_MOVES[activeMoveId] && !this.shotMeter.active);
+
+      if (h.anim && activeMoveId === 'pump_fake') {
         const t = clamp(1 - h.anim.timer / h.anim.duration, 0, 1);
-        b.x = h.x + Math.cos(h.facing) * (h.radius + 0.35);
-        b.y = h.y + Math.sin(h.facing) * (h.radius + 0.35);
-        b.z = 3.2 + Math.sin(t * Math.PI) * 2.6;
-      } else if (h.anim && h.anim.type === 'pivot_drag') {
-        b.x = h.x + Math.cos(h.facing + handSign * 0.65) * (h.radius + 0.3);
-        b.y = h.y + Math.sin(h.facing + handSign * 0.65) * (h.radius + 0.3);
-        b.z = 2.6;
+        b.x = h.x + fx * 0.92;
+        b.y = h.y + fy * 0.92;
+        b.z = 3.1 + Math.sin(t * Math.PI) * 2.2;
+      } else if (h.anim && activeMoveId === 'pivot_drag') {
+        b.x = h.x + fx * 0.65 + rx * handSign * 0.65;
+        b.y = h.y + fy * 0.65 + ry * handSign * 0.65;
+        b.z = 2.7;
       } else if (isInboundHold) {
-        b.x = h.x + Math.cos(h.facing) * (h.radius + 0.4);
-        b.y = h.y + Math.sin(h.facing) * (h.radius + 0.4);
+        b.x = h.x + fx * 0.95;
+        b.y = h.y + fy * 0.95;
         b.z = 3.5;
       } else if (isFtAiming) {
-        // Shooter brings ball up into shooting pocket at the free throw line
-        b.x = h.x + Math.cos(h.facing) * (h.radius + 0.42);
-        b.y = h.y + Math.sin(h.facing) * (h.radius + 0.42);
+        b.x = h.x + fx * 0.95;
+        b.y = h.y + fy * 0.95;
         b.z = 4.6 + (this.shotMeter.value || 0) * 1.4;
-      } else if (h.anim && ['crossover', 'behind_back', 'spin'].includes(h.anim.type) && !this.shotMeter.active) {
+      } else if (isDeadDribble || isTripleThreatHold) {
+        // Ball tucked tightly in two hands at hip/chest — NEVER bounces when dead dribble or triple threat!
+        b.x = h.x + fx * 0.72 + rx * handSign * 0.42;
+        b.y = h.y + fy * 0.72 + ry * handSign * 0.42;
+        b.z = isDeadDribble ? 3.25 : 2.85;
+      } else if (isDribbleAnim) {
         const t = clamp(1 - h.anim.timer / h.anim.duration, 0, 1);
         const fromSign = h.anim.fromHand === 'left' ? -1 : 1;
-        const toSign = -fromSign;
+        const toSign = h.anim.toHand === 'left' ? -1 : 1;
         const lat = fromSign + (toSign - fromSign) * t;
-        const perp = h.facing + Math.PI / 2;
+        const tightW = sideOffset * 0.96;
 
-        if (h.anim.type === 'behind_back') {
-          const backArc = Math.sin(t * Math.PI) * (h.radius + 0.75);
-          b.x = h.x - Math.cos(h.facing) * backArc + Math.cos(perp) * lat * (h.radius + 0.35);
-          b.y = h.y - Math.sin(h.facing) * backArc + Math.sin(perp) * lat * (h.radius + 0.35);
-          b.z = 0.4 + Math.abs(t - 0.5) * 4.4 * dhf;
+        if (activeMoveId === 'behind_back') {
+          // Tight lower-back hip wrap
+          const backArc = Math.sin(t * Math.PI) * (tightW * 0.92);
+          b.x = h.x - fx * backArc + rx * lat * tightW;
+          b.y = h.y - fy * backArc + ry * lat * tightW;
+          b.z = 0.42 + Math.abs(t - 0.5) * 2.9 * dhf;
           if (t > 0.16 && t < 0.84) b.behindPlayerId = h.id;
-        } else if (h.anim.type === 'spin') {
+        } else if (activeMoveId === 'between_legs') {
+          // Ultra-tight protected diagonal bounce right underneath hips/stride!
+          const fwdArc = (0.5 - t) * 0.45;
+          b.x = h.x + fx * fwdArc + rx * lat * (tightW * 0.82);
+          b.y = h.y + fy * fwdArc + ry * lat * (tightW * 0.82);
+          b.z = 0.40 + Math.abs(t - 0.5) * 2.5 * dhf;
+        } else if (activeMoveId === 'spin') {
+          // Ball tucked close against spinning hip
           const spinAng = h.facing + t * Math.PI * 2 * fromSign;
-          b.x = h.x + Math.cos(spinAng) * (h.radius + 0.5);
-          b.y = h.y + Math.sin(spinAng) * (h.radius + 0.5);
-          b.z = 0.45 + 4 * t * (1 - t) * 2.4 * dhf;
+          b.x = h.x + Math.cos(spinAng) * (tightW * 1.02);
+          b.y = h.y + Math.sin(spinAng) * (tightW * 1.02);
+          b.z = 0.48 + 4 * t * (1 - t) * 1.85 * dhf;
+        } else if (activeMoveId === 'in_and_out') {
+          // Quick feint toward midline then snap right back to SAME hip!
+          const feintLat = fromSign * (1 - Math.sin(t * Math.PI) * 1.25);
+          b.x = h.x + fx * (0.62 + Math.sin(t * Math.PI) * 0.35) + rx * feintLat * tightW;
+          b.y = h.y + fy * (0.62 + Math.sin(t * Math.PI) * 0.35) + ry * feintLat * tightW;
+          b.z = 0.42 + Math.abs(t - 0.5) * 2.9 * dhf;
+        } else if (activeMoveId === 'shammgod') {
+          // Flashy extended bait push (t < 0.48) then lightning whip across to opposite hand!
+          const reachFwd = t < 0.48 ? (t / 0.48) * 1.45 : (1 - (t - 0.48) / 0.52) * 1.45 + 0.35;
+          const whipLat = t < 0.48 ? fromSign * 1.05 : fromSign + (toSign - fromSign) * ((t - 0.48) / 0.52);
+          b.x = h.x + fx * reachFwd + rx * whipLat * tightW;
+          b.y = h.y + fy * reachFwd + ry * whipLat * tightW;
+          b.z = 0.42 + (t < 0.48 ? (1 - t / 0.48) : ((t - 0.48) / 0.52)) * 1.75 * dhf;
+        } else if (activeMoveId === 'hesitation') {
+          // Hesi hang: rises briefly into shooting-threat palm while braking, then snaps down
+          b.x = h.x + fx * 0.65 + rx * fromSign * tightW;
+          b.y = h.y + fy * 0.65 + ry * fromSign * tightW;
+          b.z = 1.65 + Math.sin(t * Math.PI) * 1.35;
+        } else if (activeMoveId === 'snatch_back') {
+          // Hard low pound dribble pulled right back under hip during hop-back!
+          b.x = h.x + fx * (0.75 - t * 0.45) + rx * fromSign * (tightW * 0.92);
+          b.y = h.y + fy * (0.75 - t * 0.45) + ry * fromSign * (tightW * 0.92);
+          b.z = 0.40 + Math.abs(t - 0.45) * 3.1 * dhf;
+        } else if (activeMoveId === 'stutter_step') {
+          // Rapid low double-pound right beside hip pocket
+          const dbl = Math.abs(Math.sin(t * Math.PI * 2));
+          b.x = h.x + fx * 0.58 + rx * fromSign * (tightW * 0.90);
+          b.y = h.y + fy * 0.58 + ry * fromSign * (tightW * 0.90);
+          b.z = 0.40 + dbl * 1.55 * dhf;
         } else {
-          // Crisp low V-crossover bounce right off the hardwood at t = 0.5
-          const fwdArc = Math.sin(t * Math.PI) * (h.radius + 0.85);
-          b.x = h.x + Math.cos(h.facing) * fwdArc + Math.cos(perp) * lat * (h.radius + 0.45);
-          b.y = h.y + Math.sin(h.facing) * fwdArc + Math.sin(perp) * lat * (h.radius + 0.45);
-          b.z = 0.39 + Math.abs(t - 0.5) * 4.6 * dhf;
+          // Crisp, tight low V-crossover bounce right across the knees
+          const fwdArc = 0.42 + Math.sin(t * Math.PI) * 0.55;
+          b.x = h.x + fx * fwdArc + rx * lat * tightW;
+          b.y = h.y + fy * fwdArc + ry * lat * tightW;
+          b.z = 0.39 + Math.abs(t - 0.5) * 3.0 * dhf;
         }
-        b.spinAngle = (b.spinAngle || 0) + dt * 11;
+        b.spinAngle = (b.spinAngle || 0) + dt * 13;
       } else {
-        // Constant authentic parabolic gravity bounce (touches hardwood at u = 0, rises into palm at u = 0.5!)
-        const handAngle = h.facing + handSign * 0.52;
-        b.x = h.x + Math.cos(handAngle) * sideOffset + leadX;
-        b.y = h.y + Math.sin(handAngle) * sideOffset + leadY;
-        const parabolic = 4 * u * (1 - u); // 0 on floor, 1 at top of bounce
-        const peakHeight = (moveSpd > 10 ? 2.35 : 2.65) * dhf;
-        b.z = this.shotMeter.active ? 5.2 : 0.39 + parabolic * peakHeight;
-        b.spinAngle = (b.spinAngle || 0) + dt * (4.5 + moveSpd * 0.55);
+        // Tight, realistic close-to-hip live NBA dribble pocket!
+        const fwdPocket = 0.48 + (moveSpd > 8 ? 0.14 : 0);
+        b.x = h.x + fx * fwdPocket + rx * (handSign * sideOffset) + leadX;
+        b.y = h.y + fy * fwdPocket + ry * (handSign * sideOffset) + leadY;
+        const parabolic = 4 * u * (1 - u); // 0 on floor, 1 at hand apex
+        const rawPeak = moveSpd > 9
+          ? DRIBBLE_BATTLE_CONFIG.POCKET_BOUNCE_MIN
+          : DRIBBLE_BATTLE_CONFIG.POCKET_BOUNCE_MAX;
+        const peakHeight = clamp(rawPeak * dhf, 1.28, 2.15);
+        b.z = this.shotMeter.active ? 5.1 : 0.39 + parabolic * peakHeight;
+        b.spinAngle = (b.spinAngle || 0) + dt * (5.2 + moveSpd * 0.6);
 
         if (hitFloor) {
           b.dribbleSquash = 1.0;
-          if (performance.now() - b.lastDribbleSound > 260) {
+          if (performance.now() - b.lastDribbleSound > 240) {
             b.lastDribbleSound = performance.now();
             if (h.side === this.userSide || isFtHold) sfx.dribble();
           }
@@ -4537,17 +4789,27 @@ export class CourtEngine {
         ctx.fillRect(p.x - bw / 2, p.y + 12, bw, bh);
         ctx.fillStyle = pct > 0.35 ? '#35c47a' : '#e35d56';
         ctx.fillRect(p.x - bw / 2, p.y + 12, bw * pct, bh);
-        // Player surname pill + live Left/Right dribble-hand protection badge when holding ball
+        // Player surname pill + live Dribble State / Left-Right hand protection indicator
         const shortName = name.split(' ').slice(-1)[0] || name;
         const holding = this.ball?.state === 'held' && this.ball?.holderId === ctrl.id;
-        const handTag = holding ? (ctrl.dribbleHand === 'left' ? ' [L]' : ' [R]') : '';
+        const handTag = !holding
+          ? ''
+          : ctrl.dribbleState === 'picked_up'
+            ? ' [DEAD]'
+            : ctrl.dribbleState === 'triple_threat'
+              ? ' [TT]'
+              : (ctrl.dribbleHand === 'left' ? ' [L]' : ' [R]');
         ctx.font = `800 ${Math.round(clamp(12 * p.scale, 10, 16))}px "Barlow Condensed", sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'top';
         ctx.lineWidth = 3;
         ctx.strokeStyle = 'rgba(0,0,0,0.88)';
         ctx.strokeText(shortName + handTag, p.x, p.y + 19);
-        ctx.fillStyle = holding && ctrl.handExposed ? '#f97316' : '#f8fafc';
+        ctx.fillStyle = holding && ctrl.dribbleState === 'picked_up'
+          ? '#fbbf24'
+          : holding && ctrl.handExposed
+            ? '#f97316'
+            : '#f8fafc';
         ctx.fillText(shortName + handTag, p.x, p.y + 19);
         ctx.restore();
       }
