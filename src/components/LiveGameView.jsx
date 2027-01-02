@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Play, Pause, FastForward, Volume2, VolumeX, ArrowLeft, Zap, SlidersHorizontal, Gamepad2,
-  BookOpen, CheckCircle2, Circle, GraduationCap, Camera, Flame, Timer, Flag, Video, X,
+  BookOpen, CheckCircle2, Circle, GraduationCap, Camera, Flame, Timer, Flag, Video, X, Eye, Shield,
 } from 'lucide-react';
 import {
-  CourtEngine, PLAY_NAMES, CAMERA_ANGLES, loadCameraConfig, loadRenderMode,
+  CourtEngine, PLAY_NAMES, DEFENSIVE_SCHEMES, DEFENSIVE_SCHEME_IDS, CAMERA_ANGLES, loadCameraConfig, loadRenderMode,
 } from '../game/courtEngine.js';
 import { CourtRenderer3D, isWebGLAvailable } from '../game/courtRenderer3D.js';
 import { getTeamCourtTheme } from '../game/teamCourtThemes.js';
@@ -68,14 +68,30 @@ export function LiveGameView({
 }) {
   const initSide = userSide === 'away' ? 'away' : 'home';
   const [mode, setMode] = useState(initialMode);
+  const [activeUserSide, setActiveUserSide] = useState(userSide);
   const [hud, setHud] = useState({
     homeScore: session.homeScore,
     awayScore: session.awayScore,
+    homeFouls: session.teamFouls?.home || 0,
+    awayFouls: session.teamFouls?.away || 0,
     quarter: session.quarter,
     clockSec: quarterMinutes * 60,
     shotClock: 24,
     possession: session.possession,
     activePlay: '5-Out',
+    offPlay: 'Pick & Roll',
+    defScheme: 'man_to_man',
+    homeDefense: 'man_to_man',
+    awayDefense: 'man_to_man',
+    pnrCoverage: 'drop',
+    possessionPhase: 'setup',
+    activeRun: null,
+    tacticalTicker: null,
+    watchSpeed: 1.0,
+    userSide,
+    ballHolderName: '',
+    ballHolderSide: null,
+    ballHolderPts: 0,
     paused: false,
     ended: session.done,
     controlledName: '',
@@ -404,7 +420,7 @@ export function LiveGameView({
   };
 
   const handleChangeStance = (stanceId) => {
-    const side = userSide === 'away' ? 'away' : 'home';
+    const side = activeUserSide === 'away' ? 'away' : 'home';
     if (engineRef.current) engineRef.current.setStance(stanceId, side);
     else setSessionStance(session, side, stanceId);
     setHud(h => ({ ...h, stance: stanceId, heat: getSessionHeat(session) }));
@@ -412,7 +428,7 @@ export function LiveGameView({
   };
 
   const handleCallTimeout = () => {
-    const side = userSide === 'away' ? 'away' : 'home';
+    const side = activeUserSide === 'away' ? 'away' : 'home';
     const ok = engineRef.current ? engineRef.current.callTimeout(side) : callSessionTimeout(session, side);
     if (ok) {
       setHud(h => ({ ...h, heat: getSessionHeat(session), timeoutsLeft: session.timeouts?.[side] ?? 0 }));
@@ -420,21 +436,57 @@ export function LiveGameView({
     }
   };
 
+  const handleSwitchControlSide = (nextSide) => {
+    setActiveUserSide(nextSide);
+    if (engineRef.current) {
+      engineRef.current.setUserSide(nextSide);
+    }
+    setHud(h => ({ ...h, userSide: nextSide, watchSpeed: nextSide === 'spectate' ? (h.watchSpeed || 1.0) : 1.0 }));
+  };
+
+  const handleChangeDefenseScheme = (schemeId) => {
+    const side = activeUserSide === 'away' ? 'away' : 'home';
+    engineRef.current?.setDefenseScheme(schemeId, side);
+    setHud(h => ({
+      ...h,
+      homeDefense: side === 'home' ? schemeId : h.homeDefense,
+      awayDefense: side === 'away' ? schemeId : h.awayDefense,
+    }));
+  };
+
+  const handleSetWatchSpeed = (sp) => {
+    engineRef.current?.setWatchSpeed(sp);
+    setHud(h => ({ ...h, watchSpeed: sp }));
+  };
+
+  const cycleCameraAngle = () => {
+    const idx = CAMERA_ANGLES.findIndex(c => c.id === cameraCfg.angle);
+    const next = CAMERA_ANGLES[(idx + 1) % CAMERA_ANGLES.length];
+    updateCameraCfg({ angle: next.id });
+  };
+
   const home = session.homeTeam;
   const away = session.awayTeam;
   const mvp = session.mvpId ? session.pMap[session.mvpId] : null;
   const mvpLine = session.mvpId ? (session.box.home[session.mvpId] || session.box.away[session.mvpId]) : null;
-  const mySide = userSide === 'spectate' ? 'home' : userSide;
+  const mySide = activeUserSide === 'spectate' ? 'home' : activeUserSide;
   const myRoster = mySide === 'home' ? session.homeRoster : session.awayRoster;
   const myOnIds = new Set(session.onCourt[mySide]);
   const qLabel = hud.quarter > 4 ? `OT${hud.quarter - 4}` : `Q${hud.quarter}`;
   const liveHeat = getSessionHeat(session);
   const myStance = session.stances?.[mySide] || 'normal';
+  const myDefenseScheme = mySide === 'away' ? (hud.awayDefense || 'man_to_man') : (hud.homeDefense || 'man_to_man');
   const myTimeouts = session.timeouts?.[mySide] ?? 7;
   const myChallenges = session.challenges?.[mySide] || { left: 0, used: 0, won: 0 };
   const activeChallenge = !hud.ended ? (hud.pendingChallenge || session.pendingChallenge?.play || null) : null;
   const latestVerdict = hud.lastChallengeResult || session.lastChallengeResult || null;
   const activeVerdict = !hud.ended && !activeChallenge && latestVerdict && latestVerdict.at !== dismissedVerdictAt ? latestVerdict : null;
+  const isLiveCourt = mode === 'play' && !hud.ended;
+  const offTeamAbbr = hud.possession === 'home' ? home.abbr : away.abbr;
+  const defTeamAbbr = hud.possession === 'home' ? away.abbr : home.abbr;
+  const defSchemeShort = DEFENSIVE_SCHEMES[hud.defScheme]?.short || 'MAN';
+  const awayFouls = hud.awayFouls ?? session.teamFouls?.away ?? 0;
+  const homeFouls = hud.homeFouls ?? session.teamFouls?.home ?? 0;
 
   // Live-game layered back navigation:
   // 1) Close open popups first (Coach's Challenge, Controller Setup; ConfirmDialog/Heat/Controls register themselves at 430-500)
@@ -464,110 +516,80 @@ export function LiveGameView({
     return true;
   }, 300);
 
+  const requestExitGame = () => {
+    if (hud.ended) {
+      onExitWithoutSave();
+    } else {
+      setConfirmAction({
+        title: 'Exit Game Without Saving?',
+        message: 'Are you sure you want to leave this game? Current game progress will not be saved.',
+        confirmLabel: 'Yes, Exit Game',
+        danger: true,
+        onConfirm: () => { setConfirmAction(null); onExitWithoutSave(); },
+      });
+    }
+  };
+
+  const requestSimRest = () => {
+    setConfirmAction({
+      title: 'Sim Rest of Game?',
+      message: 'Are you sure you want to simulate the rest of this game to the final buzzer?',
+      confirmLabel: 'Yes, Sim Rest of Game',
+      danger: true,
+      onConfirm: () => { setConfirmAction(null); handleSimRest(); },
+    });
+  };
+
   return (
-    <div className={`live-game-root ${mode === 'play' && !hud.ended ? 'live-play-mode' : ''}`}>
-      {/* Compact Broadcast Scoreboard Bar (~50% smaller to maximize court space) */}
-      <div className="scoreboard-bar">
-        <div className="score-bug-team">
-          <button
-            className="btn btn-sm btn-ghost"
-            onClick={() => {
-              if (hud.ended) {
-                onExitWithoutSave();
-              } else {
-                setConfirmAction({
-                  title: 'Exit Game Without Saving?',
-                  message: 'Are you sure you want to leave this game? Current game progress will not be saved.',
-                  confirmLabel: 'Yes, Exit Game',
-                  danger: true,
-                  onConfirm: () => { setConfirmAction(null); onExitWithoutSave(); },
-                });
-              }
-            }}
-            title="Back to Front Office"
-          >
-            <ArrowLeft size={13} />
-          </button>
-          <TeamSwatch team={away} size="sm" />
-          <div className="score-team-name" title={`${away.city} ${away.name}`}>
-            {away.abbr}
-            {hud.possession === 'away' && !hud.ended && <span style={{ color: 'var(--accent-gold)', marginLeft: 4, fontSize: 10 }}>●</span>}
-          </div>
-          <div className="score-num" style={{ color: hud.awayScore > hud.homeScore ? 'var(--accent-gold)' : 'var(--text-primary)' }}>
-            {hud.awayScore}
-          </div>
-        </div>
-
-        <div
-          className="clock-box"
-          title={session.dynamicAdjust[mySide]?.label ? `AI: ${session.dynamicAdjust[mySide].label}` : (home.arena || 'Live Broadcast')}
-        >
-          <span className="tag tag-gold" style={{ padding: '0 4px', fontSize: 9.5, lineHeight: '15px' }}>{hud.ended ? 'FINAL' : qLabel}</span>
-          <span className="font-mono" style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1 }}>{hud.ended ? '0:00' : fmtClock(hud.clockSec)}</span>
-          {mode === 'play' && !hud.ended && (
-            <span className="font-mono" style={{ fontSize: 11, color: hud.shotClock <= 5 ? 'var(--accent-loss)' : 'var(--accent-gold)', fontWeight: 700 }}>
-              :{String(hud.shotClock).padStart(2, '0')}
-            </span>
-          )}
-          <HeatMeterButton
-            heat={liveHeat}
-            compact
-            labelPrefix="H"
-            onClick={() => {
-              if (mode === 'play' && engineRef.current && !hud.paused && !hud.ended) engineRef.current.togglePause();
-              setShowHeatModal(true);
-            }}
-          />
-          {!hud.ended && userSide !== 'spectate' && (
-            <span
-              className={`tag ${myChallenges.left > 0 && myTimeouts > 0 ? 'tag-gold' : 'tag-muted'}`}
-              style={{ fontSize: 9.5, padding: '0 4px', gap: 2, lineHeight: '15px' }}
-              title={`Coach's Challenges left: ${myChallenges.left} (Won ${myChallenges.won}/${myChallenges.used}) · Timeouts: ${myTimeouts}`}
-            >
-              <Flag size={9} /> {myChallenges.left}
-            </span>
-          )}
-        </div>
-
-        <div className="score-bug-team right">
-          <div className="score-num" style={{ color: hud.homeScore > hud.awayScore ? 'var(--accent-gold)' : 'var(--text-primary)' }}>
-            {hud.homeScore}
-          </div>
-          <div className="score-team-name" title={`${home.city} ${home.name}`}>
-            {hud.possession === 'home' && !hud.ended && <span style={{ color: 'var(--accent-gold)', marginRight: 4, fontSize: 10 }}>●</span>}
-            {home.abbr}
-          </div>
-          <TeamSwatch team={home} size="sm" />
-          <div className="row" style={{ gap: 2, marginLeft: 2, flexWrap: 'nowrap' }}>
-            <button className="btn btn-sm btn-ghost" onClick={onToggleSound} title="Toggle Sound">
-              {soundOn ? <Volume2 size={13} /> : <VolumeX size={13} />}
+    <div className={`live-game-root ${isLiveCourt ? 'live-play-mode' : ''}`}>
+      {/* Classic Top Bar ONLY for Simcast / Postgame Recap — Live 5v5 Court uses the full-bleed floating TV Broadcast Scorebug! */}
+      {!isLiveCourt && (
+        <div className="scoreboard-bar">
+          <div className="score-bug-team">
+            <button className="btn btn-sm btn-ghost" onClick={requestExitGame} title="Back to Front Office">
+              <ArrowLeft size={13} />
             </button>
-            {mode === 'play' && !hud.ended && (
-              <button className="btn btn-sm" onClick={() => engineRef.current?.togglePause()} title={hud.paused ? 'Resume' : 'Pause'}>
-                {hud.paused ? <Play size={11} /> : <Pause size={11} />}
+            <TeamSwatch team={away} size="sm" />
+            <div className="score-team-name" title={`${away.city} ${away.name}`}>
+              {away.abbr}
+              {hud.possession === 'away' && !hud.ended && <span style={{ color: 'var(--accent-gold)', marginLeft: 4, fontSize: 10 }}>●</span>}
+            </div>
+            <div className="score-num" style={{ color: hud.awayScore > hud.homeScore ? 'var(--accent-gold)' : 'var(--text-primary)' }}>
+              {hud.awayScore}
+            </div>
+          </div>
+
+          <div className="clock-box">
+            <span className="tag tag-gold" style={{ padding: '0 4px', fontSize: 9.5, lineHeight: '15px' }}>{hud.ended ? 'FINAL' : qLabel}</span>
+            <span className="font-mono" style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1 }}>{hud.ended ? '0:00' : fmtClock(hud.clockSec)}</span>
+            <HeatMeterButton heat={liveHeat} compact labelPrefix="H" onClick={() => setShowHeatModal(true)} />
+          </div>
+
+          <div className="score-bug-team right">
+            <div className="score-num" style={{ color: hud.homeScore > hud.awayScore ? 'var(--accent-gold)' : 'var(--text-primary)' }}>
+              {hud.homeScore}
+            </div>
+            <div className="score-team-name" title={`${home.city} ${home.name}`}>
+              {hud.possession === 'home' && !hud.ended && <span style={{ color: 'var(--accent-gold)', marginRight: 4, fontSize: 10 }}>●</span>}
+              {home.abbr}
+            </div>
+            <TeamSwatch team={home} size="sm" />
+            <div className="row" style={{ gap: 2, marginLeft: 2, flexWrap: 'nowrap' }}>
+              <button className="btn btn-sm btn-ghost" onClick={onToggleSound} title="Toggle Sound">
+                {soundOn ? <Volume2 size={13} /> : <VolumeX size={13} />}
               </button>
-            )}
-            {!hud.ended && (
-              <button
-                className="btn btn-sm"
-                title="Sim Rest of Game"
-                onClick={() => setConfirmAction({
-                  title: 'Sim Rest of Game?',
-                  message: 'Are you sure you want to simulate the rest of this game to the final buzzer?',
-                  confirmLabel: 'Yes, Sim Rest of Game',
-                  danger: true,
-                  onConfirm: () => { setConfirmAction(null); handleSimRest(); },
-                })}
-              >
-                <FastForward size={11} /> Sim
-              </button>
-            )}
+              {!hud.ended && (
+                <button className="btn btn-sm" title="Sim Rest of Game" onClick={requestSimRest}>
+                  <FastForward size={11} /> Sim
+                </button>
+              )}
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
-      {/* Mode 1: Real-Time 5v5 Canvas */}
-      {mode === 'play' && !hud.ended && (
+      {/* Mode 1: Full-Bleed Real-Time 5v5 Canvas + Redesigned TV Broadcast Overlay */}
+      {isLiveCourt && (
         <>
           <div className="court-stage" style={{ position: 'relative' }}>
             <canvas
@@ -594,12 +616,142 @@ export function LiveGameView({
                 background: 'transparent',
               }}
             />
+
+            {/* REDESIGNED FLOATING TV BROADCAST SCOREBUG + LIVE TACTICAL RIBBON */}
+            <div className="broadcast-hud-top">
+              {/* Top-Left Minimal Utility Pill */}
+              <div className="broadcast-corner-group">
+                <button type="button" className="broadcast-icon-btn" onClick={requestExitGame} title="Exit Game">
+                  <ArrowLeft size={13} />
+                </button>
+                {activeUserSide === 'spectate' && (
+                  <span
+                    className="broadcast-icon-btn"
+                    style={{ borderColor: 'rgba(229,163,67,0.7)', color: '#fbbf24', cursor: 'default' }}
+                  >
+                    <Eye size={12} /> CPU vs CPU
+                  </span>
+                )}
+              </div>
+
+              {/* Top-Center Floating Broadcast Scorebug */}
+              <div className="broadcast-scorebug-wrap">
+                <div className="broadcast-scorebug">
+                  {/* Away Team */}
+                  <div className="broadcast-team-cell">
+                    <div className="broadcast-team-stripe" style={{ background: away.primary }} />
+                    <div className="broadcast-team-meta">
+                      <div className="broadcast-team-abbr">
+                        {away.abbr}
+                        {hud.possession === 'away' && <span style={{ color: '#fbbf24', fontSize: 9 }}>●</span>}
+                      </div>
+                      <div className="broadcast-foul-pips" title={`Team Fouls: ${awayFouls}${awayFouls >= 5 ? ' (BONUS)' : ''}`}>
+                        {[1, 2, 3, 4, 5].map(n => (
+                          <span key={n} className={`broadcast-foul-pip ${awayFouls >= n ? (awayFouls >= 5 ? 'bonus' : 'on') : ''}`} />
+                        ))}
+                      </div>
+                    </div>
+                    <div className="broadcast-score-val" style={{ color: hud.awayScore > hud.homeScore ? '#fbbf24' : '#ffffff' }}>
+                      {hud.awayScore}
+                    </div>
+                  </div>
+
+                  {/* Center Game Clock + Shot Clock + Heat */}
+                  <div className="broadcast-clock-cell">
+                    <div className="broadcast-clock-row">
+                      <span className="broadcast-qtr">{qLabel}</span>
+                      <span className="broadcast-time">{fmtClock(hud.clockSec)}</span>
+                      <span className={`broadcast-shotclock ${hud.shotClock <= 5 ? 'urgent' : ''}`}>
+                        :{String(hud.shotClock).padStart(2, '0')}
+                      </span>
+                    </div>
+                    <div className="row" style={{ gap: 5, alignItems: 'center' }}>
+                      <HeatMeterButton
+                        heat={liveHeat}
+                        compact
+                        labelPrefix="H"
+                        onClick={() => {
+                          if (engineRef.current && !hud.paused && !hud.ended) engineRef.current.togglePause();
+                          setShowHeatModal(true);
+                        }}
+                      />
+                      {activeUserSide !== 'spectate' && (
+                        <span
+                          style={{ fontSize: 9.5, fontWeight: 800, color: myChallenges.left > 0 ? '#fbbf24' : '#64748b', display: 'inline-flex', alignItems: 'center', gap: 2 }}
+                          title={`Challenges: ${myChallenges.left} · Timeouts: ${myTimeouts}`}
+                        >
+                          <Flag size={9} /> {myChallenges.left}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Home Team */}
+                  <div className="broadcast-team-cell">
+                    <div className="broadcast-score-val" style={{ color: hud.homeScore > hud.awayScore ? '#fbbf24' : '#ffffff' }}>
+                      {hud.homeScore}
+                    </div>
+                    <div className="broadcast-team-meta" style={{ alignItems: 'flex-end' }}>
+                      <div className="broadcast-team-abbr">
+                        {hud.possession === 'home' && <span style={{ color: '#fbbf24', fontSize: 9 }}>●</span>}
+                        {home.abbr}
+                      </div>
+                      <div className="broadcast-foul-pips" title={`Team Fouls: ${homeFouls}${homeFouls >= 5 ? ' (BONUS)' : ''}`}>
+                        {[1, 2, 3, 4, 5].map(n => (
+                          <span key={n} className={`broadcast-foul-pip ${homeFouls >= n ? (homeFouls >= 5 ? 'bonus' : 'on') : ''}`} />
+                        ))}
+                      </div>
+                    </div>
+                    <div className="broadcast-team-stripe" style={{ background: home.primary }} />
+                  </div>
+                </div>
+
+                {/* Live Tactical Chess-Match / Run Ticker Ribbon */}
+                <div className="broadcast-tactics-ribbon">
+                  {hud.tacticalTicker ? (
+                    <span style={{ color: hud.tacticalTicker.color || '#fbbf24' }}>{hud.tacticalTicker.text}</span>
+                  ) : (
+                    <>
+                      <span>
+                        <strong style={{ color: '#fbbf24' }}>{offTeamAbbr}</strong>{' '}
+                        {hud.possessionPhase === 'transition' ? 'FAST BREAK' : (hud.offPlay || hud.activePlay)}
+                      </span>
+                      <span style={{ opacity: 0.35 }}>|</span>
+                      <span>
+                        <strong style={{ color: '#60a5fa' }}>{defTeamAbbr}</strong> {defSchemeShort}
+                      </span>
+                      {hud.activeRun && (
+                        <>
+                          <span style={{ opacity: 0.35 }}>|</span>
+                          <span style={{ color: '#f97316' }}>
+                            {hud.activeRun.side === 'home' ? home.abbr : away.abbr} {hud.activeRun.pts}-0 RUN
+                          </span>
+                        </>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Top-Right Minimal Utility Cluster */}
+              <div className="broadcast-corner-group">
+                <button type="button" className="broadcast-icon-btn" onClick={onToggleSound} title="Toggle Sound">
+                  {soundOn ? <Volume2 size={13} /> : <VolumeX size={13} />}
+                </button>
+                <button type="button" className="broadcast-icon-btn" onClick={() => engineRef.current?.togglePause()} title="Pause & Tactics">
+                  {hud.paused ? <Play size={12} /> : <Pause size={12} />}
+                </button>
+                <button type="button" className="broadcast-icon-btn" onClick={requestSimRest} title="Sim Rest of Game">
+                  <FastForward size={12} /> SIM
+                </button>
+              </div>
+            </div>
             {/* Option 3: Sleek Non-Blocking Live Broadcast Lower-Third Scorer Graphic */}
             {lowerThird && !hud.paused && !showBroadcastIntro && (
               <div
                 style={{
                   position: 'absolute',
-                  bottom: 12,
+                  bottom: activeUserSide === 'spectate' ? 60 : 14,
                   left: '50%',
                   transform: 'translateX(-50%)',
                   zIndex: 16,
@@ -821,10 +973,51 @@ export function LiveGameView({
                 </div>
               </div>
             )}
-            {shouldShowTouchControls(touchMode) && !hud.paused && userSide !== 'spectate' && (
-              <TouchControlsOverlay engineRef={engineRef} hud={hud} userSide={userSide} />
+            {shouldShowTouchControls(touchMode) && !hud.paused && activeUserSide !== 'spectate' && (
+              <TouchControlsOverlay engineRef={engineRef} hud={hud} userSide={activeUserSide} />
             )}
-            {(!shouldShowTouchControls(touchMode) || userSide === 'spectate') && !hud.paused && (
+            {activeUserSide === 'spectate' && !hud.paused && !showBroadcastIntro && (
+              <div className="broadcast-watch-bar">
+                {[1, 1.5, 2].map(sp => (
+                  <button
+                    key={sp}
+                    type="button"
+                    className={`broadcast-watch-pill ${(hud.watchSpeed || 1) === sp ? 'active' : ''}`}
+                    onClick={() => handleSetWatchSpeed(sp)}
+                  >
+                    {sp}x
+                  </button>
+                ))}
+                <button type="button" className="broadcast-watch-pill" onClick={cycleCameraAngle} title="Switch Camera Angle">
+                  CAM: {CAMERA_ANGLES.find(c => c.id === cameraCfg.angle)?.label || 'Broadcast'}
+                </button>
+                <button
+                  type="button"
+                  className="broadcast-watch-pill takeover"
+                  onClick={() => handleSwitchControlSide('away')}
+                  title={`Take control of ${away.city} ${away.name}`}
+                >
+                  PLAY {away.abbr}
+                </button>
+                <button
+                  type="button"
+                  className="broadcast-watch-pill takeover"
+                  onClick={() => handleSwitchControlSide('home')}
+                  title={`Take control of ${home.city} ${home.name}`}
+                >
+                  PLAY {home.abbr}
+                </button>
+                <button
+                  type="button"
+                  className="broadcast-watch-pill"
+                  onClick={() => engineRef.current?.togglePause()}
+                  style={{ borderColor: 'rgba(229,163,67,0.6)', color: '#fbbf24' }}
+                >
+                  ▶ START
+                </button>
+              </div>
+            )}
+            {!shouldShowTouchControls(touchMode) && activeUserSide !== 'spectate' && !hud.paused && (
               <button
                 type="button"
                 onClick={() => engineRef.current?.togglePause()}
@@ -1120,6 +1313,62 @@ export function LiveGameView({
                     />
                     <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>Close</span>
                   </div>
+                </div>
+              </div>
+
+              {/* Control Mode: Play Home / Play Away / Watch CPU vs CPU */}
+              <div style={{ padding: '10px 12px', borderRadius: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border-subtle)' }} className="stack-sm">
+                <div className="row" style={{ gap: 6, fontWeight: 700, fontSize: 13 }}>
+                  <Eye size={14} className="text-gold" /> Control Mode (Switch Anytime)
+                </div>
+                <div className="seg-tabs" style={{ width: '100%' }}>
+                  <button
+                    type="button"
+                    className={`seg-tab ${activeUserSide === 'home' ? 'active' : ''}`}
+                    style={{ flex: 1, padding: '6px 7px', fontSize: 11.5 }}
+                    onClick={() => handleSwitchControlSide('home')}
+                  >
+                    Play {home.abbr}
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-tab ${activeUserSide === 'away' ? 'active' : ''}`}
+                    style={{ flex: 1, padding: '6px 7px', fontSize: 11.5 }}
+                    onClick={() => handleSwitchControlSide('away')}
+                  >
+                    Play {away.abbr}
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-tab ${activeUserSide === 'spectate' ? 'active' : ''}`}
+                    style={{ flex: 1, padding: '6px 7px', fontSize: 11.5 }}
+                    onClick={() => handleSwitchControlSide('spectate')}
+                  >
+                    CPU vs CPU
+                  </button>
+                </div>
+              </div>
+
+              {/* Defensive Tactics */}
+              <div style={{ padding: '10px 12px', borderRadius: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border-subtle)' }} className="stack-sm">
+                <div className="row" style={{ gap: 6, fontWeight: 700, fontSize: 13 }}>
+                  <Shield size={14} className="text-gold" /> Defensive Scheme ({mySide === 'away' ? away.abbr : home.abbr})
+                </div>
+                <div className="seg-tabs" style={{ width: '100%', flexWrap: 'wrap' }}>
+                  {DEFENSIVE_SCHEME_IDS.map(sid => (
+                    <button
+                      key={sid}
+                      type="button"
+                      className={`seg-tab ${myDefenseScheme === sid ? 'active' : ''}`}
+                      style={{ flex: 1, padding: '5px 7px', fontSize: 11 }}
+                      onClick={() => handleChangeDefenseScheme(sid)}
+                    >
+                      {DEFENSIVE_SCHEMES[sid].short}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                  {DEFENSIVE_SCHEMES[myDefenseScheme]?.desc}
                 </div>
               </div>
 

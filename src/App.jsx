@@ -377,13 +377,13 @@ export default function App() {
     }
   };
 
-  // Quick Play Exhibition
-  const handleQuickPlay = ({ homeId, awayId, difficulty, quarterMinutes }) => {
-    const tempLg = createNewLeague({ userTeamId: homeId, difficulty, quarterMinutes });
+  // Quick Play Exhibition (supports Play Home, Play Away, and CPU vs CPU Watch!)
+  const handleQuickPlay = ({ homeId, awayId, difficulty, quarterMinutes, userSide = 'home' }) => {
+    const tempLg = createNewLeague({ userTeamId: userSide === 'away' ? awayId : homeId, difficulty, quarterMinutes });
     const homeTeam = tempLg.teams.find(t => t.id === homeId);
     const awayTeam = tempLg.teams.find(t => t.id === awayId);
     const session = createGameSession({ game: { id: 'ex', type: 'exhibition' }, homeTeam, awayTeam, allPlayers: tempLg.players, referees: tempLg.referees, league: tempLg });
-    setLiveSession({ session, game: null, mode: 'play', userSide: 'home', isExhibition: true, isTutorial: false, difficulty, quarterMinutes, soundOn: true });
+    setLiveSession({ session, game: null, mode: 'play', userSide, isExhibition: true, isTutorial: false, difficulty, quarterMinutes, soundOn: true });
   };
 
   // Interactive Practice Tutorial Mode

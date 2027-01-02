@@ -53,48 +53,23 @@ import {
   loadDribbleControlScheme,
   saveDribbleControlScheme,
 } from './dribbleEngine.js';
+import {
+  DEFENSIVE_SCHEMES,
+  DEFENSIVE_SCHEME_IDS,
+  TACTICAL_PLAYS,
+  createTeamTacticsState,
+  resetPossessionTactics,
+  computeOffensiveAI,
+  computeDefensiveAI,
+} from './basketballAI.js';
+
+export { DEFENSIVE_SCHEMES, DEFENSIVE_SCHEME_IDS };
 
 const L = COURT_DIMS.LENGTH; // 94 ft
 const W = COURT_DIMS.WIDTH;  // 50 ft
 
 // Play spacing spots relative to attacking RIGHT basket (x in 0..94, y in 0..50)
-const PLAYS = {
-  '5-Out': [
-    [60, 25], // PG top
-    [70, 6],  // SG wing/corner
-    [72, 44], // SF opposite wing
-    [82, 4],  // PF corner 3
-    [82, 46], // C opposite corner
-  ],
-  'Pick & Roll': [
-    [62, 25], // PG top
-    [82, 5],  // SG corner
-    [70, 42], // SF wing
-    [82, 45], // PF corner
-    [68, 22], // C high screen spot
-  ],
-  'Horns': [
-    [60, 25], // PG
-    [85, 5],  // SG left corner
-    [85, 45], // SF right corner
-    [69, 17], // PF left elbow
-    [69, 33], // C right elbow
-  ],
-  'Post-Up': [
-    [64, 15], // PG entry passer
-    [70, 40], // SG top wing
-    [84, 44], // SF weak corner
-    [65, 32], // PF spacer
-    [81, 18], // C low block
-  ],
-  'Iso': [
-    [66, 25], // PG iso top
-    [84, 4],  // SG corner
-    [84, 46], // SF corner
-    [66, 7],  // PF deep wing
-    [66, 43], // C deep wing
-  ],
-};
+const PLAYS = TACTICAL_PLAYS;
 
 export const PLAY_NAMES = Object.keys(PLAYS);
 
@@ -313,6 +288,9 @@ export class CourtEngine {
     // Match state
     this.playIndex = 0;
     this.activePlay = PLAY_NAMES[0];
+    this.tactics = createTeamTacticsState();
+    this.watchSpeed = 1.0; // 1.0x | 1.5x | 2.0x in CPU vs CPU watch mode
+    this.tacticalTicker = null; // { text, color, timer }
     this.phase = 'play'; // 'play' | 'inbound' | 'deadball' | 'ended'
     this.deadTimer = 0;
     this.inboundTeam = session.possession;
@@ -556,6 +534,42 @@ export class CourtEngine {
     this.render();
   }
 
+  showTacticalTicker(text, color = '#e5a343', dur = 2.8) {
+    this.tacticalTicker = { text, color, timer: dur };
+  }
+
+  setDefenseScheme(schemeId, side = null) {
+    if (!DEFENSIVE_SCHEMES[schemeId]) return;
+    const targetSide = side || (this.userSide === 'away' ? 'away' : 'home');
+    if (!this.tactics?.[targetSide]) return;
+    this.tactics[targetSide].defense = schemeId;
+    this.tactics[targetSide].manualDefense = true;
+    const teamAbbr = targetSide === 'home' ? this.session.homeTeam.abbr : this.session.awayTeam.abbr;
+    this.showTacticalTicker(`${teamAbbr} DEFENSE → ${DEFENSIVE_SCHEMES[schemeId].label.toUpperCase()}`, '#4ea5d9', 2.8);
+    this.logPlay(targetSide, `${teamAbbr} switches defensively to ${DEFENSIVE_SCHEMES[schemeId].label}.`, 'coach');
+    this.emitHUD();
+  }
+
+  setWatchSpeed(speed) {
+    const s = Number(speed);
+    this.watchSpeed = (s === 1.5 || s === 2) ? s : 1.0;
+    this.emitHUD();
+  }
+
+  setUserSide(nextSide) {
+    const valid = nextSide === 'home' || nextSide === 'away' || nextSide === 'spectate' ? nextSide : 'home';
+    this.userSide = valid;
+    if (valid !== 'spectate') {
+      this.watchSpeed = 1.0;
+      this.pickBestControlled();
+    } else {
+      this.shotMeter.active = false;
+      this.shootHeld = false;
+      this.iconPassMode = false;
+    }
+    this.emitHUD();
+  }
+
   screenDirToWorld(ix, iy) {
     if (Math.abs(this.camRot) < 0.001) return { x: ix, y: iy };
     const c = Math.cos(-this.camRot);
@@ -653,6 +667,23 @@ export class CourtEngine {
     const atkRight = this.attackRight(side);
     const offList = this.getTeamEntities(side);
     const defList = this.getTeamEntities(side === 'home' ? 'away' : 'home');
+    const defSide = side === 'home' ? 'away' : 'home';
+    const prevDefScheme = this.tactics?.[defSide]?.defense;
+    resetPossessionTactics(
+      this.tactics,
+      side,
+      side === 'home' ? this.session.homeTeam : this.session.awayTeam,
+      side === 'home' ? this.session.awayTeam : this.session.homeTeam,
+      offList,
+      defList,
+      this.session,
+      false,
+    );
+    const nextDefScheme = this.tactics?.[defSide]?.defense;
+    if (prevDefScheme && nextDefScheme && prevDefScheme !== nextDefScheme) {
+      const dAbbr = defSide === 'home' ? this.session.homeTeam.abbr : this.session.awayTeam.abbr;
+      this.showTacticalTicker(`${dAbbr} ADJUSTS → ${DEFENSIVE_SCHEMES[nextDefScheme]?.label?.toUpperCase() || nextDefScheme}`, '#4ea5d9', 2.6);
+    }
 
     const mapX = x => (atkRight ? x : L - x);
     if (tipoff) {
@@ -1214,13 +1245,41 @@ export class CourtEngine {
     this.lastTime = performance.now();
     this.showBanner(`Q${this.session.quarter > 4 ? `OT${this.session.quarter - 4}` : this.session.quarter}`, 'TIP-OFF', 1.8);
     const loop = (now) => {
-      const dt = Math.min(0.05, (now - this.lastTime) / 1000);
+      const rawDt = Math.min(0.05, (now - this.lastTime) / 1000);
       this.lastTime = now;
-      if (!this.paused && !this.pendingChallenge) this.update(dt);
+      if (!this.paused && !this.pendingChallenge) {
+        const mult = this.userSide === 'spectate' ? (this.watchSpeed || 1.0) : 1.0;
+        if (mult <= 1.05) {
+          this.update(rawDt);
+        } else {
+          // Run clean half-steps so 1.5x / 2x CPU-vs-CPU watch mode stays 100% physically accurate
+          const totalDt = rawDt * mult;
+          const steps = mult >= 1.8 ? 2 : 2;
+          const subDt = Math.min(0.045, totalDt / steps);
+          for (let s = 0; s < steps; s++) {
+            if (this.paused || this.pendingChallenge || this.phase === 'ended') break;
+            this.update(subDt);
+          }
+        }
+      }
       this.render();
       this.rafId = requestAnimationFrame(loop);
     };
     this.rafId = requestAnimationFrame(loop);
+  }
+
+  recordScoringRun(side, pts) {
+    if (!this.tactics || !pts) return;
+    if (this.tactics.activeRunSide === side) {
+      this.tactics.activeRunPts = (this.tactics.activeRunPts || 0) + pts;
+    } else {
+      this.tactics.activeRunSide = side;
+      this.tactics.activeRunPts = pts;
+    }
+    if (this.tactics.activeRunPts >= 6) {
+      const abbr = side === 'home' ? this.session.homeTeam.abbr : this.session.awayTeam.abbr;
+      this.showTacticalTicker(`${abbr} ON A ${this.tactics.activeRunPts}-0 RUN!`, '#e5a343', 2.8);
+    }
   }
 
   showBanner(text, sub = '', dur = 1.6, color = '#e5a343') {
@@ -1867,6 +1926,7 @@ export class CourtEngine {
       this.session.onCourt[oppSide].forEach(id => { if (this.session.box[oppSide][id]) this.session.box[oppSide][id].plusMinus -= pts; });
 
       this.netWave[info.atkRight ? 'right' : 'left'] = 1.0;
+      this.recordScoringRun(info.side, pts);
       sfx.swish();
       if (info.isThree || info.zone === 'ra') sfx.crowdCheer(info.isThree ? 0.85 : 0.55);
       this.spawnBurst(hx, hy, info.isThree ? '#e5a343' : '#35c47a', info.isThree ? 22 : 12);
@@ -2003,6 +2063,10 @@ export class CourtEngine {
     this.ball.isInboundPass = !!isInbound;
     this.lastPasserId = from.id;
     this.assistTimer = 3.2;
+    if (!isInbound && this.tactics) {
+      this.tactics.passesThisPoss = (this.tactics.passesThisPoss || 0) + 1;
+    }
+    to.catchShootTimer = isInbound ? 0 : 1.25;
     this.shotMeter.active = false;
     sfx.pass();
   }
@@ -2397,6 +2461,7 @@ export class CourtEngine {
     for (const ent of this.getTeamEntities(opp)) {
       if (this.session.box[opp]?.[ent.id]) this.session.box[opp][ent.id].plusMinus -= pts;
     }
+    this.recordScoringRun(side, pts);
   }
 
   callFoul(fouler, victim, foulType = 'reaching', opts = {}) {
@@ -3475,10 +3540,26 @@ export class CourtEngine {
       if (this.screenActive.timer <= 0) this.screenActive = null;
     }
 
+    // Advance tactical possession clock, P&R switch timer, and live broadcast ticker
+    if (this.tactics) {
+      this.tactics.possessionElapsed = (this.tactics.possessionElapsed || 0) + dt;
+      if (this.tactics.switchPairs) {
+        this.tactics.switchPairs.timer -= dt;
+        if (this.tactics.switchPairs.timer <= 0) this.tactics.switchPairs = null;
+      }
+    }
+    if (this.tacticalTicker) {
+      this.tacticalTicker.timer -= dt;
+      if (this.tacticalTicker.timer <= 0) this.tacticalTicker = null;
+    }
+
     // Update entities
     for (const e of this.entities) {
       e.stunTimer = Math.max(0, e.stunTimer - dt);
       if (e.driveKickBoostTimer > 0) e.driveKickBoostTimer = Math.max(0, e.driveKickBoostTimer - dt);
+      if (e.catchShootTimer > 0) e.catchShootTimer = Math.max(0, e.catchShootTimer - dt);
+      if (e.aiStealCooldown > 0) e.aiStealCooldown = Math.max(0, e.aiStealCooldown - dt);
+      if (e.dribbleRecovery > 0 && e.id !== this.controlledId) e.dribbleRecovery = Math.max(0, e.dribbleRecovery - dt);
       if (e.anim) {
         e.anim.timer -= dt;
         if (e.anim.timer <= 0) e.anim = null;
@@ -3818,14 +3899,219 @@ export class CourtEngine {
     }
   }
 
+  executeAIScreen(holder) {
+    if (!holder || this.screenActive) return;
+    const bigs = this.getTeamEntities(holder.side)
+      .filter(m => m.id !== holder.id)
+      .sort((a, b) => ((b.player.attrs.screenSetting ?? b.player.attrs.strength) * 0.65 + b.player.attrs.strength * 0.35)
+        - ((a.player.attrs.screenSetting ?? a.player.attrs.strength) * 0.65 + a.player.attrs.strength * 0.35));
+    const screener = bigs[0];
+    if (!screener) return;
+    const atkRight = this.attackRight(holder.side);
+    const scrSet = screener.player.attrs.screenSetting ?? screener.player.attrs.strength ?? 65;
+    const tightnessDist = clamp(4.6 - ((scrSet - 40) / 60) * 1.5, 3.0, 4.6);
+    const flipSide = holder.y > 25 ? -1 : 1;
+    const popOut = (screener.player.attrs.three ?? 50) >= 74 && Math.random() < 0.45;
+    this.screenActive = {
+      screenerId: screener.id,
+      x: clamp(holder.x + (atkRight ? tightnessDist * 0.85 : -tightnessDist * 0.85), 4, L - 4),
+      y: clamp(holder.y + flipSide * tightnessDist * 0.78, 4, W - 4),
+      timer: 4.2,
+      rolled: false,
+      popOut,
+      flipSide,
+      tightness: scrSet,
+    };
+    if (this.tactics) this.tactics.screensThisPoss = (this.tactics.screensThisPoss || 0) + 1;
+  }
+
+  executeAIDribbleMove(e, moveId) {
+    if (!e || (e.anim && e.anim.timer > 0.05)) return;
+    const moveSpec = DRIBBLE_MOVES[moveId] || DRIBBLE_MOVES.crossover;
+    const limbs = getEffectiveLimbs(e.player);
+    ensureEntityDribbleState(e, limbs.dominantHand);
+    if (e.dribbleState === 'picked_up') return;
+    if (e.dribbleState === 'triple_threat') e.dribbleState = 'live';
+    if (e.turbo < 10) return;
+
+    e.turbo = Math.max(0, e.turbo - moveSpec.turboCost * 0.85);
+    const opps = this.getTeamEntities(e.side === 'home' ? 'away' : 'home');
+    let primaryDef = null;
+    let bestDefD = 6.2;
+    for (const d of opps) {
+      const dd = dist(e.x, e.y, d.x, d.y);
+      if (dd < bestDefD) { bestDefD = dd; primaryDef = d; }
+    }
+    const eLine = this.session.box[e.side]?.[e.id];
+    const battle = resolveDribbleBattle({
+      offEntity: e,
+      defEntity: primaryDef,
+      moveId: moveSpec.id,
+      nowMs: performance.now(),
+      boxStamina: eLine?.stamina ?? 90,
+      courtW: W,
+    });
+    if (this.tactics) this.tactics.movesThisPoss = (this.tactics.movesThisPoss || 0) + 1;
+
+    const atkRight = this.attackRight(e.side);
+    const fromHand = battle.fromHand;
+    e.dribbleHand = battle.toHand;
+    const dur = moveSpec.duration * clamp(e.dribbleHeightFactor || 1.0, 0.88, 1.14);
+    const latSign = e.dribbleHand === 'left' ? -1 : 1;
+    const baseFacing = e.facing ?? (atkRight ? 0 : Math.PI);
+    e.anim = {
+      type: moveSpec.id,
+      category: moveSpec.category,
+      timer: dur,
+      duration: dur,
+      fromHand,
+      toHand: e.dribbleHand,
+      dir: latSign,
+      outcome: battle.outcome,
+      startFacing: baseFacing,
+    };
+
+    const fx = Math.cos(baseFacing);
+    const fy = Math.sin(baseFacing);
+    const rx = -Math.sin(baseFacing);
+    const ry = Math.cos(baseFacing);
+    const kScale = battle.burstScale;
+    e.vx = e.vx * moveSpec.keepSpeedMult + fx * moveSpec.forwardBurst * kScale + rx * (latSign * moveSpec.lateralBurst * kScale);
+    e.vy = e.vy * moveSpec.keepSpeedMult + fy * moveSpec.forwardBurst * kScale + ry * (latSign * moveSpec.lateralBurst * kScale);
+
+    if (battle.outcome === 'clean_win' && primaryDef) {
+      primaryDef.stunTimer = Math.max(primaryDef.stunTimer || 0, battle.defenderStun);
+      if (eLine) eLine.blowBys = (eLine.blowBys || 0) + 1;
+      const dLine = this.session.box[primaryDef.side]?.[primaryDef.id];
+      if (dLine) dLine.blowByAllowed = (dLine.blowByAllowed || 0) + 1;
+      this.addFloat(primaryDef.x, primaryDef.y - 2.2, `${moveSpec.callout}`, '#35c47a', 0.95);
+    } else if (battle.outcome === 'small_win' && primaryDef) {
+      primaryDef.stunTimer = Math.max(primaryDef.stunTimer || 0, battle.defenderStun * 0.8);
+    } else if (battle.outcome === 'turnover') {
+      const def = primaryDef;
+      if (eLine) eLine.tov += 1;
+      const swipeAng = def ? Math.atan2(e.y - def.y, e.x - def.x) : baseFacing + Math.PI;
+      this.launchLooseBall({
+        x: this.ball.x, y: this.ball.y, z: Math.max(1.2, this.ball.z || 1.7),
+        vx: (e.vx || 0) * 0.55 + Math.cos(swipeAng) * 7.5,
+        vy: (e.vy || 0) * 0.55 + Math.sin(swipeAng) * 7.5,
+        vz: 3.4,
+        pickupLock: 0.20,
+        lastLooseFromSide: e.side,
+        lastTouchedSide: def ? def.side : e.side,
+        lastTouchedBy: def ? def.id : e.id,
+      });
+      e.stunTimer = Math.max(e.stunTimer || 0, 0.42);
+      this.addFloat(e.x, e.y - 2.2, 'STRIPPED!', '#e35d56', 1.0);
+    }
+    if (this.userSide === 'spectate' || e.side === this.userSide) sfx.dribble();
+  }
+
+  executeAIPumpFake(e) {
+    if (!e || (e.anim && e.anim.timer > 0.05)) return;
+    e.anim = { type: 'pump_fake', timer: 0.36, duration: 0.36, fromHand: e.dribbleHand || 'right', dir: 1, startFacing: e.facing };
+    const opps = this.getTeamEntities(e.side === 'home' ? 'away' : 'home');
+    for (const def of opps) {
+      if (dist(e.x, e.y, def.x, def.y) < 5.2 && def.z <= 0.1) {
+        const iq = def.player.attrs.defIQ ?? 65;
+        if (Math.random() < clamp(0.55 - (iq - 65) * 0.008, 0.18, 0.72)) {
+          def.z = 0.5;
+          def.vz = 9.5;
+          def.stunTimer = 0.52;
+          def.anim = { type: 'block', timer: 0.36, duration: 0.36, dir: 1 };
+          this.addFloat(def.x, def.y - 2.3, 'BIT ON FAKE!', '#35c47a', 0.9);
+        }
+      }
+    }
+  }
+
+  executeAIStealAttempt(def, holder) {
+    if (!def || !holder || holder.side === def.side || this.ball.state !== 'held' || this.ball.holderId !== holder.id) return;
+    const d = dist(def.x, def.y, holder.x, holder.y);
+    if (d >= 4.1) return;
+    def.turbo = Math.max(0, def.turbo - 6);
+    def.anim = { type: 'steal', timer: 0.24, duration: 0.24, dir: 1 };
+
+    const prot = evaluateDribbleProtection(holder, def, W);
+    const dhf = holder.dribbleHeightFactor || 1.0;
+    const baseChance = 0.14 + ((def.player.attrs.steal ?? 65) - (holder.player.attrs.handle ?? 70)) * 0.007;
+    const chance = clamp(baseChance * dhf * prot.stealRiskMult, 0.04, 0.42);
+
+    if (Math.random() < chance) {
+      const toHolder = Math.atan2(holder.y - def.y, holder.x - def.x);
+      if (Math.random() < 0.30 && d < 2.9) {
+        const sLine = this.session.box[def.side]?.[def.id];
+        const tLine = this.session.box[holder.side]?.[holder.id];
+        if (sLine) sLine.stl += 1;
+        if (tLine) tLine.tov += 1;
+        this.ball.holderId = def.id;
+        this.ball.state = 'held';
+        this.ball.vx = 0; this.ball.vy = 0; this.ball.vz = 0;
+        this.ball.lastTouchedSide = def.side;
+        this.ball.lastTouchedBy = def.id;
+        this.possession = def.side;
+        this.session.possession = def.side;
+        this.shotClock = 24;
+        const atkR = this.attackRight(def.side);
+        this.backcourtTimer = 8.0;
+        this.crossedHalfcourt = atkR ? def.x > L / 2 + 1.2 : def.x < L / 2 - 1.2;
+        resetPossessionTactics(
+          this.tactics, def.side,
+          def.side === 'home' ? this.session.homeTeam : this.session.awayTeam,
+          def.side === 'home' ? this.session.awayTeam : this.session.homeTeam,
+          this.getTeamEntities(def.side), this.getTeamEntities(holder.side),
+          this.session, true,
+        );
+        this.addFloat(def.x, def.y - 2.3, 'STEAL!', '#35c47a', 1.1);
+        this.logPlay(def.side, `${def.player.name} rips ${holder.player.lastName}!`, 'steal');
+        if (def.side === this.userSide) this.pickBestControlled();
+      } else {
+        const swipeSpeed = (def.player.attrs.steal ?? 65) >= 80 ? 14.5 : 10.2;
+        this.launchLooseBall({
+          x: this.ball.x, y: this.ball.y, z: Math.max(1.4, this.ball.z || 2.0),
+          vx: (holder.vx || 0) * 0.9, vy: (holder.vy || 0) * 0.9, vz: 2.2,
+          contact: {
+            contactType: (def.player.attrs.steal ?? 65) >= 80 ? 'hard_swipe' : 'medium_deflection',
+            handVx: Math.cos(toHolder) * swipeSpeed,
+            handVy: Math.sin(toHolder) * swipeSpeed,
+            handVz: 1.5,
+            nx: Math.cos(toHolder), ny: Math.sin(toHolder), nz: 0.15,
+            playerId: def.id, side: def.side,
+          },
+          pickupLock: 0.16,
+          lastLooseFromSide: holder.side,
+          lastTouchedSide: def.side,
+          lastTouchedBy: def.id,
+        });
+        const dLine = this.session.box[def.side]?.[def.id];
+        if (dLine) dLine.deflections = (dLine.deflections || 0) + 1;
+        this.addFloat(def.x, def.y - 2.2, 'DEFLECTION!', '#4ea5d9', 0.95);
+      }
+    } else {
+      const foulChance = clamp((0.18 - ((def.player.attrs.defDiscipline ?? 65) - 65) * 0.004) * prot.reachFoulMult, 0.07, 0.34);
+      if (Math.random() < foulChance) {
+        this.callFoul(def, holder, 'reaching');
+      } else {
+        def.stunTimer = Math.max(def.stunTimer || 0, 0.28);
+      }
+    }
+  }
+
+  executeAIContestJump(def, shooter) {
+    if (!def || def.z > 0.1) return;
+    const vert = def.player.attrs.vert ?? 70;
+    def.z = 0.25;
+    def.vz = 11.5 + (vert / 100) * 5.5;
+    def.anim = { type: 'block', timer: 0.38, duration: 0.38, dir: 1 };
+    def.activeContestHand = shooter && shooter.dribbleHand === 'left' ? 'right' : 'left';
+  }
+
   updateAIEntity(e, dt) {
     if (e.stunTimer > 0) {
       e.vx *= 0.85; e.vy *= 0.85;
       return;
     }
-    const maxSpd = 15.2 + (e.player.attrs.speed / 100) * 7.5;
-    const team = e.side === 'home' ? this.session.homeTeam : this.session.awayTeam;
-    const gp = team.gameplan || {};
+    const maxSpd = 15.8 + (e.player.attrs.speed / 100) * 8.2;
 
     // Rebound / loose-ball chase with realistic rating-based reaction delay!
     if (this.ball.state === 'loose') {
@@ -3834,7 +4120,6 @@ export class CourtEngine {
         e.looseReactTimer = computePlayerReactionDelay(e.player, e, this.ball, this.physicsCfg);
       }
       if ((e.looseReactTimer || 0) > 0) {
-        // Still reacting to the deflection/carom: coast naturally on prior momentum before pivoting!
         e.looseReactTimer = Math.max(0, e.looseReactTimer - dt);
         const coast = Math.exp(-3.4 * dt);
         e.vx *= coast;
@@ -3845,161 +4130,76 @@ export class CourtEngine {
       const lookahead = (this.physicsCfg.reactionPredictSec ?? 0.20) * (0.55 + hustleFactor * 0.75);
       const spot = predictLooseBallSpot(this.ball, lookahead, this.physicsCfg);
       const steer = Math.atan2(spot.y - e.y, spot.x - e.x);
-      const chaseMult = 0.98 + hustleFactor * 0.14;
-      e.vx += (Math.cos(steer) * maxSpd * chaseMult - e.vx) * Math.min(1, 8.5 * dt);
-      e.vy += (Math.sin(steer) * maxSpd * chaseMult - e.vy) * Math.min(1, 8.5 * dt);
+      const chaseMult = 1.02 + hustleFactor * 0.16;
+      e.vx += (Math.cos(steer) * maxSpd * chaseMult - e.vx) * Math.min(1, 9.2 * dt);
+      e.vy += (Math.sin(steer) * maxSpd * chaseMult - e.vy) * Math.min(1, 9.2 * dt);
       return;
     }
 
     const isOffense = e.side === this.possession;
-    const atkRight = this.attackRight(e.side);
-    const hoopX = atkRight ? COURT_DIMS.HOOP_X_RIGHT : COURT_DIMS.HOOP_X_LEFT;
-    const hoopY = COURT_DIMS.HOOP_Y;
+    const plan = isOffense
+      ? computeOffensiveAI(this, e, dt)
+      : computeDefensiveAI(this, e, dt);
 
-    let tx = e.x, ty = e.y;
+    // Apply defensive stance so AI defenders visibly crouch with wide active hands & slide laterally!
+    if (!isOffense) {
+      e.isDefStance = Boolean(plan.stance);
+    }
 
-    if (isOffense) {
-      // Pick & Roll / Pick & Pop screener override
-      if (this.screenActive && this.screenActive.screenerId === e.id) {
-        if (this.screenActive.rolled) {
-          if (this.screenActive.popOut) {
-            tx = hoopX + (atkRight ? -24.5 : 24.5);
-            ty = this.screenActive.y < 25 ? 11 : 39;
-          } else {
-            tx = hoopX + (atkRight ? -4.5 : 4.5);
-            ty = hoopY;
-          }
-        } else {
-          tx = this.screenActive.x;
-          ty = this.screenActive.y;
-        }
-      } else if (this.ball.holderId === e.id) {
-        // AI Ball Handler logic (either CPU team OR spectate mode)
-        this.aiDecisionTimer -= dt;
-        const inFrontCourt = atkRight ? e.x > 47 : e.x < 47;
-        const targetDist = 22;
-        if (!inFrontCourt) {
-          tx = hoopX + (atkRight ? -24 : 24);
-          ty = 25 + Math.sin(this.liveQuarterClock * 0.7) * 5;
-        } else {
-          // Probe lane or perimeter
-          tx = hoopX + (atkRight ? -18 : 18) + Math.sin(this.liveQuarterClock * 1.1 + e.slot) * 7;
-          ty = 25 + Math.cos(this.liveQuarterClock * 0.9 + e.slot) * 14;
-
-          const contest = this.getContestLevel(e);
-          const dHoop = dist(e.x, e.y, hoopX, hoopY);
-          const urgeShoot = (this.shotClock < 6) ||
-            (dHoop < 9 && contest < 0.7) ||
-            (isThreePointSpot(e.x, e.y, atkRight) && contest < 0.35 && Math.random() < ((gp.threeRate ?? 56) / 100) * 0.035) ||
-            (this.shotClock < 14 && this.aiDecisionTimer <= 0 && Math.random() < 0.35);
-
-          if (this.aiDecisionTimer <= 0) {
-            this.aiDecisionTimer = rand(0.45, 0.95);
-            if (urgeShoot && inFrontCourt) {
-              this.launchShot(e, rand(-0.04, 0.06), false);
-              return;
-            }
-            // Drive-and-Kick priority when driving into a contested paint!
-            const mates = this.getTeamEntities(e.side).filter(m => m.id !== e.id);
-            const openMate = mates
-              .map(m => ({ m, c: this.getContestLevel(m), d: dist(m.x, m.y, hoopX, hoopY), is3: isThreePointSpot(m.x, m.y, atkRight) }))
-              .filter(o => o.c < 0.45 || o.d < 10)
-              .sort((a, b) => (dHoop < 14 && a.is3 !== b.is3 ? (a.is3 ? -1 : 1) : 0) || a.c - b.c || a.d - b.d)[0];
-            const kickUrgency = (dHoop < 14 && contest >= 0.50 && openMate?.is3) ? 0.85 : (0.45 + ((gp.ballMovement ?? 58) / 100) * 0.35);
-            if (openMate && Math.random() < kickUrgency) {
-              this.passBall(e, openMate.m);
-              return;
-            }
-          }
-          // If driving lane open, attack rim!
-          if (contest < 0.48 && dHoop < targetDist + 6) {
-            tx = hoopX + (atkRight ? -4 : 4);
-            ty = hoopY;
-          }
-        }
-      } else {
-        // Off-ball spacing following active play + Drive-and-Kick corner/wing relocation!
-        const spots = PLAYS[this.activePlay] || PLAYS['5-Out'];
-        const spot = spots[e.slot % spots.length];
-        tx = atkRight ? spot[0] : L - spot[0];
-        ty = spot[1] + Math.sin(this.liveQuarterClock * 0.8 + e.slot * 1.4) * 2.8;
-
-        const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
-        const holderDrivingPaint = holder && holder.side === e.side && dist(holder.x, holder.y, hoopX, hoopY) < 16.5;
-        if (holderDrivingPaint && e.player.attrs.three >= 58) {
-          // Relocate to tight corner 3 (inches from end line/sideline) or open 45-degree wing for Drive & Kick!
-          const isCornerSlot = e.slot === 1 || e.slot === 3 || Math.abs(spot[1] - 25) > 16;
-          if (isCornerSlot) {
-            tx = atkRight ? 88.2 : 5.8;
-            ty = (e.y < 25) ? 2.0 : (W - 2.0);
-          } else {
-            tx = atkRight ? 68.5 : (L - 68.5);
-            ty = (holder.y < 25) ? 42.5 : 7.5;
-          }
-        } else if (Math.sin(this.liveQuarterClock * 0.55 + e.slot * 2.1) > 0.86) {
-          // Occasional smart backdoor cut
-          tx = hoopX + (atkRight ? -5.5 : 5.5);
-          ty = hoopY + (e.slot % 2 === 0 ? -4 : 4);
-        }
+    // Execute any tactical basketball action triggered by the AI brain!
+    const act = plan.action;
+    if (act) {
+      if (act.type === 'shoot') {
+        this.launchShot(e, rand(-0.03, 0.055), false, act.shotType || 'jumper');
+        return;
       }
-    } else {
-      // Gravity & Spacing Team Defense:
-      // High-gravity 3PT shooters pull defenders tight to the arc; low-gravity non-shooters get sagged off to clog the paint!
-      const oppAtkRight = this.attackRight(this.possession);
-      const defHoopX = oppAtkRight ? COURT_DIMS.HOOP_X_RIGHT : COURT_DIMS.HOOP_X_LEFT;
-      const oppTeam = this.getTeamEntities(this.possession);
-      const mark = oppTeam.find(o => o.slot === e.slot) || oppTeam[e.slot % oppTeam.length];
-      if (mark) {
-        const isBallMark = this.ball.holderId === mark.id;
-        const holder = this.ball.holderId && this.getEntity(this.ball.holderId);
-        const ballDistHoop = holder ? dist(holder.x, holder.y, defHoopX, 25) : 35;
-        const shooterGravity = clamp(
-          ((mark.player.attrs.three - 45) * 0.85 + (mark.player.attrs.offIQ - 60) * 0.25 + (mark.player.badges?.includes('Deep Range') ? 14 : 0)) / 65,
-          0.1, 1.3
-        );
-        // Tight hug on elite shooters (0.06..0.14), deep paint sag on non-shooters (0.36..0.54)
-        let helpSag = isBallMark
-          ? 0.12
-          : clamp(0.46 - shooterGravity * 0.30 + ((gp.helpDefense ?? 58) - 55) * 0.002, 0.06, 0.56);
-        // When ball handler drives deep into paint, weak-side help collapses (creating real NBA Drive & Kick windows!)
-        if (!isBallMark && ballDistHoop < 15.5) {
-          const collapse = shooterGravity < 0.78 ? 0.22 : 0.10;
-          helpSag = Math.min(0.68, helpSag + collapse);
-        }
-        tx = mark.x + (defHoopX - mark.x) * helpSag;
-        ty = mark.y + (25 - mark.y) * (isBallMark ? 0.06 : helpSag * 0.72);
-        // Intelligent Screen Navigation: Go OVER on shooters, Go UNDER on non-shooters!
-        if (isBallMark && this.screenActive && dist(mark.x, mark.y, this.screenActive.x, this.screenActive.y) < 7.5) {
-          const smartRead = (e.player.attrs.defIQ ?? 65) >= 62;
-          const goOver = mark.player.attrs.three >= 73 ? smartRead : !smartRead;
-          if (goOver) {
-            // Fight over the top to take away the 3PT pull-up
-            ty = mark.y - (this.screenActive.flipSide || 1) * 1.4;
-          } else {
-            // Duck under the screener toward the paint to cut off the drive
-            tx = this.screenActive.x + (defHoopX - this.screenActive.x) * 0.28;
-            ty = this.screenActive.y + (25 - this.screenActive.y) * 0.25;
-          }
-        }
+      if (act.type === 'pass' && act.target) {
+        this.passBall(e, act.target);
+        return;
+      }
+      if (act.type === 'call_screen') {
+        this.executeAIScreen(e);
+      } else if (act.type === 'dribble_move') {
+        this.executeAIDribbleMove(e, act.moveId);
+      } else if (act.type === 'pump_fake') {
+        this.executeAIPumpFake(e);
+      } else if (act.type === 'post_move') {
+        const mapped = act.moveId === 'post_spin' ? 'spin' : act.moveId === 'drop_step' ? 'crossover' : 'behind_back';
+        this.executeAIDribbleMove(e, mapped);
+      } else if (act.type === 'steal_poke' && act.target) {
+        this.executeAIStealAttempt(e, act.target);
+      } else if (act.type === 'contest_jump' && act.shooter) {
+        this.executeAIContestJump(e, act.shooter);
       }
     }
+
+    let tx = plan.tx ?? e.x;
+    let ty = plan.ty ?? e.y;
 
     // Avoid 3-second key violations for AI
     if (isOffense && (e.offKeyTimer || 0) > 1.85 && this.ball.holderId !== e.id) {
-      ty = e.y < 25 ? 14.5 : 35.5;
+      ty = e.y < 25 ? 14.2 : 35.8;
     } else if (!isOffense && (e.defKeyTimer || 0) > 1.85) {
-      ty = e.y < 25 ? 14.5 : 35.5;
+      ty = e.y < 25 ? 14.2 : 35.8;
     }
-    tx = clamp(tx, 2.4, L - 2.4);
-    ty = clamp(ty, 2.4, W - 2.4);
+    tx = clamp(tx, 2.2, L - 2.2);
+    ty = clamp(ty, 2.2, W - 2.2);
 
     const dx = tx - e.x, dy = ty - e.y;
     const d = Math.hypot(dx, dy);
-    const spd = d > 1.2 ? Math.min(maxSpd * (isOffense ? 0.92 : 0.88), d * 4.5) : 0;
+    const sprintBoost = plan.sprint && e.turbo > 12 ? 1.16 : 0.94;
+    if (plan.sprint && d > 2.2) e.turbo = Math.max(0, e.turbo - dt * 11);
+    else e.turbo = Math.min(100, e.turbo + dt * 14);
+
+    // Don't immediately overwrite a dribble move's burst velocity!
+    const inMove = Boolean(e.anim && e.anim.timer > 0 && DRIBBLE_MOVES[e.anim.type]);
+    const spdCap = maxSpd * sprintBoost * (isOffense ? 0.98 : (e.isDefStance ? 0.88 : 0.96));
+    const spd = d > 0.9 ? Math.min(spdCap, d * 5.2) : 0;
     const desiredVx = d > 0.1 ? (dx / d) * spd : 0;
     const desiredVy = d > 0.1 ? (dy / d) * spd : 0;
-    e.vx += (desiredVx - e.vx) * Math.min(1, 8.2 * dt);
-    e.vy += (desiredVy - e.vy) * Math.min(1, 8.2 * dt);
+    const blend = inMove ? 3.2 : (e.isDefStance ? 11.0 : 9.0);
+    e.vx += (desiredVx - e.vx) * Math.min(1, blend * dt);
+    e.vy += (desiredVy - e.vy) * Math.min(1, blend * dt);
   }
 
   reloadPhysicsConfig() {
@@ -4243,7 +4443,7 @@ export class CourtEngine {
           b.dribbleSquash = 1.0;
           if (performance.now() - b.lastDribbleSound > 240) {
             b.lastDribbleSound = performance.now();
-            if (h.side === this.userSide || isFtHold) sfx.dribble();
+            if (h.side === this.userSide || this.userSide === 'spectate' || isFtHold) sfx.dribble();
           }
         }
       }
@@ -4563,6 +4763,17 @@ export class CourtEngine {
             this.backcourtTimer = 8.0;
             this.crossedHalfcourt = atkR ? e.x > L / 2 + 1.2 : e.x < L / 2 - 1.2;
             this.postBackTimer = 0;
+            const oppSide = e.side === 'home' ? 'away' : 'home';
+            resetPossessionTactics(
+              this.tactics,
+              e.side,
+              e.side === 'home' ? this.session.homeTeam : this.session.awayTeam,
+              e.side === 'home' ? this.session.awayTeam : this.session.homeTeam,
+              this.getTeamEntities(e.side),
+              this.getTeamEntities(oppSide),
+              this.session,
+              true,
+            );
           }
           this.pickBestControlled();
         }
@@ -4664,17 +4875,40 @@ export class CourtEngine {
 
   emitHUD() {
     const controlled = this.getEntity(this.controlledId);
+    const holder = this.ball?.holderId ? this.getEntity(this.ball.holderId) : null;
+    const holderLine = holder ? this.session.box?.[holder.side]?.[holder.id] : null;
     const uSide = this.userSide === 'away' ? 'away' : 'home';
     const ft = this.freeThrow;
     const ftShooter = ft ? this.getEntity(ft.shooterId) : null;
+    const offSide = this.possession;
+    const defSide = offSide === 'home' ? 'away' : 'home';
+    const offPlay = (offSide === this.userSide && this.userSide !== 'spectate')
+      ? this.activePlay
+      : (this.tactics?.[offSide]?.play || this.activePlay);
+    const defScheme = this.tactics?.[defSide]?.defense || 'man_to_man';
     this.onHUD({
       homeScore: this.session.homeScore,
       awayScore: this.session.awayScore,
+      homeFouls: this.session.teamFouls?.home || 0,
+      awayFouls: this.session.teamFouls?.away || 0,
       quarter: this.session.quarter,
       clockSec: Math.max(0, Math.floor(this.liveQuarterClock)),
       shotClock: Math.max(0, Math.ceil(this.shotClock)),
       possession: this.possession,
       activePlay: this.activePlay,
+      offPlay,
+      defScheme,
+      homeDefense: this.tactics?.home?.defense || 'man_to_man',
+      awayDefense: this.tactics?.away?.defense || 'man_to_man',
+      pnrCoverage: this.tactics?.[defSide]?.pnrCoverage || 'drop',
+      possessionPhase: this.tactics?.possessionPhase || 'setup',
+      activeRun: this.tactics?.activeRunPts >= 6 ? { side: this.tactics.activeRunSide, pts: this.tactics.activeRunPts } : null,
+      tacticalTicker: this.tacticalTicker ? { text: this.tacticalTicker.text, color: this.tacticalTicker.color } : null,
+      watchSpeed: this.watchSpeed || 1.0,
+      userSide: this.userSide,
+      ballHolderName: holder ? `#${holder.player.jersey} ${holder.player.lastName}` : '',
+      ballHolderSide: holder?.side || null,
+      ballHolderPts: holderLine?.pts || 0,
       paused: this.paused,
       ended: this.phase === 'ended',
       controlledName: controlled ? `#${controlled.player.jersey} ${controlled.player.lastName}` : '',
@@ -4809,43 +5043,62 @@ export class CourtEngine {
     const r3d = this.renderer3D;
     if (!r3d) return;
 
-    // 1. Controlled player nameplate & stamina bar neatly beneath feet
-    const ctrl = this.getEntity(this.controlledId);
-    if (ctrl) {
-      const p = r3d.projectToScreen(ctrl.x, ctrl.y, 0.1, cw, ch);
+    // 1. Sleek broadcast on-floor nameplate (controlled player in user mode, active ball handler in CPU vs CPU)
+    const focusEnt = this.userSide === 'spectate'
+      ? (this.ball?.holderId ? this.getEntity(this.ball.holderId) : null)
+      : this.getEntity(this.controlledId);
+    if (focusEnt) {
+      const p = r3d.projectToScreen(focusEnt.x, focusEnt.y, 0.1, cw, ch);
       if (p.visible) {
-        const name = ctrl.player?.name || ctrl.name || '';
-        const pct = clamp((ctrl.turbo ?? 100) / 100, 0, 1);
-        const bw = clamp(56 * p.scale, 42, 74);
-        const bh = 4.5;
-        ctx.save();
-        // Stamina bar
-        ctx.fillStyle = 'rgba(8, 12, 20, 0.82)';
-        ctx.fillRect(p.x - bw / 2, p.y + 12, bw, bh);
-        ctx.fillStyle = pct > 0.35 ? '#35c47a' : '#e35d56';
-        ctx.fillRect(p.x - bw / 2, p.y + 12, bw * pct, bh);
-        // Player surname pill + live Dribble State / Left-Right hand protection indicator
-        const shortName = name.split(' ').slice(-1)[0] || name;
-        const holding = this.ball?.state === 'held' && this.ball?.holderId === ctrl.id;
+        const name = focusEnt.player?.name || focusEnt.name || '';
+        const pct = clamp((focusEnt.turbo ?? 100) / 100, 0, 1);
+        const shortName = (name.split(' ').slice(-1)[0] || name).toUpperCase();
+        const holding = this.ball?.state === 'held' && this.ball?.holderId === focusEnt.id;
         const handTag = !holding
           ? ''
-          : ctrl.dribbleState === 'picked_up'
-            ? ' [DEAD]'
-            : ctrl.dribbleState === 'triple_threat'
-              ? ' [TT]'
-              : (ctrl.dribbleHand === 'left' ? ' [L]' : ' [R]');
-        ctx.font = `800 ${Math.round(clamp(12 * p.scale, 10, 16))}px "Barlow Condensed", sans-serif`;
+          : focusEnt.dribbleState === 'picked_up'
+            ? ' · DEAD'
+            : focusEnt.dribbleState === 'triple_threat'
+              ? ' · TT'
+              : (focusEnt.dribbleHand === 'left' ? ' · L' : ' · R');
+        const label = `${shortName}${handTag}`;
+        const fSize = Math.round(clamp(11 * p.scale, 10, 14));
+        ctx.save();
+        ctx.font = `800 ${fSize}px "Barlow Condensed", sans-serif`;
+        const tw = ctx.measureText(label).width;
+        const pillW = Math.max(52, tw + 16);
+        const pillH = fSize + 7;
+        const px0 = p.x - pillW / 2;
+        const py0 = p.y + 11;
+
+        // Glass pill backdrop + team color left accent
+        ctx.fillStyle = 'rgba(8, 12, 20, 0.78)';
+        ctx.strokeStyle = holding && focusEnt.dribbleState === 'picked_up'
+          ? 'rgba(251, 191, 36, 0.85)'
+          : holding && focusEnt.handExposed
+            ? 'rgba(249, 115, 22, 0.85)'
+            : 'rgba(255, 255, 255, 0.22)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.roundRect(px0, py0, pillW, pillH, 999);
+        ctx.fill();
+        ctx.stroke();
+
+        // Compact turbo bar embedded along bottom edge of pill
+        const barW = pillW - 10;
+        ctx.fillStyle = 'rgba(255,255,255,0.12)';
+        ctx.fillRect(px0 + 5, py0 + pillH - 3.5, barW, 2.2);
+        ctx.fillStyle = pct > 0.35 ? '#35c47a' : '#e35d56';
+        ctx.fillRect(px0 + 5, py0 + pillH - 3.5, barW * pct, 2.2);
+
         ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = 'rgba(0,0,0,0.88)';
-        ctx.strokeText(shortName + handTag, p.x, p.y + 19);
-        ctx.fillStyle = holding && ctrl.dribbleState === 'picked_up'
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = holding && focusEnt.dribbleState === 'picked_up'
           ? '#fbbf24'
-          : holding && ctrl.handExposed
-            ? '#f97316'
+          : holding && focusEnt.handExposed
+            ? '#fb923c'
             : '#f8fafc';
-        ctx.fillText(shortName + handTag, p.x, p.y + 19);
+        ctx.fillText(label, p.x, py0 + pillH * 0.43);
         ctx.restore();
       }
     }

@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { Play, Trophy, Upload, Trash2, ArrowRight, Gamepad2, BookOpen, GraduationCap, ArrowLeft, Shuffle, Activity } from 'lucide-react';
+import { Play, Trophy, Upload, Trash2, ArrowRight, Gamepad2, BookOpen, GraduationCap, ArrowLeft, Shuffle, Activity, Eye } from 'lucide-react';
 import arenaHero from '../assets/arena_hero.jpg';
 import { TEAM_TEMPLATES } from '../game/constants.js';
 import { TeamSwatch } from './Shared.jsx';
@@ -20,6 +20,7 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
   const [selectedTeam, setSelectedTeam] = useState('BOS');
   const [selectedTeams, setSelectedTeams] = useState(['BOS']);
   const [oppTeam, setOppTeam] = useState('LAL');
+  const [controlSide, setControlSide] = useState('home'); // 'home' | 'away' | 'spectate'
   const [difficulty, setDifficulty] = useState('Pro');
   const [quarterMinutes, setQuarterMinutes] = useState(12);
   const [confFilter, setConfFilter] = useState('All');
@@ -110,8 +111,11 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
                 <button className="btn btn-primary btn-lg" onClick={() => setMode('new')}>
                   <Trophy size={16} /> Start Franchise
                 </button>
-                <button className="btn btn-lg" onClick={() => setMode('quick')}>
+                <button className="btn btn-lg" onClick={() => { setControlSide('home'); setMode('quick'); }}>
                   <Gamepad2 size={16} /> Quick Play 5v5
+                </button>
+                <button className="btn btn-lg" onClick={() => { setControlSide('spectate'); setMode('quick'); }}>
+                  <Eye size={16} /> CPU vs CPU
                 </button>
                 {onStartTutorial && (
                   <button className="btn btn-lg" onClick={onStartTutorial}>
@@ -292,15 +296,53 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
           <div className="panel panel-pad stack-md" style={{ maxWidth: 720, margin: '0 auto', width: '100%', background: 'rgba(18,22,28,0.92)', backdropFilter: 'blur(16px)' }}>
             <div className="row-between">
               <div>
-                <h2 className="font-display" style={{ fontSize: 32, fontWeight: 800, textTransform: 'uppercase' }}>Exhibition Tip-Off</h2>
-                <p className="text-secondary" style={{ fontSize: 13 }}>Jump straight into a playable 5v5 game on the hardwood.</p>
+                <h2 className="font-display" style={{ fontSize: 32, fontWeight: 800, textTransform: 'uppercase' }}>
+                  {controlSide === 'spectate' ? 'CPU vs CPU Broadcast' : 'Exhibition Tip-Off'}
+                </h2>
+                <p className="text-secondary" style={{ fontSize: 13 }}>
+                  {controlSide === 'spectate'
+                    ? 'Watch two full NBA AI teams battle with real plays, Pick & Roll, dribble moves, and live defensive schemes.'
+                    : 'Jump straight into a playable 5v5 game on the hardwood.'}
+                </p>
               </div>
               <button className="btn btn-sm btn-ghost" onClick={() => setMode('home')}><ArrowLeft size={13} /> Back</button>
             </div>
+
+            {/* Control Mode Selector */}
+            <div className="stack-sm">
+              <span className="eyebrow">Control Mode</span>
+              <div className="seg-tabs" style={{ width: '100%' }}>
+                <button
+                  type="button"
+                  className={`seg-tab ${controlSide === 'home' ? 'active' : ''}`}
+                  style={{ flex: 1, padding: '7px 10px', fontSize: 12 }}
+                  onClick={() => setControlSide('home')}
+                >
+                  <Gamepad2 size={13} /> Play Home ({selectedTeam})
+                </button>
+                <button
+                  type="button"
+                  className={`seg-tab ${controlSide === 'away' ? 'active' : ''}`}
+                  style={{ flex: 1, padding: '7px 10px', fontSize: 12 }}
+                  onClick={() => setControlSide('away')}
+                >
+                  <Gamepad2 size={13} /> Play Away ({oppTeam})
+                </button>
+                <button
+                  type="button"
+                  className={`seg-tab ${controlSide === 'spectate' ? 'active' : ''}`}
+                  style={{ flex: 1, padding: '7px 10px', fontSize: 12 }}
+                  onClick={() => setControlSide('spectate')}
+                >
+                  <Eye size={13} /> CPU vs CPU (Watch)
+                </button>
+              </div>
+            </div>
+
             <div className="grid-2">
               <div className="stack-sm">
                 <div className="row-between" style={{ gap: 8 }}>
-                  <span className="eyebrow">Your Team (Home)</span>
+                  <span className="eyebrow">{controlSide === 'home' ? 'Your Team (Home)' : 'Home Team'}</span>
                   <button
                     type="button"
                     className="btn btn-sm"
@@ -317,7 +359,7 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
               </div>
               <div className="stack-sm">
                 <div className="row-between" style={{ gap: 8 }}>
-                  <span className="eyebrow">Opponent (Away)</span>
+                  <span className="eyebrow">{controlSide === 'away' ? 'Your Team (Away)' : 'Away Team'}</span>
                   <button
                     type="button"
                     className="btn btn-sm"
@@ -352,12 +394,22 @@ export function LandingView({ saves = [], onStartNew, onLoadSave, onDeleteSave, 
               </div>
             </div>
             <div className="row-between" style={{ paddingTop: 10 }}>
-              <span className="text-muted" style={{ fontSize: 12 }}>Controls: WASD move · Space shoot · E pass · Q screen · F steal/cross</span>
+              <span className="text-muted" style={{ fontSize: 12 }}>
+                {controlSide === 'spectate'
+                  ? 'Watch at 1x / 1.5x / 2x speed, cycle cameras, or jump into either team anytime.'
+                  : 'Controls: WASD move · Space shoot · E pass · Q screen · F steal/cross'}
+              </span>
               <button
                 className="btn btn-primary btn-lg"
-                onClick={() => onQuickPlay({ homeId: selectedTeam, awayId: oppTeam === selectedTeam ? (selectedTeam === 'BOS' ? 'LAL' : 'BOS') : oppTeam, difficulty, quarterMinutes })}
+                onClick={() => onQuickPlay({
+                  homeId: selectedTeam,
+                  awayId: oppTeam === selectedTeam ? (selectedTeam === 'BOS' ? 'LAL' : 'BOS') : oppTeam,
+                  difficulty,
+                  quarterMinutes,
+                  userSide: controlSide,
+                })}
               >
-                <Gamepad2 size={16} /> Tip Off Now
+                {controlSide === 'spectate' ? <><Eye size={16} /> Watch CPU vs CPU</> : <><Gamepad2 size={16} /> Tip Off Now</>}
               </button>
             </div>
           </div>
