@@ -12,7 +12,7 @@ import {
   canTeamChallenge, buildChallengePrompt, resolveChallengeRules, shouldAIChallenge,
 } from './refereeEngine.js';
 import {
-  getStanceDef, getChippinessShootMod, rollHeatEscalation, maybeVeteranCalmDown,
+  getStanceDef, getChippinessShootMod, rollHeatEscalation, maybeVeteranCalmDown, getHeatTier,
 } from './heatRivalryEngine.js';
 import { ensurePlayerPersonality } from './personalityEngine.js';
 import { DEFAULT_INJURY_FREQUENCY } from './injuryConfig.js';
@@ -263,6 +263,18 @@ export class CourtEngine {
 
     this.paused = false;
     this.pendingChallenge = null;
+    this.reactionPrompt = null; // Non-blocking dead-ball Argue / Jaw / Walk Away prompt (UNCAPPED)
+    this.reactionSeq = 0;
+    this.refSignal = null; // { type: 'warning' | 'tech', targetX, targetY, timer, duration }
+    this.teamPoiseMod = { home: { val: 0, timer: 0 }, away: { val: 0, timer: 0 } };
+    this.crowdTensionCooldown = 0;
+    this.session.refWarnings = this.session.refWarnings || {};
+    this.session.refComplaints = this.session.refComplaints || {
+      byPlayer: {},
+      byTeam: { home: 0, away: 0 },
+      sparkUsed: { home: false, away: false },
+    };
+    this.session.refWorkBonus = this.session.refWorkBonus || { home: 0, away: 0 };
     this.rafId = null;
     this.lastTime = 0;
     this.hudTimer = 0;
@@ -1651,6 +1663,11 @@ export class CourtEngine {
           this.addFloat(blockedBy.x, blockedBy.y - 2, 'BLOCKED!', '#e35d56', 1.25);
           sfx.rimClank();
           this.logPlay(blockedBy.side, `${blockedBy.player.name} rejects ${shooter.player.lastName}!`, 'block');
+          const blkHeat = getSessionHeat(this.session);
+          if (blkHeat >= 40) {
+            this.stageConfrontationAnim(blockedBy, shooter, 'staredown');
+            this.playCrowdTension(blkHeat);
+          }
         }
       };
       if (isCloseGoaltendWhistle) {
@@ -1699,8 +1716,11 @@ export class CourtEngine {
     const defStance = getStanceDef(defStanceId);
     const liveHeat = getSessionHeat(this.session);
 
-    // Chippiness, stance & organic NBA run momentum (modulated by Resilience — no cheesy screen shake!)
+    // Chippiness, stance, live poise/rattled swing & organic NBA run momentum (modulated by Resilience — no cheesy screen shake!)
     const chipMod = getChippinessShootMod(shooter.player, liveHeat, defStanceId);
+    const poiseEntry = this.teamPoiseMod?.[shooter.side];
+    const teamPoiseShift = (poiseEntry && poiseEntry.timer > 0) ? poiseEntry.val : 0;
+    const rattledShift = (shooter.rattledTimer || 0) > 0 ? -0.028 : 0;
     let momentumMod = 0;
     const runPts = this.tactics?.activeRunPts || 0;
     if (runPts >= 6) {
@@ -1712,7 +1732,7 @@ export class CourtEngine {
         if (res < 66) momentumMod = -clamp((66 - res) * 0.0014, 0, 0.035);
       }
     }
-    finalProb = clamp(finalProb + chipMod + momentumMod - (defStance.defMod || 0) + (offStance.shootPoise || 0), 0.12, 0.92);
+    finalProb = clamp(finalProb + chipMod + momentumMod + teamPoiseShift + rattledShift - (defStance.defMod || 0) + (offStance.shootPoise || 0), 0.12, 0.92);
 
     const drawAttr = shooter.player.attrs.drawFoul ?? 60;
     const discAttr = closestDef?.player.attrs.defDiscipline ?? closestDef?.player.attrs.defIQ ?? 60;
@@ -1721,7 +1741,11 @@ export class CourtEngine {
       ? clamp(foulBase * (0.65 + contest * 0.6) + (drawAttr - 60) * 0.0012 - (discAttr - 60) * 0.001 + (defStance.foulMod || 0), 0.015, 0.38)
       : 0;
     const trueShotFoul = closestDef && Math.random() < shotFoulProb;
-    const refShotEval = (closestDef && (trueShotFoul || (contest >= 0.45 && Math.random() < 0.12)))
+    const offWorkEdge = this.session.refWorkBonus?.[shooter.side] || 0;
+    const defWorkEdge = this.session.refWorkBonus?.[defSideKey] || 0;
+    const netWorkEdge = clamp(offWorkEdge - defWorkEdge, -1, 1);
+    const shouldCheckRef = closestDef && (trueShotFoul || (contest >= 0.45 && Math.random() < 0.12));
+    const refShotEval = shouldCheckRef
       ? evaluateContactCall({
           crew: this.session.crew,
           refMap: this.session.refMap,
@@ -1733,12 +1757,26 @@ export class CourtEngine {
           clock: this.liveQuarterClock,
           scoreDiff: this.session.homeScore - this.session.awayScore,
           crowdNoise: this.session.gameType === 'playoff' ? 0.95 : 0.65,
+          refWorkEdge: netWorkEdge,
         })
       : { called: false };
+    if (shouldCheckRef && this.session.refWorkBonus) {
+      if (offWorkEdge !== 0) this.session.refWorkBonus[shooter.side] = 0;
+      if (defWorkEdge !== 0) this.session.refWorkBonus[defSideKey] = 0;
+    }
 
     if (!refShotEval.called && refShotEval.isMissed && closestDef) {
       this.addFloat(shooter.x, shooter.y - 2.4, 'NO-CALL!', '#f59e0b', 1.0);
-      this.maybeTriggerLiveEscalation('missed_call', shooter, closestDef);
+      this.playCrowdTension(Math.max(liveHeat, 44));
+      this.openReactionPrompt({
+        side: shooter.side,
+        actor: shooter,
+        opp: closestDef,
+        trigger: 'missed_call',
+        callLabel: 'NO-CALL ON CONTACT',
+        callQuality: 'bad',
+        official: refShotEval.official,
+      });
     }
 
     if (closestDef && refShotEval.called) {
@@ -1776,10 +1814,10 @@ export class CourtEngine {
           }
           this.awardLivePoints(shooter.side, pts);
           this.recordShotCoord(shooter, zone, true, pts);
-          this.callFoul(closestDef, shooter, 'and1', { fts: 1, hardFoul: isHardFoul, official: refShotEval.official });
+          this.callFoul(closestDef, shooter, 'and1', { fts: 1, hardFoul: isHardFoul, official: refShotEval.official, isPhantom: !!refShotEval.isPhantom });
           return;
         }
-        this.callFoul(closestDef, shooter, foulType, { fts: ftsCount, hardFoul: isHardFoul, official: refShotEval.official });
+        this.callFoul(closestDef, shooter, foulType, { fts: ftsCount, hardFoul: isHardFoul, official: refShotEval.official, isPhantom: !!refShotEval.isPhantom });
       };
 
       // Realistic close shooting/blocking foul challenge window (never on flagrants; not obvious!)
@@ -1986,11 +2024,21 @@ export class CourtEngine {
           bumpSessionHeat(this.session, 6);
           this.addFloat(shooter.x, shooter.y - 4.2, 'POSTER DUNK! +HEAT', '#f97316', 1.35);
           const defEnt = info.defenderId ? this.getEntity(info.defenderId) : null;
+          const postHeat = getSessionHeat(this.session);
+          if (defEnt && postHeat >= 40) {
+            this.stageConfrontationAnim(shooter, defEnt, 'staredown');
+            this.playCrowdTension(postHeat);
+          }
           if (defEnt) this.maybeTriggerLiveEscalation('poster_dunk', shooter, defEnt);
         } else if (this.session.quarter >= 4 && leadNow >= 18 && (info.shotType === 'dunk' || info.isThree) && Math.random() < 0.35) {
           bumpSessionHeat(this.session, 7);
           this.addFloat(shooter.x, shooter.y - 4.2, 'SHOWBOATING! +HEAT', '#f97316', 1.35);
           const defEnt = info.defenderId ? this.getEntity(info.defenderId) : null;
+          const showHeat = getSessionHeat(this.session);
+          if (defEnt && showHeat >= 40) {
+            this.stageConfrontationAnim(defEnt, shooter, showHeat >= 60 ? 'shove' : 'staredown');
+            this.playCrowdTension(showHeat);
+          }
           if (defEnt) this.maybeTriggerLiveEscalation('showboat', defEnt, shooter);
         } else if (getSessionHeat(this.session) >= 46) {
           const allOn = this.entities.map(en => en.player);
@@ -2537,6 +2585,15 @@ export class CourtEngine {
       const spot = this.computeNBAInboundSpot('foul', fouler.x, fouler.y, victim.side);
       this.setupPossession(victim.side, false, spot);
       this.inboundTimer = 0.45;
+      this.openReactionPrompt({
+        side: fouler.side,
+        actor: fouler,
+        opp: victim,
+        trigger: 'offensive_foul',
+        callLabel: 'OFFENSIVE FOUL (CHARGE)',
+        callQuality: opts.isPhantom ? 'bad' : 'accurate',
+        official: opts.official || null,
+      });
       this.emitHUD();
       return;
     }
@@ -2571,6 +2628,7 @@ export class CourtEngine {
       retainBall = true;
       if (fLine) fLine.flagrantPts = (fLine.flagrantPts || 0) + 1;
       recordCrewInfraction(this.session.crew, { officialId: opts.official?.id, type: 'flagrant', entityId: fouler.id, entityName: fouler.player.name, heatSpike: 12 });
+      this.triggerRefSignal('warning', fouler);
       label = 'FLAGRANT 1 (+BALL)';
     } else if (foulType === 'flagrant2') {
       fts = 2;
@@ -2581,6 +2639,9 @@ export class CourtEngine {
       }
       const flOff = recordCrewInfraction(this.session.crew, { officialId: opts.official?.id, type: 'flagrant', entityId: fouler.id, entityName: fouler.player.name, heatSpike: 18 });
       recordCrewInfraction(this.session.crew, { officialId: flOff?.id, type: 'ejection', entityId: fouler.id, entityName: fouler.player.name, heatSpike: 10 });
+      this.triggerRefSignal('tech', fouler);
+      this.showBanner('FLAGRANT 2 · EJECTED!', `${fouler.player.name.toUpperCase()} TOSSED`, 2.6, '#e35d56');
+      this.subOutEjectedPlayer(fouler, 'Flagrant 2 ejection');
       label = 'FLAGRANT 2 · EJECTED!';
     } else {
       // reaching / non-shooting
@@ -2588,13 +2649,21 @@ export class CourtEngine {
       label = inBonus ? 'REACH FOUL (BONUS)' : 'REACHING FOUL';
     }
 
-    if (opts.hardFoul || foulType === 'hard' || foulType.startsWith('flagrant')) {
-      this.maybeTriggerLiveEscalation('hard_foul', victim, fouler);
+    const isHardOrFlagrant = !!(opts.hardFoul || foulType === 'hard' || foulType.startsWith('flagrant'));
+    if (isHardOrFlagrant) {
+      const hNow = getSessionHeat(this.session);
+      this.playCrowdTension(Math.max(hNow, 52));
+      if (hNow >= 40) {
+        this.stageConfrontationAnim(victim, fouler, hNow >= 60 ? 'shove' : 'staredown');
+      }
       const isFl = foulType.startsWith('flagrant');
       this.checkLivePhysicalInjury(victim, isFl ? 'flagrant_foul' : 'contact', {
         isFlagrantFoul: isFl,
         contactIntensity: foulType === 'flagrant2' ? 1.55 : foulType === 'flagrant1' ? 1.3 : 1.15,
       });
+    } else {
+      const hNow = getSessionHeat(this.session);
+      if (hNow >= 50) this.playCrowdTension(hNow);
     }
 
     if (fts > 0 && vLine) {
@@ -2620,6 +2689,36 @@ export class CourtEngine {
       this.setupPossession(victim.side, false, spot, { minShotClock: Math.max(14, this.shotClock) });
       this.inboundTimer = 0.45;
       this.emitHUD();
+    }
+
+    // Uncapped Argue / Jaw / Walk Away dead-ball reaction window!
+    // On hard/flagrant fouls, the victim's team gets the reaction (stand up for your guy or walk away).
+    // On normal whistles (or if user committed the hard foul), the fouler's team gets the reaction.
+    if (isHardOrFlagrant && victim.side === this.userSide && !victim.player.injury && !vLine?.ejected) {
+      this.openReactionPrompt({
+        side: victim.side,
+        actor: victim,
+        opp: fouler,
+        trigger: 'hard_foul',
+        callLabel: label,
+        callQuality: 'hard_foul',
+        official: opts.official || null,
+      });
+    } else if (!fLine?.ejected) {
+      this.openReactionPrompt({
+        side: fouler.side,
+        actor: fouler,
+        opp: victim,
+        trigger: isHardOrFlagrant ? 'hard_foul_against' : 'foul_called',
+        callLabel: label,
+        callQuality: opts.isPhantom ? 'bad' : 'accurate',
+        official: opts.official || null,
+      });
+      if (isHardOrFlagrant && victim.side !== this.userSide) {
+        this.maybeTriggerLiveEscalation('hard_foul', victim, fouler);
+      }
+    } else if (isHardOrFlagrant) {
+      this.maybeTriggerLiveEscalation('hard_foul', victim, fouler);
     }
   }
 
@@ -3161,6 +3260,608 @@ export class CourtEngine {
     return res;
   }
 
+  playCrowdTension(heat = 45) {
+    if ((this.crowdTensionCooldown || 0) > 0 || heat < 38) return;
+    this.crowdTensionCooldown = 1.45;
+    sfx.crowdTension(heat);
+  }
+
+  adjustLiveChemistry(side, delta) {
+    if (!this.session?.teamCulture?.[side] || !delta) return;
+    const cur = this.session.teamCulture[side].chemistry ?? 72;
+    this.session.teamCulture[side].chemistry = Math.round(clamp(cur + delta, 20, 99) * 10) / 10;
+  }
+
+  subOutEjectedPlayer(ent, reasonLabel = 'Ejected') {
+    if (!ent) return false;
+    const roster = ent.side === 'home' ? this.session.homeRoster : this.session.awayRoster;
+    const onCourt = this.session.onCourt?.[ent.side];
+    if (!roster || !onCourt) return false;
+    const onSet = new Set(onCourt);
+    const sub = roster
+      .filter(p => !onSet.has(p.id) && !p.injury && !p.suspension && !this.session.box?.[ent.side]?.[p.id]?.ejected)
+      .sort((a, b) => (b.ovr || 70) - (a.ovr || 70))[0];
+    if (sub) {
+      const idx = onCourt.indexOf(ent.id);
+      if (idx >= 0) {
+        onCourt[idx] = sub.id;
+        this.syncLineups();
+        this.logPlay(ent.side, `${sub.name} checks in for ejected ${ent.player.lastName} (${reasonLabel}).`, 'coach');
+        return true;
+      }
+    }
+    return false;
+  }
+
+  triggerRefSignal(type, targetEnt) {
+    if (!targetEnt) return;
+    const dur = type === 'tech' ? 1.9 : 1.35;
+    this.refSignal = {
+      type,
+      targetX: targetEnt.x,
+      targetY: targetEnt.y,
+      timer: dur,
+      duration: dur,
+    };
+    if (type === 'tech') sfx.techWhistle();
+    else sfx.refWarning();
+  }
+
+  stageConfrontationAnim(actorEnt, oppEnt, level = 'staredown') {
+    if (!actorEnt) return;
+    if (level === 'jawing') {
+      // Turn toward nearest sideline/baseline official
+      const refX = actorEnt.x > L / 2 ? L + 1 : -1;
+      const refY = actorEnt.y > W / 2 ? W + 1.5 : -1.5;
+      actorEnt.facing = Math.atan2(refY - actorEnt.y, refX - actorEnt.x);
+      actorEnt.anim = { type: 'jawing', timer: 1.1, duration: 1.1 };
+      return;
+    }
+    if (!oppEnt) return;
+    const angToOpp = Math.atan2(oppEnt.y - actorEnt.y, oppEnt.x - actorEnt.x);
+    actorEnt.facing = angToOpp;
+    oppEnt.facing = angToOpp + Math.PI;
+    if (level === 'staredown') {
+      actorEnt.anim = { type: 'staredown', timer: 1.25, duration: 1.25 };
+      oppEnt.anim = { type: 'staredown', timer: 1.1, duration: 1.1 };
+    } else if (level === 'shove' || level === 'scuffle') {
+      actorEnt.anim = { type: 'shove', timer: 0.72, duration: 0.72 };
+      oppEnt.anim = { type: 'shoved_recoil', timer: 0.72, duration: 0.72 };
+      // Brief physical separation impulse
+      oppEnt.x = clamp(oppEnt.x + Math.cos(angToOpp) * 1.15, 2, L - 2);
+      oppEnt.y = clamp(oppEnt.y + Math.sin(angToOpp) * 1.15, 2, W - 2);
+      if (level === 'scuffle') {
+        // Nearest teammate steps in toward the altercation so benches/floor visibly gather
+        const mate = this.getTeamEntities(actorEnt.side)
+          .filter(e => e.id !== actorEnt.id)
+          .sort((a, b) => dist(a.x, a.y, actorEnt.x, actorEnt.y) - dist(b.x, b.y, actorEnt.x, actorEnt.y))[0];
+        if (mate) {
+          const mAng = Math.atan2(actorEnt.y - mate.y, actorEnt.x - mate.x);
+          mate.x = clamp(mate.x + Math.cos(mAng) * Math.min(3.0, dist(mate.x, mate.y, actorEnt.x, actorEnt.y) * 0.45), 2, L - 2);
+          mate.y = clamp(mate.y + Math.sin(mAng) * Math.min(3.0, dist(mate.x, mate.y, actorEnt.x, actorEnt.y) * 0.45), 2, W - 2);
+          mate.facing = Math.atan2(oppEnt.y - mate.y, oppEnt.x - mate.x);
+          mate.anim = { type: 'staredown', timer: 1.3, duration: 1.3 };
+        }
+      }
+    }
+  }
+
+  getRefGrudgeLevel(officialId, playerId) {
+    if (!this.session?.refMap || !officialId || !playerId) return 0;
+    const refObj = this.session.refMap.get(officialId);
+    const base = refObj?.grudges?.[playerId]?.level || 0;
+    const inGame = (this.session.crew?.grudgeEvents || [])
+      .filter(g => g.entityId === playerId)
+      .reduce((s, g) => s + (g.delta || 0), 0);
+    return clamp(base + inGame, 0, 100);
+  }
+
+  applyLiveTechnical(actorEnt, oppEnt, {
+    official = null,
+    isJustified = false,
+    isWhiningSpam = false,
+    reason = 'arguing with the official',
+    awardFreeThrow = true,
+  } = {}) {
+    if (!actorEnt) return { ejected: false, backfired: false };
+    const aLine = this.session.box?.[actorEnt.side]?.[actorEnt.id];
+    if (!aLine || aLine.ejected) return { ejected: false, backfired: false };
+
+    const side = actorEnt.side;
+    const oppSide = side === 'home' ? 'away' : 'home';
+    const complaints = this.session.refComplaints || (this.session.refComplaints = {
+      byPlayer: {},
+      byTeam: { home: 0, away: 0 },
+      sparkUsed: { home: false, away: false },
+    });
+
+    aLine.techs = (aLine.techs || 0) + 1;
+    const off = recordCrewInfraction(this.session.crew, {
+      officialId: official?.id || null,
+      type: 'tech',
+      entityId: actorEnt.id,
+      entityName: actorEnt.player.name,
+      heatSpike: 10,
+    });
+    this.triggerRefSignal('tech', actorEnt);
+    this.playCrowdTension(Math.max(getSessionHeat(this.session), 64));
+
+    let ftText = '';
+    if (awardFreeThrow) {
+      const oppList = this.getTeamEntities(oppSide);
+      const ftEnt = oppList.reduce((b, x) => ((x.player.attrs.ft || 70) > (b.player.attrs.ft || 70) ? x : b), oppEnt || oppList[0]);
+      if (ftEnt) {
+        const ftLine = this.session.box?.[oppSide]?.[ftEnt.id];
+        const made = Math.random() < clamp(0.49 + ((ftEnt.player.attrs.ft || 75) - 35) * 0.0074, 0.46, 0.93);
+        if (ftLine) {
+          ftLine.fta += 1;
+          if (made) {
+            ftLine.ftm += 1;
+            this.awardLivePoints(oppSide, 1);
+          }
+        }
+        ftText = ` — ${ftEnt.player.lastName} ${made ? 'drills' : 'misses'} Tech FT`;
+      }
+    }
+
+    this.session.dramaIncidents = this.session.dramaIncidents || [];
+    this.session.dramaIncidents.push({
+      kind: 'tech',
+      side,
+      playerId: actorEnt.id,
+      oppPlayerId: oppEnt?.id || null,
+      quarter: this.session.quarter,
+      clock: this.liveQuarterClock,
+    });
+
+    // Proper risk-reward: only ONE justified protest tech can rally the locker room;
+    // complaining on an accurate call OR spamming techs backfires on teammate trust, fan support & poise!
+    const canRally = isJustified && !isWhiningSpam && !complaints.sparkUsed[side];
+    let backfired = false;
+    if (canRally) {
+      complaints.sparkUsed[side] = true;
+      this.teamPoiseMod[side] = { val: 0.020, timer: 18 };
+      this.adjustLiveChemistry(side, 0.6);
+      this.tacticalTicker = {
+        text: `${actorEnt.player.lastName.toUpperCase()} DRAWS A T — TEAM RALLIES BEHIND HIM!`,
+        color: '#fbbf24',
+        timer: 3.4,
+      };
+    } else {
+      backfired = true;
+      const chemDrop = (!isJustified && isWhiningSpam) ? -3.2 : (!isJustified ? -2.4 : -1.8);
+      this.adjustLiveChemistry(side, chemDrop);
+      this.teamPoiseMod[side] = { val: -0.024, timer: 20 };
+      if (this.session.refWorkBonus) this.session.refWorkBonus[side] = -1;
+      const crowdNote = side === 'home' ? 'HOME FANS GROAN' : 'CROWD JEERS';
+      this.tacticalTicker = {
+        text: `SELFISH TECH! ${crowdNote} · TEAMMATES LOSE TRUST (-CHEM)`,
+        color: '#f87171',
+        timer: 3.8,
+      };
+    }
+
+    let ejected = false;
+    if (aLine.techs >= 2) {
+      ejected = true;
+      aLine.ejected = true;
+      recordCrewInfraction(this.session.crew, {
+        officialId: off?.id || null,
+        type: 'ejection',
+        entityId: actorEnt.id,
+        entityName: actorEnt.player.name,
+        heatSpike: 10,
+      });
+      if (backfired) this.adjustLiveChemistry(side, -1.5);
+      this.showBanner('EJECTED!', `${actorEnt.player.name.toUpperCase()} (2ND TECH)`, 2.5, '#e35d56');
+      this.logPlay(side, `2ND TECHNICAL — EJECTED! ${actorEnt.player.name} tossed for ${reason} [${off?.name || 'Ref'}]${ftText}.${backfired ? ' Teammates visibly frustrated.' : ''}`, 'foul');
+      this.subOutEjectedPlayer(actorEnt, '2nd Technical');
+    } else {
+      this.addFloat(
+        actorEnt.x,
+        actorEnt.y - 3.8,
+        backfired ? 'SELFISH TECH! -TRUST' : 'TECHNICAL FOUL!',
+        '#e35d56',
+        1.6,
+      );
+      this.logPlay(
+        side,
+        `TECHNICAL FOUL on ${actorEnt.player.name} (${reason}) [${off?.name || 'Ref'}]${ftText}.${backfired ? ' Backfires — teammates & fans frustrated (-Trust).' : ' Fires up the bench!'}`,
+        'foul',
+      );
+    }
+    return { ejected, backfired, official: off };
+  }
+
+  openReactionPrompt({
+    side,
+    actor,
+    opp,
+    trigger = 'foul_called',
+    callLabel = 'FOUL CALLED',
+    callQuality = 'accurate', // 'bad' | 'hard_foul' | 'accurate'
+    official = null,
+  } = {}) {
+    if (!actor || !side) return;
+    const aLine = this.session.box?.[side]?.[actor.id];
+    if (!aLine || aLine.ejected) return;
+
+    const crew = this.session.crew;
+    const callingOff = official || crew?.members?.[0] || null;
+    const refTechThreshold = callingOff?.ratings?.techThreshold ?? crew?.crewTechThreshold ?? 55;
+    const refControl = crew?.crewGameControl ?? 70;
+    const heat = Math.round(getSessionHeat(this.session));
+    const playerTechs = aLine.techs || 0;
+    const warnings = this.session.refWarnings?.[actor.id] || 0;
+    const playerComplaints = this.session.refComplaints?.byPlayer?.[actor.id] || 0;
+    const teamComplaints = this.session.refComplaints?.byTeam?.[side] || 0;
+
+    let refRiskLabel = 'Balanced Ref';
+    if (refTechThreshold <= 44) refRiskLabel = 'Quick Techs';
+    else if (refTechThreshold <= 54) refRiskLabel = 'Tight Leash';
+    else if (refTechThreshold >= 68) refRiskLabel = 'Patient Ref';
+
+    let warnBadge = null;
+    if (playerTechs >= 1) warnBadge = '1 TECH · EJECTION RISK';
+    else if (warnings >= 1) warnBadge = 'WARNED BY REF';
+    else if (playerComplaints >= 2 || teamComplaints >= 4) warnBadge = 'TEAMMATES TIRED';
+
+    const prompt = {
+      id: ++this.reactionSeq,
+      side,
+      playerId: actor.id,
+      playerName: actor.player.name,
+      playerLastName: actor.player.lastName,
+      oppId: opp?.id || null,
+      oppName: opp?.player?.lastName || '',
+      trigger,
+      callLabel,
+      callQuality,
+      officialId: callingOff?.id || null,
+      officialName: callingOff?.name || 'Official',
+      heat,
+      playerTechs,
+      warnings,
+      playerComplaints,
+      teamComplaints,
+      refTechThreshold,
+      refControl,
+      refRiskLabel,
+      warnBadge,
+      timer: 2.8,
+      duration: 2.8,
+    };
+
+    // CPU teams or CPU-vs-CPU spectate mode resolve naturally without UI popup
+    if (this.userSide === 'spectate' || side !== this.userSide) {
+      this.autoResolveReaction(prompt);
+      return;
+    }
+
+    this.reactionPrompt = prompt;
+    this.emitHUD();
+  }
+
+  autoResolveReaction(prompt) {
+    if (!prompt) return null;
+    const actor = this.getEntity(prompt.playerId);
+    if (!actor) return null;
+    const temp = ensurePlayerPersonality(actor.player).temperament ?? 50;
+    const heat = getSessionHeat(this.session);
+
+    // Calm players or players already sitting on 1 tech usually keep composure unless volatile at high heat
+    let argueProb = clamp(
+      0.06
+      + Math.max(0, temp - 55) * 0.007
+      + Math.max(0, heat - 38) * 0.0045
+      + (prompt.callQuality === 'bad' ? 0.14 : prompt.callQuality === 'hard_foul' ? 0.18 : -0.05)
+      - (prompt.playerTechs >= 1 ? 0.22 : 0)
+      - (prompt.warnings >= 1 ? 0.10 : 0),
+      0.02,
+      0.62,
+    );
+
+    if (Math.random() > argueProb) {
+      return this.resolveReaction('walk_away', prompt, { silentIfNormal: true });
+    }
+    const jawProb = (prompt.callQuality === 'hard_foul' ? 0.68 : 0.25) + (heat >= 60 ? 0.22 : 0);
+    return this.resolveReaction(Math.random() < jawProb ? 'jaw' : 'work_ref', prompt);
+  }
+
+  resolveReaction(choice, explicitPrompt = null, { silentIfNormal = false } = {}) {
+    const prompt = explicitPrompt || this.reactionPrompt;
+    if (!prompt) return null;
+    if (!explicitPrompt) this.reactionPrompt = null;
+
+    const actor = this.getEntity(prompt.playerId);
+    const opp = prompt.oppId ? this.getEntity(prompt.oppId) : null;
+    if (!actor) {
+      this.emitHUD();
+      return null;
+    }
+
+    const side = prompt.side;
+    const temp = ensurePlayerPersonality(actor.player).temperament ?? 50;
+    const heat = getSessionHeat(this.session);
+    const crew = this.session.crew;
+    const official = (prompt.officialId && crew?.members?.find(m => m.id === prompt.officialId))
+      || crew?.members?.[0]
+      || null;
+    const refTechThreshold = official?.ratings?.techThreshold ?? crew?.crewTechThreshold ?? 55;
+    const refGrudgeMem = official?.ratings?.grudgeMemory ?? 50;
+    const refControl = crew?.crewGameControl ?? 70;
+    const priorGrudge = this.getRefGrudgeLevel(official?.id, actor.id);
+
+    const complaints = this.session.refComplaints || (this.session.refComplaints = {
+      byPlayer: {},
+      byTeam: { home: 0, away: 0 },
+      sparkUsed: { home: false, away: false },
+    });
+    const prevPlayerComplaints = complaints.byPlayer[actor.id] || 0;
+    const prevTeamComplaints = complaints.byTeam[side] || 0;
+    const prevWarnings = this.session.refWarnings?.[actor.id] || 0;
+    const isJustified = prompt.callQuality === 'bad' || prompt.callQuality === 'hard_foul';
+    const isWhiningSpam = !isJustified || prevPlayerComplaints >= 2 || prevTeamComplaints >= 4;
+
+    // 1. WALK AWAY — Cools Heat & protects player (high-tech restraint earns subtle team respect!)
+    if (choice === 'walk_away') {
+      bumpSessionHeat(this.session, -3.5);
+      if (prompt.playerTechs >= 1 || prevWarnings >= 1) {
+        this.adjustLiveChemistry(side, 0.35);
+      }
+      // Only extreme volatile hotheads in a boiling game might still mutter a parting chirp
+      if (temp >= 85 && heat >= 75 && Math.random() < 0.18) {
+        this.triggerRefSignal('warning', actor);
+        this.session.refWarnings[actor.id] = prevWarnings + 1;
+        this.addFloat(actor.x, actor.y - 3.2, 'MUTTERED · REF WARNING!', '#f59e0b', 1.35);
+        this.logPlay(side, `${actor.player.lastName} tries to walk away but mutters at ${official?.name || 'the ref'} — final warning!`, 'foul');
+      } else if (!silentIfNormal) {
+        this.addFloat(actor.x, actor.y - 2.6, 'KEPT COMPOSURE (-HEAT)', '#35c47a', 1.15);
+        if (heat >= 45 || prompt.playerTechs >= 1) {
+          this.logPlay(side, `${actor.player.lastName} bites his tongue and walks away — tempers cool.`, 'coach');
+        }
+      }
+      this.emitHUD();
+      return { choice: 'walk_away', outcome: 'cooled' };
+    }
+
+    // Track complaint volume (anti-spam / boy-who-cried-wolf)
+    complaints.byPlayer[actor.id] = prevPlayerComplaints + 1;
+    complaints.byTeam[side] = prevTeamComplaints + 1;
+
+    // 2. WORK THE REF — Lobby the official (can earn 50/50 credibility on bad calls, OR backfire on accurate calls / spam!)
+    if (choice === 'work_ref') {
+      this.stageConfrontationAnim(actor, opp, 'jawing');
+      const techProb = clamp(
+        0.09
+        + (60 - refTechThreshold) * 0.0055
+        + (temp - 52) * 0.0042
+        + Math.max(0, heat - 35) * 0.0048
+        + (priorGrudge / 100) * (refGrudgeMem / 100) * 0.18
+        + (prevWarnings >= 1 ? 0.34 : 0)
+        + (prompt.playerTechs >= 1 ? 0.12 : 0)
+        + (!isJustified ? 0.14 : 0)
+        + prevPlayerComplaints * 0.11,
+        0.06,
+        0.84,
+      );
+      const warnProb = prevWarnings === 0 ? clamp(0.36 + (65 - refTechThreshold) * 0.004 + (!isJustified ? 0.14 : 0), 0.24, 0.58) : 0.14;
+      const roll = Math.random();
+
+      if (roll < techProb) {
+        const res = this.applyLiveTechnical(actor, opp, {
+          official,
+          isJustified,
+          isWhiningSpam,
+          reason: isJustified ? `protesting the ${prompt.callLabel.toLowerCase()}` : `complaining on an accurate ${prompt.callLabel.toLowerCase()}`,
+        });
+        this.emitHUD();
+        return { choice: 'work_ref', outcome: res.ejected ? 'ejected' : 'tech', backfired: res.backfired };
+      }
+
+      if (roll < techProb + warnProb) {
+        this.session.refWarnings[actor.id] = prevWarnings + 1;
+        this.triggerRefSignal('warning', actor);
+        recordCrewInfraction(crew, {
+          officialId: official?.id || null,
+          type: 'warning',
+          entityId: actor.id,
+          entityName: actor.player.name,
+          heatSpike: 5,
+        });
+        this.playCrowdTension(Math.max(heat, 48));
+        if (!isJustified || isWhiningSpam) {
+          this.adjustLiveChemistry(side, -1.0);
+          if (this.session.refWorkBonus) this.session.refWorkBonus[side] = -1;
+          this.addFloat(actor.x, actor.y - 3.4, 'REF WARNING · BAD COMPLAINT (-TRUST)', '#f97316', 1.45);
+          this.tacticalTicker = {
+            text: `${official?.name || 'REF'} WARNS ${actor.player.lastName.toUpperCase()} — TEAMMATES ROLL EYES (-TRUST)`,
+            color: '#f97316',
+            timer: 3.4,
+          };
+          this.logPlay(side, `REF WARNING! ${official?.name || 'Official'} cuts off ${actor.player.lastName}'s protest on an accurate call — teammates frustrated (-Trust).`, 'foul');
+          this.emitHUD();
+          return { choice: 'work_ref', outcome: 'warning', backfired: true };
+        }
+        this.addFloat(actor.x, actor.y - 3.4, 'REF WARNING! (SHORT LEASH)', '#f59e0b', 1.4);
+        this.tacticalTicker = {
+          text: `${official?.name || 'REF'} WARNS ${actor.player.lastName.toUpperCase()}: "THAT'S ENOUGH!"`,
+          color: '#fbbf24',
+          timer: 3.1,
+        };
+        this.logPlay(side, `REF WARNING: ${official?.name || 'Official'} holds up a hand to ${actor.player.lastName} — next outburst draws a T.`, 'foul');
+        this.emitHUD();
+        return { choice: 'work_ref', outcome: 'warning', backfired: false };
+      }
+
+      // Avoided warning & tech — NOW check whether the complaint was actually justified or backfired!
+      if (isJustified && !isWhiningSpam) {
+        bumpSessionHeat(this.session, 3.5);
+        if (this.session.refWorkBonus) this.session.refWorkBonus[side] = 1;
+        if (!complaints.sparkUsed[side]) {
+          this.teamPoiseMod[side] = { val: 0.014, timer: 14 };
+        }
+        this.addFloat(actor.x, actor.y - 3.1, 'WORKED THE REF! (+50/50 EDGE)', '#35c47a', 1.35);
+        this.tacticalTicker = {
+          text: `${actor.player.lastName.toUpperCase()} WORKS ${official?.name?.toUpperCase() || 'THE REF'} — EARNS RESPECT ON NEXT CLOSE CALL`,
+          color: '#34d399',
+          timer: 3.0,
+        };
+        this.logPlay(side, `${actor.player.lastName} respectfully works ${official?.name || 'the official'} after the ${prompt.callLabel.toLowerCase()}.`, 'coach');
+        this.emitHUD();
+        return { choice: 'work_ref', outcome: 'worked_ref', backfired: false };
+      }
+
+      // Complained about an accurate call (or cried wolf too many times): BACKFIRES even without a tech!
+      bumpSessionHeat(this.session, 4.0);
+      this.adjustLiveChemistry(side, !isJustified ? -1.4 : -1.0);
+      this.teamPoiseMod[side] = { val: -0.015, timer: 14 };
+      if (this.session.refWorkBonus) this.session.refWorkBonus[side] = -1;
+      this.playCrowdTension(Math.max(heat, 50));
+      const fanMsg = side === 'home' ? 'FANS FRUSTRATED' : 'CROWD MOCKS WHINING';
+      this.addFloat(actor.x, actor.y - 3.2, `WHINING BACKFIRED (-TRUST)`, '#f97316', 1.45);
+      this.tacticalTicker = {
+        text: `${actor.player.lastName.toUpperCase()} COMPLAINS ON CLEAN CALL — ${fanMsg} (-TRUST)`,
+        color: '#f97316',
+        timer: 3.4,
+      };
+      this.logPlay(side, `${actor.player.lastName} argues an accurate call — ref waves him off, teammates & fans lose patience (-Trust).`, 'foul');
+      this.emitHUD();
+      return { choice: 'work_ref', outcome: 'backfired_whine', backfired: true };
+    }
+
+    // 3. JAW / STARE DOWN — Confront the opponent directly (visible escalation tiers!)
+    const nextHeat = bumpSessionHeat(this.session, prompt.callQuality === 'hard_foul' ? 8.5 : 6.5);
+    const animLevel = nextHeat >= 80 ? 'scuffle' : nextHeat >= 60 ? 'shove' : 'staredown';
+    this.stageConfrontationAnim(actor, opp, animLevel);
+    this.playCrowdTension(Math.max(nextHeat, 48));
+
+    // Standing up after a hard/flagrant foul earns locker-room respect; jawing after committing an obvious foul backfires
+    let backfiredJaw = false;
+    if (prompt.callQuality === 'hard_foul' && prevPlayerComplaints < 2) {
+      this.adjustLiveChemistry(side, 0.9);
+      if (opp) {
+        const oppRes = ensurePlayerPersonality(opp.player).resilience ?? 65;
+        if (oppRes < 72) {
+          opp.rattledTimer = 18;
+          this.addFloat(opp.x, opp.y - 2.6, 'RATTLED!', '#f59e0b', 1.2);
+        }
+      }
+    } else if (!isJustified || isWhiningSpam) {
+      backfiredJaw = true;
+      this.adjustLiveChemistry(side, -1.2);
+      if (opp) {
+        const oppComp = ensurePlayerPersonality(opp.player).competitiveness ?? 65;
+        if (oppComp >= 70) {
+          this.teamPoiseMod[opp.side] = { val: 0.018, timer: 16 };
+        }
+      }
+    }
+
+    const oppTemp = opp ? (ensurePlayerPersonality(opp.player).temperament ?? 50) : 50;
+    const scuffleProb = nextHeat >= 62
+      ? clamp(
+          (nextHeat >= 80 ? 0.36 : 0.16)
+          + (temp + oppTemp - 110) * 0.0028
+          + (72 - refControl) * 0.0045
+          + (prompt.callQuality === 'hard_foul' ? 0.12 : 0),
+          0.06,
+          0.62,
+        )
+      : 0;
+    const singleTechProb = clamp(
+      0.14
+      + (60 - refTechThreshold) * 0.0055
+      + (temp - 50) * 0.004
+      + Math.max(0, nextHeat - 40) * 0.005
+      + (prevWarnings >= 1 ? 0.30 : 0)
+      + (!isJustified ? 0.12 : 0),
+      0.08,
+      0.78,
+    );
+    const jRoll = Math.random();
+
+    if (opp && jRoll < scuffleProb) {
+      // DOUBLE-TECH SCUFFLE!
+      const aLine = this.session.box?.[side]?.[actor.id];
+      const oLine = this.session.box?.[opp.side]?.[opp.id];
+      if (aLine) aLine.techs = (aLine.techs || 0) + 1;
+      if (oLine) oLine.techs = (oLine.techs || 0) + 1;
+      const off = recordCrewInfraction(crew, {
+        officialId: official?.id || null,
+        type: 'tech',
+        entityId: actor.id,
+        entityName: actor.player.name,
+        heatSpike: 12,
+      });
+      recordCrewInfraction(crew, {
+        officialId: off?.id || null,
+        type: 'tech',
+        entityId: opp.id,
+        entityName: opp.player.name,
+        heatSpike: 4,
+      });
+      this.stageConfrontationAnim(actor, opp, 'scuffle');
+      this.triggerRefSignal('tech', actor);
+      this.session.dramaIncidents = this.session.dramaIncidents || [];
+      this.session.dramaIncidents.push({
+        kind: 'scuffle',
+        side,
+        playerId: actor.id,
+        oppPlayerId: opp.id,
+        quarter: this.session.quarter,
+        clock: this.liveQuarterClock,
+      });
+      this.showBanner('SCUFFLE!', 'DOUBLE TECHNICALS · PLAYERS SEPARATED', 2.4, '#f97316');
+      this.logPlay(side, `SCUFFLE! ${actor.player.name} and ${opp.player.name} shove chest-to-chest — DOUBLE TECHNICALS [${off?.name || 'Ref'}]!`, 'foul');
+
+      if (aLine && aLine.techs >= 2) {
+        aLine.ejected = true;
+        recordCrewInfraction(crew, { officialId: off?.id || null, type: 'ejection', entityId: actor.id, entityName: actor.player.name, heatSpike: 8 });
+        this.subOutEjectedPlayer(actor, '2nd Tech (Scuffle)');
+        this.logPlay(side, `${actor.player.name} picks up his 2nd technical and is EJECTED!`, 'foul');
+      }
+      if (oLine && oLine.techs >= 2) {
+        oLine.ejected = true;
+        recordCrewInfraction(crew, { officialId: off?.id || null, type: 'ejection', entityId: opp.id, entityName: opp.player.name, heatSpike: 8 });
+        this.subOutEjectedPlayer(opp, '2nd Tech (Scuffle)');
+        this.logPlay(opp.side, `${opp.player.name} picks up his 2nd technical and is EJECTED!`, 'foul');
+      }
+      this.emitHUD();
+      return { choice: 'jaw', outcome: 'scuffle', backfired: backfiredJaw };
+    }
+
+    if (jRoll < scuffleProb + singleTechProb) {
+      const res = this.applyLiveTechnical(actor, opp, {
+        official,
+        isJustified: prompt.callQuality === 'hard_foul',
+        isWhiningSpam: isWhiningSpam || backfiredJaw,
+        reason: `taunting & jawing at ${opp?.player?.lastName || 'an opponent'}`,
+      });
+      this.emitHUD();
+      return { choice: 'jaw', outcome: res.ejected ? 'ejected' : 'tech', backfired: res.backfired };
+    }
+
+    // No tech — Ref warning at Heat >= 55, or intense staredown / shove!
+    if (nextHeat >= 55) {
+      this.session.refWarnings[actor.id] = prevWarnings + 1;
+      this.triggerRefSignal('warning', actor);
+      recordCrewInfraction(crew, { officialId: official?.id || null, type: 'warning', entityId: actor.id, entityName: actor.player.name, heatSpike: 4 });
+      this.addFloat(actor.x, actor.y - 3.4, nextHeat >= 60 ? 'SHOVE · REF STEPS IN!' : 'JAWING · REF WARNING!', '#f97316', 1.45);
+      this.tacticalTicker = {
+        text: `${actor.player.lastName.toUpperCase()} & ${opp?.player?.lastName?.toUpperCase() || 'OPP'} JAWING — ${official?.name?.toUpperCase() || 'REF'} ISSUES WARNING`,
+        color: '#fb923c',
+        timer: 3.3,
+      };
+      this.logPlay(side, `${nextHeat >= 60 ? 'SHOVES TRADED!' : 'CHIRPING!'} ${actor.player.name} and ${opp?.player?.lastName || 'defender'} go chest-to-chest — ${official?.name || 'ref'} steps in with a warning.`, 'foul');
+    } else {
+      this.addFloat(actor.x, actor.y - 3.1, backfiredJaw ? 'UNDISCIPLINED JAWING (-TRUST)' : 'STAREDOWN! (+HEAT)', backfiredJaw ? '#f97316' : '#fbbf24', 1.35);
+      this.logPlay(side, `${actor.player.name} stares down ${opp?.player?.lastName || 'his man'} after the whistle${backfiredJaw ? ' — teammates dislike the lack of discipline.' : ' — tension rises.'}`, 'foul');
+    }
+    this.emitHUD();
+    return { choice: 'jaw', outcome: animLevel, backfired: backfiredJaw };
+  }
+
   maybeTriggerLiveEscalation(trigger, actorEnt, oppEnt) {
     if (!actorEnt || !oppEnt) return;
     const heat = getSessionHeat(this.session);
@@ -3181,43 +3882,45 @@ export class CourtEngine {
     const oLine = this.session.box[oppEnt.side]?.[oppEnt.id];
     if (!aLine || aLine.ejected) return;
 
-    bumpSessionHeat(this.session, inc.heatDelta || 6);
+    const newHeat = bumpSessionHeat(this.session, inc.heatDelta || 6);
+    this.playCrowdTension(Math.max(newHeat, 48));
+
     if (inc.kind === 'shove') {
-      this.addFloat(actorEnt.x, actorEnt.y - 3.6, 'CHIPPY SHOVE!', '#f59e0b', 1.4);
+      this.stageConfrontationAnim(actorEnt, oppEnt, newHeat >= 60 ? 'shove' : 'staredown');
+      if (newHeat >= 60) this.triggerRefSignal('warning', actorEnt);
+      this.addFloat(actorEnt.x, actorEnt.y - 3.6, newHeat >= 60 ? 'CHIPPY SHOVE!' : 'STAREDOWN!', '#f59e0b', 1.4);
       this.logPlay(actorEnt.side, `CHIPPY! ${actorEnt.player.name} and ${oppEnt.player.lastName} trade shoves and staredowns!`, 'foul');
     } else if (inc.kind === 'tech') {
-      aLine.techs = (aLine.techs || 0) + 1;
-      const off = recordCrewInfraction(this.session.crew, { type: 'tech', entityId: actorEnt.id, entityName: actorEnt.player.name, heatSpike: 8 });
-      const oppList = this.entities.filter(e => e.side === oppEnt.side);
-      const ftEnt = oppList.reduce((b, x) => (x.player.attrs.ft > b.player.attrs.ft ? x : b), oppEnt);
-      const ftLine = this.session.box[oppEnt.side]?.[ftEnt.id];
-      const made = Math.random() < clamp(0.49 + (ftEnt.player.attrs.ft - 35) * 0.0074, 0.46, 0.93);
-      if (ftLine) { ftLine.fta += 1; if (made) { ftLine.ftm += 1; this.awardLivePoints(oppEnt.side, 1); } }
-      if (aLine.techs >= 2) {
-        aLine.ejected = true;
-        recordCrewInfraction(this.session.crew, { officialId: off?.id, type: 'ejection', entityId: actorEnt.id, entityName: actorEnt.player.name, heatSpike: 8 });
-        this.showBanner('EJECTED!', `${actorEnt.player.name.toUpperCase()} (2ND TECH)`, 2.2, '#e35d56');
-        this.logPlay(actorEnt.side, `2ND TECHNICAL! ${actorEnt.player.name} is EJECTED! [${off?.name || 'Ref'}]`, 'foul');
-      } else {
-        this.addFloat(actorEnt.x, actorEnt.y - 3.8, 'TECHNICAL FOUL!', '#e35d56', 1.5);
-        this.logPlay(actorEnt.side, `TECHNICAL FOUL on ${actorEnt.player.name} [${off?.name || 'Ref'}] — ${ftEnt.player.lastName} ${made ? 'makes' : 'misses'} FT.`, 'foul');
-      }
+      this.stageConfrontationAnim(actorEnt, oppEnt, 'jawing');
+      this.applyLiveTechnical(actorEnt, oppEnt, {
+        isJustified: trigger === 'hard_foul' || trigger === 'missed_call',
+        isWhiningSpam: (this.session.refComplaints?.byPlayer?.[actorEnt.id] || 0) >= 2,
+        reason: trigger === 'poster_dunk' ? 'taunting after a dunk' : 'losing his cool',
+      });
     } else if (inc.kind === 'scuffle') {
       aLine.techs = (aLine.techs || 0) + 1;
       if (oLine) oLine.techs = (oLine.techs || 0) + 1;
-      recordCrewInfraction(this.session.crew, { type: 'tech', entityId: actorEnt.id, entityName: actorEnt.player.name, heatSpike: 10 });
+      const off = recordCrewInfraction(this.session.crew, { type: 'tech', entityId: actorEnt.id, entityName: actorEnt.player.name, heatSpike: 10 });
+      this.stageConfrontationAnim(actorEnt, oppEnt, 'scuffle');
+      this.triggerRefSignal('tech', actorEnt);
       this.session.dramaIncidents = this.session.dramaIncidents || [];
       this.session.dramaIncidents.push({ kind: 'scuffle', side: actorEnt.side, playerId: actorEnt.id, oppPlayerId: oppEnt.id, quarter: this.session.quarter, clock: this.liveQuarterClock });
       this.showBanner('SCUFFLE!', 'DOUBLE TECHNICALS · BENCHES HELD BACK', 2.4, '#f97316');
-      this.logPlay(actorEnt.side, `SCUFFLE! ${actorEnt.player.name} and ${oppEnt.player.name} lock up — double technicals!`, 'foul');
+      this.logPlay(actorEnt.side, `SCUFFLE! ${actorEnt.player.name} and ${oppEnt.player.name} lock up — double technicals [${off?.name || 'Ref'}]!`, 'foul');
+      if (aLine.techs >= 2) { aLine.ejected = true; this.subOutEjectedPlayer(actorEnt, '2nd Tech (Scuffle)'); }
+      if (oLine && oLine.techs >= 2) { oLine.ejected = true; this.subOutEjectedPlayer(oppEnt, '2nd Tech (Scuffle)'); }
     } else if (inc.kind === 'fight') {
       aLine.techs = (aLine.techs || 0) + 2; aLine.ejected = true;
       if (oLine) { oLine.techs = (oLine.techs || 0) + 2; oLine.ejected = true; }
       recordCrewInfraction(this.session.crew, { type: 'ejection', entityId: actorEnt.id, entityName: actorEnt.player.name, heatSpike: 15 });
+      this.stageConfrontationAnim(actorEnt, oppEnt, 'scuffle');
+      this.triggerRefSignal('tech', actorEnt);
       this.session.dramaIncidents = this.session.dramaIncidents || [];
       this.session.dramaIncidents.push({ kind: 'fight', side: actorEnt.side, playerId: actorEnt.id, oppPlayerId: oppEnt.id, quarter: this.session.quarter, clock: this.liveQuarterClock });
       this.showBanner('ON-COURT FIGHT!', `${actorEnt.player.lastName.toUpperCase()} & ${oppEnt.player.lastName.toUpperCase()} EJECTED!`, 3.0, '#e35d56');
       this.logPlay(actorEnt.side, `BRAWL! ${actorEnt.player.name} and ${oppEnt.player.name} exchange punches — both EJECTED!`, 'foul');
+      this.subOutEjectedPlayer(actorEnt, 'Fighting Ejection');
+      this.subOutEjectedPlayer(oppEnt, 'Fighting Ejection');
     }
     this.emitHUD();
   }
@@ -3395,11 +4098,32 @@ export class CourtEngine {
     this.stealCooldown = Math.max(0, this.stealCooldown - dt);
     this.assistTimer = Math.max(0, this.assistTimer - dt);
     this.bumpCooldown = Math.max(0, (this.bumpCooldown || 0) - dt);
+    this.crowdTensionCooldown = Math.max(0, (this.crowdTensionCooldown || 0) - dt);
     this.ball.pickupLock = Math.max(0, (this.ball.pickupLock || 0) - dt);
     this.netWave.left = Math.max(0, this.netWave.left - dt * 2.2);
     this.netWave.right = Math.max(0, this.netWave.right - dt * 2.2);
     if (this.banner.timer > 0) this.banner.timer -= dt;
     if (this.shotMeter.releaseFlash > 0) this.shotMeter.releaseFlash -= dt * 1.6;
+    if (this.refSignal) {
+      this.refSignal.timer -= dt;
+      if (this.refSignal.timer <= 0) this.refSignal = null;
+    }
+    if (this.teamPoiseMod) {
+      for (const s of ['home', 'away']) {
+        if (this.teamPoiseMod[s]?.timer > 0) {
+          this.teamPoiseMod[s].timer = Math.max(0, this.teamPoiseMod[s].timer - dt);
+          if (this.teamPoiseMod[s].timer <= 0) this.teamPoiseMod[s].val = 0;
+        }
+      }
+    }
+    if (this.reactionPrompt) {
+      this.reactionPrompt.timer -= dt;
+      if (this.reactionPrompt.timer <= 0) {
+        const expired = this.reactionPrompt;
+        this.reactionPrompt = null;
+        this.autoResolveReaction(expired);
+      }
+    }
 
     // Float texts & particles (float upward in screen-space regardless of camera rotation)
     const upX = -Math.sin(this.camRot) * 3.5;
@@ -3419,6 +4143,12 @@ export class CourtEngine {
     });
 
     if (this.phase === 'deadball') {
+      for (const e of this.entities) {
+        if (e.anim) {
+          e.anim.timer -= dt;
+          if (e.anim.timer <= 0) e.anim = null;
+        }
+      }
       this.deadTimer -= dt;
       if (this.deadTimer <= 0) {
         const spot = this.pendingInboundSpot;
@@ -3430,6 +4160,12 @@ export class CourtEngine {
       return;
     }
     if (this.phase === 'freethrow') {
+      for (const e of this.entities) {
+        if (e.anim && ['staredown', 'jawing', 'shove', 'shoved_recoil'].includes(e.anim.type)) {
+          e.anim.timer -= dt;
+          if (e.anim.timer <= 0) e.anim = null;
+        }
+      }
       this.updateFreeThrow(dt);
       this.updateBall(dt);
       return;
@@ -3603,6 +4339,7 @@ export class CourtEngine {
     // Update entities
     for (const e of this.entities) {
       e.stunTimer = Math.max(0, e.stunTimer - dt);
+      if (e.rattledTimer > 0) e.rattledTimer = Math.max(0, e.rattledTimer - dt);
       if (e.driveKickBoostTimer > 0) e.driveKickBoostTimer = Math.max(0, e.driveKickBoostTimer - dt);
       if (e.catchShootTimer > 0) e.catchShootTimer = Math.max(0, e.catchShootTimer - dt);
       if (e.aiStealCooldown > 0) e.aiStealCooldown = Math.max(0, e.aiStealCooldown - dt);
@@ -5038,11 +5775,30 @@ export class CourtEngine {
       iconPassMode: !!this.iconPassMode,
       iconPassMap: this.iconPassMode ? this.getIconPassMap().map(x => ({ btn: x.btn, label: x.label, color: x.color, name: x.entity.player.lastName })) : [],
       heat: getSessionHeat(this.session),
+      heatTier: getHeatTier(getSessionHeat(this.session)),
       stance: this.session.stances?.[uSide] || 'normal',
       timeoutsLeft: this.session.timeouts?.[uSide] ?? 7,
       challengesLeft: this.session.challenges?.[uSide]?.left ?? 0,
       pendingChallenge: this.pendingChallenge?.play || null,
       lastChallengeResult: this.session.lastChallengeResult || null,
+      reactionPrompt: this.reactionPrompt ? {
+        id: this.reactionPrompt.id,
+        side: this.reactionPrompt.side,
+        playerId: this.reactionPrompt.playerId,
+        playerName: this.reactionPrompt.playerName,
+        playerLastName: this.reactionPrompt.playerLastName,
+        oppName: this.reactionPrompt.oppName,
+        trigger: this.reactionPrompt.trigger,
+        callLabel: this.reactionPrompt.callLabel,
+        officialName: this.reactionPrompt.officialName,
+        heat: this.reactionPrompt.heat,
+        playerTechs: this.reactionPrompt.playerTechs,
+        warnings: this.reactionPrompt.warnings,
+        refRiskLabel: this.reactionPrompt.refRiskLabel,
+        warnBadge: this.reactionPrompt.warnBadge,
+        timer: Math.max(0, this.reactionPrompt.timer),
+        duration: this.reactionPrompt.duration,
+      } : null,
       freeThrow: (this.phase === 'freethrow' && ft) ? {
         active: true,
         shooterName: ftShooter?.player?.name || 'Shooter',

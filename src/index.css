@@ -1368,3 +1368,159 @@ input[type='range'].slider::-webkit-slider-thumb:hover {
   user-select: none;
 }
 
+/* Non-blocking Dead-Ball Argue / Jaw / Walk Away Reaction Bar */
+.reaction-bar-wrap {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 22;
+  width: min(460px, 94%);
+  pointer-events: auto;
+  background: rgba(10, 14, 24, 0.92);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1.5px solid rgba(245, 158, 11, 0.55);
+  border-radius: 12px;
+  padding: 8px 10px 9px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.68);
+  animation: glossaryPop 120ms ease-out;
+}
+
+.reaction-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 5px;
+}
+
+.reaction-bar-title {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #f8fafc;
+  letter-spacing: 0.25px;
+}
+
+.reaction-bar-tags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.reaction-chip {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+}
+
+.reaction-chip.danger {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.5);
+}
+
+.reaction-chip.warn {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.48);
+}
+
+.reaction-timer-track {
+  height: 3px;
+  width: 100%;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-bottom: 7px;
+}
+
+.reaction-timer-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #fbbf24, #f97316);
+  transition: width 80ms linear;
+}
+
+.reaction-btn-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.reaction-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 6px 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(30, 41, 59, 0.72);
+  color: #f8fafc;
+  cursor: pointer;
+  font-weight: 800;
+  font-size: 11px;
+  line-height: 1.15;
+  transition: transform 90ms ease, background 120ms ease, border-color 120ms ease;
+}
+
+.reaction-btn:active {
+  transform: scale(0.96);
+}
+
+.reaction-btn small {
+  font-size: 9px;
+  font-weight: 600;
+  opacity: 0.78;
+}
+
+.reaction-btn.work {
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(217, 119, 6, 0.24);
+  color: #fde68a;
+}
+
+.reaction-btn.work:hover {
+  background: rgba(217, 119, 6, 0.38);
+}
+
+.reaction-btn.jaw {
+  border-color: rgba(249, 115, 22, 0.5);
+  background: rgba(220, 38, 38, 0.22);
+  color: #fecaca;
+}
+
+.reaction-btn.jaw:hover {
+  background: rgba(220, 38, 38, 0.36);
+}
+
+.reaction-btn.calm {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(16, 185, 129, 0.20);
+  color: #a7f3d0;
+}
+
+.reaction-btn.calm:hover {
+  background: rgba(16, 185, 129, 0.34);
+}
+
+.heat-tier-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  text-transform: uppercase;
+}

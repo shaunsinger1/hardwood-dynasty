@@ -110,27 +110,8 @@ class SoundEngine {
     osc.stop(t + 0.13);
   }
 
-  crowdCheer(intensity = 0.7) {
-    const ctx = this.ensure();
-    if (!ctx) return;
-    const t = ctx.currentTime;
-    const dur = 0.9;
-    const bufferSize = ctx.sampleRate * dur;
-    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
-    const noise = ctx.createBufferSource();
-    noise.buffer = buffer;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = 680;
-    filter.Q.value = 0.6;
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.001, t);
-    g.gain.linearRampToValueAtTime(0.1 * intensity, t + 0.12);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    noise.connect(filter).connect(g).connect(ctx.destination);
-    noise.start(t);
+  crowdCheer() {
+    // Crowd audio disabled — audio pass saved for last
   }
 
   whistle() {
@@ -148,6 +129,48 @@ class SoundEngine {
     osc.connect(g).connect(ctx.destination);
     osc.start(t);
     osc.stop(t + 0.29);
+  }
+
+  crowdTension() {
+    // Crowd audio disabled — audio pass saved for last
+  }
+
+  refWarning() {
+    const ctx = this.ensure();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    // Crisp short double-chirp ref warning whistle
+    [0, 0.13].forEach((offset) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(2940, t + offset);
+      osc.frequency.setValueAtTime(2760, t + offset + 0.04);
+      g.gain.setValueAtTime(0.065, t + offset);
+      g.gain.exponentialRampToValueAtTime(0.001, t + offset + 0.095);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(t + offset);
+      osc.stop(t + offset + 0.1);
+    });
+  }
+
+  techWhistle() {
+    const ctx = this.ensure();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    // Sharp authoritative technical whistle (no crowd noise)
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(3120, t);
+    osc.frequency.setValueAtTime(2980, t + 0.08);
+    osc.frequency.setValueAtTime(3180, t + 0.18);
+    g.gain.setValueAtTime(0.085, t);
+    g.gain.setValueAtTime(0.075, t + 0.24);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
+    osc.connect(g).connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.44);
   }
 
   buzzer() {

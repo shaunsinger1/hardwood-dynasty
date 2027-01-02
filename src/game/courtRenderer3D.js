@@ -1573,6 +1573,49 @@ export class CourtRenderer3D {
           rig.leftArm.shoulder.rotation.z = 0.72 * bell;
           rig.rightArm.shoulder.rotation.x = -1.05 * bell;
           rig.rightArm.shoulder.rotation.z = -0.72 * bell;
+        } else if (animType === 'staredown') {
+          // Squared chest-up staredown pose
+          const pulse = Math.sin(t * Math.PI * 2) * 0.04;
+          rig.body.rotation.x = 0.08 + pulse;
+          rig.headGroup.rotation.x = -0.14;
+          rig.leftArm.shoulder.rotation.x = -0.18;
+          rig.leftArm.shoulder.rotation.z = 0.34;
+          rig.leftArm.elbow.rotation.x = -0.35;
+          rig.rightArm.shoulder.rotation.x = -0.18;
+          rig.rightArm.shoulder.rotation.z = -0.34;
+          rig.rightArm.elbow.rotation.x = -0.35;
+        } else if (animType === 'jawing') {
+          // Animated palms-up protest / jawing gesture toward official or opponent
+          const wave = Math.sin(t * Math.PI * 5);
+          rig.body.rotation.x = 0.16;
+          rig.headGroup.rotation.y = wave * 0.22;
+          rig.headGroup.rotation.x = -0.08;
+          rig.leftArm.shoulder.rotation.x = -0.92 - Math.abs(wave) * 0.26;
+          rig.leftArm.shoulder.rotation.z = 0.56 + wave * 0.14;
+          rig.leftArm.elbow.rotation.x = -0.62;
+          rig.rightArm.shoulder.rotation.x = -0.92 - Math.abs(wave) * 0.26;
+          rig.rightArm.shoulder.rotation.z = -0.56 + wave * 0.14;
+          rig.rightArm.elbow.rotation.x = -0.62;
+        } else if (animType === 'shove') {
+          // Quick two-hand chest shove
+          rig.body.position.y = -0.18 * bell;
+          rig.body.rotation.x = 0.34 * bell;
+          rig.leftArm.shoulder.rotation.x = -0.25 - 1.32 * bell;
+          rig.leftArm.shoulder.rotation.z = 0.18;
+          rig.leftArm.elbow.rotation.x = -0.85 + 0.65 * bell;
+          rig.rightArm.shoulder.rotation.x = -0.25 - 1.32 * bell;
+          rig.rightArm.shoulder.rotation.z = -0.18;
+          rig.rightArm.elbow.rotation.x = -0.85 + 0.65 * bell;
+        } else if (animType === 'shoved_recoil') {
+          // Quick step-back chest-bump recoil
+          rig.body.rotation.x = -0.34 * bell;
+          rig.headGroup.rotation.x = -0.18 * bell;
+          rig.leftArm.shoulder.rotation.x = -0.78 * bell;
+          rig.leftArm.shoulder.rotation.z = 0.68 * bell;
+          rig.leftArm.elbow.rotation.x = -0.55;
+          rig.rightArm.shoulder.rotation.x = -0.78 * bell;
+          rig.rightArm.shoulder.rotation.z = -0.68 * bell;
+          rig.rightArm.elbow.rotation.x = -0.55;
         }
       } else if (hasBall) {
         const isTwoHandHold = e.dribbleState === 'picked_up' || (e.dribbleState === 'triple_threat' && spd < 1.6);
@@ -1662,9 +1705,24 @@ export class CourtRenderer3D {
       { x: clamp(bx - (bx > 47 ? 24 : -24), 14, 80), y: -2.0 },
       { x: clamp(bx + (bx > 47 ? -8 : 8), 16, 78), y: 52.0 },
     ];
+    const sig = engine.refSignal && engine.refSignal.timer > 0 ? engine.refSignal : null;
+    let sigIdx = -1;
+    if (sig && this.refRigs.length) {
+      let bestD = Infinity;
+      this.refRigs.forEach((r, idx) => {
+        const d = Math.hypot(r.x - sig.targetX, r.y - sig.targetY);
+        if (d < bestD) { bestD = d; sigIdx = idx; }
+      });
+    }
+
     const alpha = 1 - Math.exp(-3.2 * dt);
     this.refRigs.forEach((ref, i) => {
-      const t = targets[i];
+      const t = { ...targets[i] };
+      if (sig && i === sigIdx) {
+        // Calling official steps slightly closer to the incident
+        t.x = clamp(t.x + (sig.targetX - t.x) * 0.28, -1.5, 95.5);
+        t.y = clamp(t.y + (sig.targetY - t.y) * 0.28, -1.5, 51.5);
+      }
       const dx = t.x - ref.x;
       const dy = t.y - ref.y;
       ref.x += dx * alpha;
@@ -1674,15 +1732,34 @@ export class CourtRenderer3D {
 
       const pos = w2t(ref.x, ref.y, 0);
       ref.root.position.set(pos.x, 0, pos.z);
-      // Always face the basketball
-      const bPos = w2t(bx, by, 0);
-      ref.root.rotation.y = Math.atan2(bPos.x - pos.x, bPos.z - pos.z);
+      // Face the player being warned/teched, otherwise track the basketball
+      const lookTarget = (sig && i === sigIdx) ? w2t(sig.targetX, sig.targetY, 0) : w2t(bx, by, 0);
+      ref.root.rotation.y = Math.atan2(lookTarget.x - pos.x, lookTarget.z - pos.z);
 
       const swing = spd > 0.35 ? Math.sin(ref.phase) * 0.45 : 0;
       ref.leftLeg.rotation.x = swing;
       ref.rightLeg.rotation.x = -swing;
-      ref.leftArm.rotation.x = -swing * 0.6;
-      ref.rightArm.rotation.x = swing * 0.6;
+
+      if (sig && i === sigIdx) {
+        if (sig.type === 'tech') {
+          // Unmistakable NBA Technical Foul "T" overhead arms signal!
+          ref.leftArm.rotation.x = -2.82;
+          ref.leftArm.rotation.z = -0.46;
+          ref.rightArm.rotation.x = -2.82;
+          ref.rightArm.rotation.z = 0.46;
+        } else {
+          // Authoritative hand-up Ref Warning pose!
+          ref.rightArm.rotation.x = -2.35;
+          ref.rightArm.rotation.z = -0.10;
+          ref.leftArm.rotation.x = -0.25;
+          ref.leftArm.rotation.z = 0.14;
+        }
+      } else {
+        ref.leftArm.rotation.x = -swing * 0.6;
+        ref.leftArm.rotation.z = 0;
+        ref.rightArm.rotation.x = swing * 0.6;
+        ref.rightArm.rotation.z = 0;
+      }
     });
   }
 
@@ -1735,19 +1812,24 @@ export class CourtRenderer3D {
       this.ledTex.offset.x = this.ledOffset;
     }
 
-    // Detect score increases to trigger crowd roar jump!
+    // Detect score increases or technicals/warnings to trigger crowd energy jump!
     const scoreTotal = (engine.session?.homeScore || 0) + (engine.session?.awayScore || 0);
     if (scoreTotal > this.lastScoreTotal) {
       this.crowdCheer = 1.0;
     }
+    if (engine.refSignal && engine.refSignal.timer > 0) {
+      this.crowdCheer = Math.max(this.crowdCheer, engine.refSignal.type === 'tech' ? 0.92 : 0.45);
+    }
     this.lastScoreTotal = scoreTotal;
     this.crowdCheer = Math.max(0, this.crowdCheer - dt * 0.55);
 
-    // Subtle crowd animation (throttled smoothly, zero GC)
-    if (this.crowdData && (this.crowdCheer > 0.02 || engine.quarter >= 4)) {
+    // Visible Heat escalation in the stands: crowd gets livelier as Heat builds (40 -> 60 -> 80+)
+    const liveHeat = engine.session?.crew?.heat || 0;
+    const heatBuzzAmp = liveHeat >= 80 ? 0.34 : liveHeat >= 60 ? 0.22 : liveHeat >= 40 ? 0.13 : 0;
+    if (this.crowdData && (this.crowdCheer > 0.02 || engine.quarter >= 4 || heatBuzzAmp > 0)) {
       const { bodies, heads, seats, dummy } = this.crowdData;
-      const amp = this.crowdCheer > 0.02 ? 0.55 * this.crowdCheer : 0.12;
-      const now = performance.now() * 0.008;
+      const amp = Math.max(this.crowdCheer > 0.02 ? 0.55 * this.crowdCheer : 0, engine.quarter >= 4 ? 0.12 : 0, heatBuzzAmp);
+      const now = performance.now() * (liveHeat >= 75 ? 0.011 : 0.008);
       for (let i = 0; i < seats.length; i += 2) {
         const s = seats[i];
         const hop = Math.abs(Math.sin(now + s.phase)) * amp;

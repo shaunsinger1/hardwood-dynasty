@@ -482,9 +482,28 @@ export function LiveGameView({
   const myTimeouts = session.timeouts?.[mySide] ?? 7;
   const myChallenges = session.challenges?.[mySide] || { left: 0, used: 0, won: 0 };
   const activeChallenge = !hud.ended ? (hud.pendingChallenge || session.pendingChallenge?.play || null) : null;
+  const activeReaction = (!hud.ended && mode === 'play' && !hud.paused && !showBroadcastIntro && !activeChallenge && activeUserSide !== 'spectate')
+    ? (hud.reactionPrompt || null)
+    : null;
   const latestVerdict = hud.lastChallengeResult || session.lastChallengeResult || null;
   const activeVerdict = !hud.ended && !activeChallenge && latestVerdict && latestVerdict.at !== dismissedVerdictAt ? latestVerdict : null;
   const isLiveCourt = mode === 'play' && !hud.ended;
+
+  const handleResolveReaction = (choice) => {
+    engineRef.current?.resolveReaction(choice);
+  };
+
+  useEffect(() => {
+    if (!activeReaction) return;
+    const onKey = (e) => {
+      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+      if (e.key === '1') { e.preventDefault(); engineRef.current?.resolveReaction('work_ref'); }
+      else if (e.key === '2') { e.preventDefault(); engineRef.current?.resolveReaction('jaw'); }
+      else if (e.key === '3') { e.preventDefault(); engineRef.current?.resolveReaction('walk_away'); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeReaction?.id]);
 
   // Immediately unlock portrait/landscape rotation, scrolling, and pinch-to-zoom
   // the moment live 5v5 court play transitions to Simcast or ends on the Postgame Box Score!
@@ -745,6 +764,21 @@ export function LiveGameView({
                           </span>
                         </>
                       )}
+                      {liveHeat >= 40 && (
+                        <>
+                          <span style={{ opacity: 0.35 }}>|</span>
+                          <span
+                            className="heat-tier-pill"
+                            style={{
+                              background: liveHeat >= 80 ? 'rgba(239,68,68,0.28)' : liveHeat >= 60 ? 'rgba(249,115,22,0.26)' : 'rgba(251,191,36,0.22)',
+                              color: liveHeat >= 80 ? '#fca5a5' : liveHeat >= 60 ? '#fdba74' : '#fde68a',
+                              border: `1px solid ${liveHeat >= 80 ? 'rgba(239,68,68,0.55)' : liveHeat >= 60 ? 'rgba(249,115,22,0.5)' : 'rgba(251,191,36,0.45)'}`,
+                            }}
+                          >
+                            {liveHeat >= 80 ? 'BOILING OVER' : liveHeat >= 60 ? 'HEATED' : 'CHIPPY'}
+                          </span>
+                        </>
+                      )}
                     </>
                   )}
                 </div>
@@ -763,8 +797,67 @@ export function LiveGameView({
                 </button>
               </div>
             </div>
+
+            {/* Non-blocking Dead-Ball Reaction Bar: Argue / Jaw / Walk Away (UNCAPPED) */}
+            {activeReaction && (
+              <div className="reaction-bar-wrap" data-testid="reaction-bar">
+                <div className="reaction-bar-head">
+                  <div className="reaction-bar-title">
+                    <span style={{ color: '#fbbf24' }}>{activeReaction.playerLastName}</span>
+                    <span style={{ opacity: 0.55 }}> · </span>
+                    <span>{activeReaction.callLabel}</span>
+                  </div>
+                  <div className="reaction-bar-tags">
+                    <span className={`reaction-chip ${activeReaction.refRiskLabel === 'Quick Techs' ? 'danger' : activeReaction.refRiskLabel === 'Tight Leash' ? 'warn' : ''}`}>
+                      {activeReaction.officialName}: {activeReaction.refRiskLabel}
+                    </span>
+                    {activeReaction.warnBadge && (
+                      <span className={`reaction-chip ${activeReaction.playerTechs >= 1 ? 'danger' : 'warn'}`}>
+                        ⚠ {activeReaction.warnBadge}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="reaction-timer-track">
+                  <div
+                    className="reaction-timer-fill"
+                    style={{ width: `${Math.max(0, Math.min(100, (activeReaction.timer / Math.max(0.1, activeReaction.duration)) * 100))}%` }}
+                  />
+                </div>
+                <div className="reaction-btn-row">
+                  <button
+                    type="button"
+                    className="reaction-btn work"
+                    data-testid="react-work-ref"
+                    onClick={() => handleResolveReaction('work_ref')}
+                  >
+                    <span>Work Ref [1]</span>
+                    <small>Lobby · Tech / Backfire risk</small>
+                  </button>
+                  <button
+                    type="button"
+                    className="reaction-btn jaw"
+                    data-testid="react-jaw"
+                    onClick={() => handleResolveReaction('jaw')}
+                  >
+                    <span>{activeReaction.heat >= 60 ? 'Shove / Jaw [2]' : 'Stare / Jaw [2]'}</span>
+                    <small>{activeReaction.heat >= 60 ? '+Heat · Scuffle risk' : '+Heat · Rattle opp'}</small>
+                  </button>
+                  <button
+                    type="button"
+                    className="reaction-btn calm"
+                    data-testid="react-walk-away"
+                    onClick={() => handleResolveReaction('walk_away')}
+                  >
+                    <span>Walk Away [3]</span>
+                    <small>Cool Heat · Keep composure</small>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Option 3: Sleek Non-Blocking Live Broadcast Lower-Third Scorer Graphic */}
-            {lowerThird && !hud.paused && !showBroadcastIntro && (
+            {lowerThird && !activeReaction && !hud.paused && !showBroadcastIntro && (
               <div
                 style={{
                   position: 'absolute',

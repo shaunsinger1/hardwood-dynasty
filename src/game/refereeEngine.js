@@ -561,6 +561,7 @@ export function evaluateContactCall({
   crowdNoise = 0.65,     // 0..1 home arena intensity
   offCoachId = null,
   defCoachId = null,
+  refWorkEdge = 0,       // -1..+1 subtle credibility nudge (earned by working ref on bad call, lost by crying wolf!)
 }) {
   if (!crew) {
     return { called: isTrueFoul, isCorrect: true, isMissed: false, isPhantom: false, official: null, starFavor: false, grudgeTilt: false };
@@ -617,8 +618,11 @@ export function evaluateContactCall({
     grudgeBias = clamp(((defG - offG) / 100) * 0.028 * grMem, -0.028, 0.028);
   }
 
+  // Subtle credibility shift from working the ref (+1.6%) vs crying wolf on accurate calls (-1.6%)
+  const workBias = clamp(refWorkEdge || 0, -1, 1) * 0.016;
+
   // Convert into whistle probability given ground truth
-  const whistleBias = tightnessShift + driftShift + starBias + homeBias + grudgeBias;
+  const whistleBias = tightnessShift + driftShift + starBias + homeBias + grudgeBias + workBias;
   let called;
   if (isTrueFoul) {
     // Chance of correctly blowing the whistle on a real foul
@@ -695,7 +699,7 @@ export function recordCrewInfraction(crew, { officialId = null, type = 'tech', e
       refId: off.id,
       entityId,
       label: entityName || entityId,
-      delta: type === 'ejection' ? 28 : type === 'flagrant' ? 18 : 14,
+      delta: type === 'ejection' ? 28 : type === 'flagrant' ? 18 : type === 'warning' ? 6 : 14,
     });
   }
   return off;
