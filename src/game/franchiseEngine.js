@@ -1348,51 +1348,181 @@ export function extendPlayerContract(league, playerId, salary, years) {
   return { ok: true, msg: `${p.name} signed a ${years}-year extension ($${salary.toFixed(1)}M/yr)!` };
 }
 
+// Evaluate whether an AI franchise is rebuilding, contending, or balanced
+function getTeamWindow(team, roster = []) {
+  const gp = (team.record?.wins || 0) + (team.record?.losses || 0);
+  const winPct = gp >= 10 ? (team.record.wins / gp) : 0.5;
+  const top8 = [...roster].sort((a, b) => b.ovr - a.ovr).slice(0, 8);
+  const avgTop8Ovr = top8.length ? top8.reduce((s, p) => s + p.ovr, 0) / top8.length : 74;
+  const avgTop8Age = top8.length ? top8.reduce((s, p) => s + p.age, 0) / top8.length : 26;
+  if (winPct >= 0.56 || avgTop8Ovr >= 80.5) return 'contender';
+  if (winPct <= 0.42 || (avgTop8Ovr < 76.5 && avgTop8Age < 25.5)) return 'rebuilding';
+  return 'balanced';
+}
+
+// Score a free agent using rating, age, potential, and team direction (not OVR alone)
+function scoreFreeAgentForTeam(fa, windowMode = 'balanced') {
+  const ovr = fa.ovr || 65;
+  const age = fa.age || 26;
+  const upside = Math.max(0, (fa.potential || ovr) - ovr);
+  if (windowMode === 'rebuilding') {
+    const youthBonus = age <= 21 ? 8.5 : age <= 23 ? 6.0 : age <= 25 ? 2.5 : age >= 30 ? -(age - 28) * 2.2 : 0;
+    return ovr + upside * 0.55 + youthBonus;
+  }
+  if (windowMode === 'contender') {
+    const vetBonus = (age >= 26 && age <= 33 && ovr >= 73) ? 3.2 : (age <= 21 && ovr < 72 ? -4.0 : 0);
+    return ovr * 1.12 + upside * 0.14 + vetBonus - Math.max(0, age - 35) * 1.8;
+  }
+  const balAge = age <= 24 ? 2.5 : age >= 32 ? -(age - 30) * 1.1 : 1.0;
+  return ovr + upside * 0.32 + balAge;
+}
+
 export function simFreeAgencyAI(league) {
-  // AI teams aggressively fill rosters and sign top remaining FAs
-  const freeAgents = league.players.filter(p => !p.teamId).sort((a, b) => b.ovr - a.ovr);
-  let signed = 0;
   const userIds = getUserTeamIds(league);
+  const aiTeams = league.teams.filter(t => !userIds.includes(t.id));
+  const rosterByTeam = new Map();
+  const windowByTeam = new Map();
+  for (const t of league.teams) {
+    const r = league.players.filter(x => x.teamId === t.id);
+    rosterByTeam.set(t.id, r);
+    windowByTeam.set(t.id, getTeamWindow(t, r));
+  }
+
+  // Value free agents by overall talent + youth upside, not OVR alone
+  const freeAgents = league.players
+    .filter(p => !p.teamId)
+    .sort((a, b) => scoreFreeAgentForTeam(b, 'balanced') - scoreFreeAgentForTeam(a, 'balanced'));
+
+  let signed = 0;
   for (const fa of freeAgents) {
-    if (fa.ovr < 68 && Math.random() < 0.5) continue;
-    const suitors = league.teams
-      .filter(t => !userIds.includes(t.id))
-      .filter(t => league.players.filter(x => x.teamId === t.id).length < CAP.ROSTER_MAX)
-      .sort((a, b) => getTeamPayroll(league.players, a.id) - getTeamPayroll(league.players, b.id));
+    if (fa.ovr < 66 && (fa.potential || 66) < 76 && Math.random() < 0.55) continue;
+
+    // Score suitors by team window fit, roster need, and cap room
+    const suitors = aiTeams
+      .filter(t => (rosterByTeam.get(t.id)?.length || 0) < CAP.ROSTER_MAX)
+      .map(t => {
+        const winMode = windowByTeam.get(t.id);
+        const roster = rosterByTeam.get(t.id) || [];
+        const payroll = getTeamPayroll(league.players, t.id);
+        const capRoom = CAP.SALARY_CAP - payroll;
+        const posCount = roster.filter(p => p.pos === fa.pos).length;
+        const needBonus = posCount <= 1 ? 5.5 : posCount >= 4 ? -4.5 : 0;
+        const roomBonus = capRoom >= (fa.askingSalary || 3) ? 4.0 : (capRoom < -10 ? -4.0 : 0);
+        const fitScore = scoreFreeAgentForTeam(fa, winMode) + needBonus + roomBonus + rand(-2.5, 2.5);
+        return { team: t, capRoom, fitScore };
+      })
+      .sort((a, b) => b.fitScore - a.fitScore);
+
     if (!suitors.length) break;
-    const pickTeam = suitors[randInt(0, Math.min(5, suitors.length - 1))];
-    const sal = Math.min(fa.askingSalary || CAP.MIN_SALARY, Math.max(CAP.MIN_SALARY, CAP.SALARY_CAP - getTeamPayroll(league.players, pickTeam.id) > 6 ? fa.askingSalary : CAP.MIN_SALARY));
+    const chosen = suitors[randInt(0, Math.min(2, suitors.length - 1))];
+    const pickTeam = chosen.team;
+    const ask = fa.askingSalary || CAP.MIN_SALARY;
+    const sal = Math.min(ask, Math.max(CAP.MIN_SALARY, chosen.capRoom > 6 ? ask : CAP.MIN_SALARY));
+    const years = fa.age <= 24 ? randInt(2, 4) : fa.age <= 29 ? randInt(1, 3) : randInt(1, 2);
+
     fa.teamId = pickTeam.id;
-    fa.contract = { salary: Math.round(sal * 10) / 10, yearsLeft: randInt(1, fa.age <= 27 ? 3 : 2), option: null, birdYears: 0 };
+    fa.unsignedSeasons = 0;
+    fa.contract = { salary: Math.round(sal * 10) / 10, yearsLeft: years, option: null, birdYears: 0 };
+    rosterByTeam.get(pickTeam.id).push(fa);
     recordFreeAgencyPoach(league, fa, pickTeam.id);
     signed++;
     if (fa.ovr >= 80) {
-      league.news.unshift({ id: nextId('nw'), day: league.currentDay, cat: 'Signing', text: `${pickTeam.name} sign free agent ${fa.name} (${fa.ovr} OVR) at $${fa.contract.salary.toFixed(1)}M/yr.` });
+      league.news.unshift({ id: nextId('nw'), day: league.currentDay, cat: 'Signing', text: `${pickTeam.name} sign free agent ${fa.name} (${fa.ovr} OVR, ${fa.age}yo) at $${fa.contract.salary.toFixed(1)}M/yr.` });
     }
-    if (signed >= 24) break;
+    if (signed >= 28) break;
   }
 
-  // Ensure every AI team has at least 12 players
-  for (const t of league.teams) {
-    const r = league.players.filter(x => x.teamId === t.id);
+  // Ensure every AI team has at least CAP.ROSTER_MIN players, picking best VALUE fit (never first in player array!)
+  for (const t of aiTeams) {
+    const r = rosterByTeam.get(t.id) || league.players.filter(x => x.teamId === t.id);
+    const winMode = windowByTeam.get(t.id) || 'balanced';
     let need = CAP.ROSTER_MIN - r.length;
     while (need > 0) {
-      const filler = league.players.find(x => !x.teamId);
+      const pool = league.players
+        .filter(x => !x.teamId)
+        .sort((a, b) => (scoreFreeAgentForTeam(b, winMode) + rand(-1.5, 1.5)) - (scoreFreeAgentForTeam(a, winMode) + rand(-1.5, 1.5)));
+      const filler = pool[0];
       if (filler) {
         filler.teamId = t.id;
+        filler.unsignedSeasons = 0;
         filler.contract = { salary: CAP.MIN_SALARY, yearsLeft: 1, option: null, birdYears: 0 };
+        r.push(filler);
       } else {
-        const np = generatePlayer({ targetOvr: randInt(61, 68), age: randInt(21, 28), teamId: t.id, seasonYear: league.seasonYear });
+        const np = generatePlayer({ targetOvr: randInt(63, 70), age: randInt(21, 27), teamId: t.id, seasonYear: league.seasonYear });
+        np.unsignedSeasons = 0;
         np.contract = { salary: CAP.MIN_SALARY, yearsLeft: 1, option: null, birdYears: 0 };
         league.players.push(np);
+        r.push(np);
       }
       need--;
     }
-    if (!userIds.includes(t.id)) autoAssignRotation(league.players.filter(x => x.teamId === t.id));
+    autoAssignRotation(r);
   }
 
   league.faDay = (league.faDay || 1) + 1;
   return signed;
+}
+
+// Hidden development trajectory outcome influenced by work ethic & coachability
+function ensurePlayerDevOutcome(player) {
+  if (player.devOutcome && ['bust', 'normal', 'late_bloomer', 'star'].includes(player.devOutcome)) {
+    return player.devOutcome;
+  }
+  const we = player.personality?.workEthic ?? 68;
+  const co = player.personality?.coachability ?? 68;
+  const eff = ((we + co) / 2) - 68; // typically -25..+25
+  const potBoost = Math.max(0, (player.potential ?? player.ovr) - 86) * 0.012;
+
+  const bustW = clamp(0.24 - eff * 0.006, 0.06, 0.44);
+  const starW = clamp(0.08 + eff * 0.003 + potBoost, 0.03, 0.24);
+  const lateW = clamp(0.14 + eff * 0.0015, 0.08, 0.22);
+  const r = Math.random();
+
+  if (r < bustW) player.devOutcome = 'bust';
+  else if (r < bustW + starW) player.devOutcome = 'star';
+  else if (r < bustW + starW + lateW) player.devOutcome = 'late_bloomer';
+  else player.devOutcome = 'normal';
+  return player.devOutcome;
+}
+
+// Attribute-by-attribute NBA aging tiers (default order: explosiveness goes first; shooting/IQ craft lasts longest)
+const AGING_TIER_EXPLOSIVE = new Set(['vert', 'firstStep', 'lateral', 'hipFluidity', 'speed']);
+const AGING_TIER_MID_WEAR = new Set(['stamina', 'hustle', 'poaD', 'screenNav', 'perimD', 'steal', 'block', 'layup', 'rimContest', 'orb']);
+const AGING_TIER_POSITIONAL = new Set(['strength', 'intD', 'helpDef', 'defDiscipline', 'drb', 'close', 'shotCreation', 'handle', 'drawFoul']);
+const SKILL_IQ_HOLD_KEYS = new Set(['three', 'mid', 'ft', 'offIQ', 'defIQ', 'pass', 'post', 'boxOut', 'screenSetting']);
+
+// Unique per-player aging profile:
+// - 'standard': typical NBA order (explosive -> mid wear -> positional -> craft/IQ)
+// - 'freak_athlete': rare genetic outlier with elite ethic/attributes who keeps explosiveness longer
+// - 'early_burst_loss': loses quick-twitch/bounce earlier (often injury/wear/conditioning driven)
+// - 'mid_wear_first': endurance & perimeter/chase wear fades before raw burst
+// - 'craft_fade': positioning/touch/shooting erode slightly faster while legs hang on longer
+function ensurePlayerAgingProfile(player) {
+  if (player.agingProfile && ['standard', 'freak_athlete', 'early_burst_loss', 'mid_wear_first', 'craft_fade'].includes(player.agingProfile)) {
+    return player.agingProfile;
+  }
+  const tr = player.personality || {};
+  const we = tr.workEthic ?? 68;
+  const pr = tr.professionalism ?? 68;
+  const athAvg = ((player.attrs?.speed ?? 70) + (player.attrs?.vert ?? 70) + (player.attrs?.firstStep ?? 70)) / 3;
+  const longWear = player.injuryWear?.longTerm || 0;
+
+  const r = Math.random();
+  // Rare athletic freak: requires strong ethic, professionalism & baseline athleticism
+  if (we >= 82 && pr >= 80 && athAvg >= 78 && longWear < 45 && r < 0.14) {
+    player.agingProfile = 'freak_athlete';
+  } else if (longWear >= 35 || ((we + pr) / 2 < 60 && r < 0.34)) {
+    player.agingProfile = 'early_burst_loss';
+  } else if (r < 0.22) {
+    player.agingProfile = 'early_burst_loss';
+  } else if (r < 0.36) {
+    player.agingProfile = 'mid_wear_first';
+  } else if (r < 0.44) {
+    player.agingProfile = 'craft_fade';
+  } else {
+    player.agingProfile = 'standard';
+  }
+  return player.agingProfile;
 }
 
 export function runProgressionAndStartNextSeason(league) {
@@ -1408,50 +1538,99 @@ export function runProgressionAndStartNextSeason(league) {
   }
   const progressionLog = [];
 
-  // Process retirements & aging / training progression (driven by Work Ethic, Coachability, Professionalism & Veteran Leadership Aura)
+  // Process unsigned exits, gradual retirements (33+), hidden devOutcome growth, and realistic aging curves
   league.players = league.players.filter(p => {
     p.age += 1;
     const tr = ensurePlayerPersonality(p, newYear);
-    // Prune unsigned low-rated veterans so league pool stays crisp (~450-485)
-    if (!p.teamId && p.ovr < 69 && p.age >= 24) return false;
-    // High Work Ethic & Professionalism extend veteran longevity slightly!
-    const longevityAge = tr.workEthic >= 88 && tr.professionalism >= 88 ? 40 : 38;
-    if (p.age >= longevityAge || (p.age >= 35 && p.ovr <= 68 && Math.random() < 0.55) || (p.age >= 36 && tr.workEthic < 85 && Math.random() < 0.35)) {
-      if (p.ovr >= 78 || p.awards?.length > 0) {
-        league.news.unshift({ id: nextId('nw'), day: 0, cat: 'Retirement', text: `${p.name} retires at age ${p.age} after a storied career.` });
+    const devOutcome = ensurePlayerDevOutcome(p);
+    const agingProfile = ensurePlayerAgingProfile(p);
+
+    // Players who go unsigned for 2 full seasons leave the league
+    if (!p.teamId) {
+      p.unsignedSeasons = (p.unsignedSeasons || 0) + 1;
+      if (p.unsignedSeasons >= 2) return false;
+    } else {
+      p.unsignedSeasons = 0;
+    }
+
+    // Gradual retirement starting at age 33 based on age, rating, injuries, and role.
+    // Rare elite stars with high Work Ethic & Professionalism can play to 40+.
+    if (p.age >= 33) {
+      const longWear = p.injuryWear?.longTerm || 0;
+      const majorHistory = Array.isArray(p.injuryHistory)
+        ? p.injuryHistory.filter(h => h.severity === 'major' || h.severity === 'career_altering').length
+        : 0;
+      const injRisk = clamp(longWear * 0.0038 + majorHistory * 0.08 + (p.injury ? 0.14 : 0), 0, 0.40);
+      const ovrRisk = p.ovr <= 68 ? 0.45 : p.ovr <= 72 ? 0.28 : p.ovr <= 76 ? 0.14 : p.ovr <= 80 ? 0.05 : (p.ovr >= 86 ? -0.18 : -0.05);
+      const targetMin = p.rotation?.targetMin ?? 14;
+      const roleRisk = !p.teamId ? 0.40 : targetMin <= 12 ? 0.18 : targetMin >= 26 ? -0.07 : 0;
+      const profSave = clamp(((tr.workEthic + tr.professionalism) / 2 - 70) * 0.0035, -0.05, 0.09);
+
+      const baseAgeProb = {
+        33: 0.12,
+        34: 0.22,
+        35: 0.36,
+        36: 0.50,
+        37: 0.64,
+        38: 0.74,
+        39: 0.82,
+        40: 0.88,
+        41: 0.92,
+        42: 0.96,
+      }[p.age] ?? 1.0;
+
+      const retireProb = p.age >= 43 ? 1.0 : clamp(baseAgeProb + ovrRisk + injRisk + roleRisk - profSave, p.age >= 40 && p.ovr >= 84 ? 0.38 : 0.03, 0.99);
+      if (Math.random() < retireProb) {
+        if (p.ovr >= 78 || p.awards?.length > 0) {
+          league.news.unshift({ id: nextId('nw'), day: 0, cat: 'Retirement', text: `${p.name} retires at age ${p.age} after a storied career.` });
+        }
+        return false;
       }
-      return false;
     }
 
     const oldOvr = p.ovr;
     const team = p.teamId ? teamMap.get(p.teamId) : null;
     const culture = p.teamId ? cultureByTeam.get(p.teamId) : null;
     const halo = culture?.leadershipAura || 0;
-    const effWork = clamp(tr.workEthic + halo * 0.4, 1, 99);
-    const effCoach = clamp(tr.coachability + halo * 0.35, 1, 99);
-    const effProf = clamp(tr.professionalism + halo * 0.35, 1, 99);
+    const effWork = clamp(tr.workEthic + halo * 0.35, 1, 99);
+    const effCoach = clamp(tr.coachability + halo * 0.30, 1, 99);
+    const effProf = clamp(tr.professionalism + halo * 0.30, 1, 99);
 
-    // Coach dev rating sticks harder for coachable players!
-    const coachMult = clamp(0.65 + (effCoach - 55) * 0.012, 0.55, 1.45);
-    const devBonus = team ? ((team.coach?.devRating ?? 75) - 75) * 0.09 * coachMult : 0;
-    // Work Ethic speeds young gains and slows age decline
-    const workGrowthMod = (effWork - 68) * 0.055; // -2.9 to +1.7 OVR/yr tilt
-    const leaderYouthBoost = p.age <= 25 ? clamp(halo * 0.14, -0.8, 1.4) : 0;
+    const coachMult = clamp(0.70 + (effCoach - 55) * 0.009, 0.55, 1.35);
+    const devBonus = team ? ((team.coach?.devRating ?? 75) - 75) * 0.06 * coachMult : 0;
+    const workGrowthMod = (effWork - 68) * 0.042;
+    const leaderYouthBoost = p.age <= 25 ? clamp(halo * 0.10, -0.5, 0.9) : 0;
+    const gapToPot = (p.potential || p.ovr) - p.ovr;
     let delta = 0;
 
-    if (p.age <= 22) delta = Math.max(0.3, (p.potential - p.ovr) * 0.28 + gauss(1.1, 1.4) + devBonus + workGrowthMod + leaderYouthBoost);
-    else if (p.age <= 25) delta = (p.potential - p.ovr) * 0.2 + gauss(0.5, 1.3) + devBonus + workGrowthMod * 0.85 + leaderYouthBoost;
-    else if (p.age <= 29) delta = gauss(0.0, 1.1) + workGrowthMod * 0.45;
-    else if (p.age <= 32) {
-      // High work ethic & professionalism significantly slow age decline!
-      const declineSlow = clamp(((effWork + effProf) / 2 - 68) * 0.032, -0.9, 1.0);
-      delta = gauss(-1.3, 1.1) + declineSlow;
-    } else {
-      const declineSlow = clamp(((effWork + effProf) / 2 - 68) * 0.045, -1.2, 1.4);
-      delta = gauss(-2.8, 1.4) + declineSlow;
+    if (p.age <= 22) {
+      // Young players CAN bust and decline! Not everyone hits their potential.
+      if (devOutcome === 'bust') {
+        delta = gauss(-1.0, 1.45) + workGrowthMod * 0.5 + devBonus * 0.35;
+      } else if (devOutcome === 'star') {
+        delta = Math.max(0, gapToPot) * 0.26 + gauss(0.95, 1.15) + devBonus + workGrowthMod + leaderYouthBoost;
+      } else if (devOutcome === 'late_bloomer') {
+        delta = Math.max(0, gapToPot) * 0.11 + gauss(-0.2, 1.2) + devBonus * 0.55 + workGrowthMod * 0.55;
+      } else {
+        delta = Math.max(0, gapToPot) * 0.16 + gauss(0.08, 1.35) + devBonus * 0.7 + workGrowthMod * 0.7 + leaderYouthBoost * 0.45;
+      }
+    } else if (p.age <= 25) {
+      if (devOutcome === 'bust') {
+        delta = gauss(-0.9, 1.2) + workGrowthMod * 0.35;
+      } else if (devOutcome === 'late_bloomer') {
+        delta = Math.max(0, gapToPot) * 0.23 + gauss(0.85, 1.2) + devBonus + workGrowthMod * 0.8 + leaderYouthBoost;
+      } else if (devOutcome === 'star') {
+        delta = Math.max(0, gapToPot) * 0.20 + gauss(0.5, 1.1) + devBonus + workGrowthMod * 0.7 + leaderYouthBoost;
+      } else {
+        delta = Math.max(0, gapToPot) * 0.11 + gauss(-0.1, 1.2) + devBonus * 0.5 + workGrowthMod * 0.55;
+      }
+    } else if (p.age <= 29) {
+      const latePeak = (devOutcome === 'late_bloomer' && p.age <= 27) ? 0.55 : 0;
+      const starPrime = (devOutcome === 'star' && p.age <= 28) ? 0.30 : 0;
+      delta = gauss(-0.20, 0.9) + workGrowthMod * 0.32 + latePeak + starPrime;
     }
 
-    const d = Math.round(clamp(delta, -7, 8));
+    const d = Math.round(clamp(delta, -7, 6));
     const focus = p.trainingFocus || 'Balanced';
     const focusKeys = {
       '3-Point Shooting': ['three', 'ft', 'mid', 'shotCreation'],
@@ -1462,18 +1641,76 @@ export function runProgressionAndStartNextSeason(league) {
       'Physical Conditioning': ['speed', 'stamina', 'strength', 'hustle'],
     }[focus] || [];
 
-    // Coachability & Work Ethic determine how much Training Focus actually sticks!
-    const focusGain = effCoach >= 84 && effWork >= 80 ? 3 : effCoach <= 46 ? 1 : 2;
+    // Modest targeted focus boost (only for non-bust rising players <= 26, no blanket inflation!)
+    const canFocusBoost = p.age <= 26 && devOutcome !== 'bust' && effWork >= 64;
     const protectPhys = effProf >= 84 && effWork >= 82;
+    let focusApplied = 0;
+
+    // Productive 30+ veterans who are still playing well can keep sharpening non-athletic skill/IQ attributes
+    // while athletic attributes still fade realistically (and unsigned players decline without getting this bonus).
+    const st = p.seasonStats || {};
+    const gp = st.gp || 0;
+    const ppg = gp > 0 ? (st.pts || 0) / gp : 0;
+    const apg = gp > 0 ? (st.ast || 0) / gp : 0;
+    const rpg = gp > 0 ? (st.reb || 0) / gp : 0;
+    const playingWell30s = p.age >= 30 && Boolean(p.teamId) && gp >= 35 && (ppg >= 11 || apg >= 4.5 || rpg >= 7.0 || p.ovr >= 82);
+    let vetSkillGainCount = 0;
+    const vetSkillCap = (effWork >= 82 || effProf >= 82) ? 3 : 2;
+
+    // Individual aging tier adjustments based on unique agingProfile
+    const tierShift = {
+      standard:         { exp: 0.0,  mid: 0.0,  pos: 0.0,  craft: 0.0 },
+      freak_athlete:    { exp: 0.95, mid: 0.35, pos: 0.15, craft: 0.0 },  // keeps bounce/speed longer!
+      early_burst_loss: { exp: -0.9, mid: -0.2, pos: 0.15, craft: 0.15 }, // legs go early, leans on craft
+      mid_wear_first:   { exp: 0.45, mid: -0.85, pos: 0.1, craft: 0.05 }, // endurance/chase fades before burst
+      craft_fade:       { exp: 0.55, mid: 0.15, pos: -0.5, craft: -0.65 }, // rare case: athleticism outlasts touch/IQ
+    }[agingProfile] || { exp: 0, mid: 0, pos: 0, craft: 0 };
 
     for (const k of Object.keys(p.attrs)) {
-      const fBoost = focusKeys.includes(k) && p.age <= 30 ? focusGain : 0;
-      const agedSpeed = (k === 'speed' || k === 'vert') && p.age >= 30 ? (protectPhys ? 0 : -1) : 0;
-      p.attrs[k] = clamp(Math.round(p.attrs[k] + d + fBoost + agedSpeed + rand(-1, 1)), 32, 99);
+      let attrDelta;
+      if (p.age >= 30) {
+        // Attribute-by-attribute aging (NOT a flat blanket drop!) — applies to ALL players including unsigned
+        const condSave = protectPhys ? 0.65 : ((effWork + effProf) / 2 - 68) * 0.018;
+        if (AGING_TIER_EXPLOSIVE.has(k)) {
+          const base = p.age >= 36 ? -3.0 : p.age >= 33 ? -2.0 : -1.15;
+          attrDelta = Math.round(gauss(base + tierShift.exp + clamp(condSave, -0.7, 0.9), 0.75));
+        } else if (AGING_TIER_MID_WEAR.has(k)) {
+          const base = p.age >= 36 ? -2.2 : p.age >= 33 ? -1.3 : -0.55;
+          attrDelta = Math.round(gauss(base + tierShift.mid + clamp(condSave * 0.75, -0.5, 0.7), 0.7));
+        } else if (AGING_TIER_POSITIONAL.has(k)) {
+          const base = p.age >= 36 ? -1.55 : p.age >= 33 ? -0.8 : -0.2;
+          attrDelta = Math.round(gauss(base + tierShift.pos + clamp(condSave * 0.5, -0.4, 0.5), 0.65));
+        } else if (SKILL_IQ_HOLD_KEYS.has(k)) {
+          if (playingWell30s && vetSkillGainCount < vetSkillCap && agingProfile !== 'craft_fade' && Math.random() < (p.age <= 34 ? 0.45 : 0.30)) {
+            attrDelta = 1;
+            vetSkillGainCount++;
+          } else {
+            const base = p.age >= 37 ? -1.0 : p.age >= 34 ? -0.35 : 0.0;
+            attrDelta = Math.round(gauss(base + tierShift.craft + clamp(condSave * 0.4, -0.3, 0.4), 0.6));
+          }
+        } else {
+          attrDelta = Math.round(gauss(p.age >= 33 ? -0.9 : -0.3, 0.65));
+        }
+      } else {
+        attrDelta = d + rand(-1, 1);
+        if (canFocusBoost && focusKeys.includes(k) && focusApplied < 2 && Math.random() < (effCoach >= 80 ? 0.55 : 0.35)) {
+          attrDelta += 1;
+          focusApplied++;
+        }
+      }
+      p.attrs[k] = clamp(Math.round(p.attrs[k] + attrDelta), 32, 99);
     }
 
     p.ovr = calcOverall(p.attrs, p.pos);
-    p.potential = Math.max(p.ovr, p.potential - (p.age >= 26 ? 1 : 0));
+    // Keep potential honest: busts drop ceiling, stars can slightly nudge ceiling up rarely
+    if (devOutcome === 'bust' && p.age <= 25) {
+      p.potential = Math.max(p.ovr, (p.potential || p.ovr) - randInt(1, 2));
+    } else if (devOutcome === 'star' && p.age <= 24 && p.ovr >= (p.potential || 0) && Math.random() < 0.22) {
+      p.potential = Math.min(96, p.ovr + 1);
+    } else {
+      p.potential = Math.max(p.ovr, (p.potential || p.ovr) - (p.age >= 26 ? 1 : 0));
+    }
+
     p.archetype = detectArchetype(p.attrs, p.pos);
     p.badges = deriveBadges(p.attrs, p.ovr);
     p.seasonStats = emptyStatsLine();

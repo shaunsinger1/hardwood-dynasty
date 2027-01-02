@@ -441,11 +441,11 @@ export function generateDraftClass(year, count = 64) {
   for (let i = 0; i < count; i++) {
     const pos = POSITIONS[i % 5];
     let targetOvr;
-    if (i < 2) targetOvr = randInt(77, 82);      // generational/top lottery
-    else if (i < 6) targetOvr = randInt(73, 78); // lottery studs
-    else if (i < 14) targetOvr = randInt(69, 75);
-    else if (i < 30) targetOvr = randInt(65, 72);
-    else targetOvr = randInt(58, 67);
+    if (i < 2) targetOvr = randInt(76, 80);      // generational/top lottery
+    else if (i < 6) targetOvr = randInt(72, 77); // lottery studs
+    else if (i < 14) targetOvr = randInt(68, 74);
+    else if (i < 30) targetOvr = randInt(64, 71);
+    else targetOvr = randInt(57, 66);
     const p = generatePlayer({
       pos,
       targetOvr,
@@ -454,11 +454,12 @@ export function generateDraftClass(year, count = 64) {
       seasonYear: year,
       usedNames,
     });
-    // Ensure high upside for top prospects
-    if (i < 5) p.potential = clamp(Math.max(p.potential, randInt(89, 97)), p.ovr + 6, 99);
-    else if (i < 14) p.potential = clamp(Math.max(p.potential, randInt(82, 92)), p.ovr + 4, 98);
-    else if (i < 30) p.potential = clamp(Math.max(p.potential, randInt(75, 86)), p.ovr + 2, 94);
-    else p.potential = clamp(p.potential, p.ovr, 86);
+    // Ensure realistic upside for top prospects (rare generational 88-93 ceiling)
+    if (i < 2) p.potential = clamp(Math.max(p.potential, randInt(88, 93)), p.ovr + 4, 94);
+    else if (i < 5) p.potential = clamp(Math.max(p.potential, randInt(84, 89)), p.ovr + 3, 92);
+    else if (i < 14) p.potential = clamp(Math.max(p.potential, randInt(78, 85)), p.ovr + 3, 88);
+    else if (i < 30) p.potential = clamp(Math.max(p.potential, randInt(73, 81)), p.ovr + 2, 85);
+    else p.potential = clamp(p.potential, p.ovr, 80);
     p.mockRank = i + 1;
     p.scoutLevel = i < 6 ? 2 : 1;
     // Slight public mock noise
@@ -857,32 +858,33 @@ export function seedSeasonBreakouts(players, seasonYear) {
     p.formGamesLeft = 0;
   }
 
-  // 1. Breakout candidates: rostered young/rising players (age 19-26, OVR 75-86), boosted by Work Ethic & Coachability
+  // 1. Breakout candidates: rostered young/rising players (age 19-26, OVR 74-86), excluding busts & boosted by Work Ethic / Coachability / hidden dev outcome
   const breakoutPool = players
-    .filter(p => p.teamId && p.age >= 19 && p.age <= 26 && p.ovr >= 75 && p.ovr <= 86)
+    .filter(p => p.teamId && p.age >= 19 && p.age <= 26 && p.ovr >= 74 && p.ovr <= 86 && p.devOutcome !== 'bust' && (p.potential - p.ovr) >= 2)
     .map(p => {
       const we = p.personality?.workEthic ?? 68;
       const co = p.personality?.coachability ?? 68;
-      const traitBoost = 1 + ((we - 68) * 0.009 + (co - 68) * 0.005);
+      const devMult = p.devOutcome === 'star' ? 1.55 : p.devOutcome === 'late_bloomer' ? (p.age >= 23 ? 1.6 : 0.9) : 0.85;
+      const traitBoost = 1 + ((we - 68) * 0.008 + (co - 68) * 0.004);
       return {
         p,
-        score: Math.max(1, (p.potential - p.ovr) * 1.4 + (27 - p.age) * 2.0 + (p.ovr - 72) * 1.2 + ((p.rotation?.targetMin || 16) - 14) * 0.6) * clamp(traitBoost, 0.55, 1.55) * rand(0.45, 1.55),
+        score: Math.max(1, (p.potential - p.ovr) * 1.4 + (27 - p.age) * 1.6 + (p.ovr - 72) * 1.0 + ((p.rotation?.targetMin || 16) - 14) * 0.5) * devMult * clamp(traitBoost, 0.55, 1.5) * rand(0.45, 1.45),
       };
     })
     .sort((a, b) => b.score - a.score);
 
-  const numBreakouts = randInt(12, 16);
+  const numBreakouts = randInt(6, 8);
   for (const item of breakoutPool.slice(0, numBreakouts)) {
     const p = item.p;
     p.breakout = {
       season: seasonYear,
-      usageBoost: Math.round(rand(0.18, 0.30) * 100) / 100,
-      effBoost: Math.round(rand(0.024, 0.042) * 1000) / 1000,
+      usageBoost: Math.round(rand(0.14, 0.24) * 100) / 100,
+      effBoost: Math.round(rand(0.016, 0.030) * 1000) / 1000,
       growthTicks: 0,
       startOvr: p.ovr,
     };
     if (p.rotation) {
-      p.rotation.targetMin = clamp((p.rotation.targetMin || 20) + 5, 22, 36);
+      p.rotation.targetMin = clamp((p.rotation.targetMin || 20) + 4, 22, 35);
     }
   }
 

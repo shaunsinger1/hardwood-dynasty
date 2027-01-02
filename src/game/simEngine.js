@@ -1909,25 +1909,26 @@ export function commitGameResult(league, game, session, { recordGameOnLeague = t
         }
       }
 
-      // Breakout player in-season skill & OVR progression
-      if (isRegular && p.breakout?.season === league.seasonYear && target.gp > 0 && target.gp % 18 === 0 && (p.breakout.growthTicks || 0) < 4) {
-        const growthKeys = ['three', 'mid', 'layup', 'close', 'shotCreation', 'offIQ', 'drawFoul', 'ballHandle', 'pass'];
+      // Breakout player in-season skill progression (capped at 2 ticks, strictly honors potential & real attr weights)
+      if (isRegular && p.breakout?.season === league.seasonYear && target.gp > 0 && target.gp % 32 === 0 && (p.breakout.growthTicks || 0) < 2 && p.ovr < (p.potential || p.ovr)) {
+        const growthKeys = ['three', 'mid', 'layup', 'close', 'shotCreation', 'offIQ', 'drawFoul', 'handle', 'pass'];
         const chosen = [];
-        while (chosen.length < 3) {
+        while (chosen.length < 2) {
           const k = pick(growthKeys);
           if (!chosen.includes(k)) chosen.push(k);
         }
-        chosen.forEach((k, idx) => {
+        chosen.forEach((k) => {
           if (typeof p.attrs[k] === 'number') {
-            p.attrs[k] = clamp(p.attrs[k] + (idx === 0 ? 2 : 1), 25, 99);
+            p.attrs[k] = clamp(p.attrs[k] + 1, 25, 99);
           }
         });
+        const oldOvr = p.ovr;
         const calcOvr = calcOverall(p.attrs, p.pos);
-        const capOvr = Math.max(p.potential || 92, p.ovr + 1);
-        p.ovr = clamp(Math.max(p.ovr + 1, calcOvr), p.ovr, Math.min(97, capOvr));
+        const capOvr = Math.min(95, p.potential || oldOvr);
+        p.ovr = clamp(calcOvr, oldOvr, Math.max(oldOvr, capOvr));
         p.breakout.growthTicks = (p.breakout.growthTicks || 0) + 1;
         const uIds = Array.isArray(league.userTeamIds) && league.userTeamIds.length ? league.userTeamIds : [league.userTeamId];
-        if (p.breakout.growthTicks === 2 || uIds.includes(p.teamId)) {
+        if (p.ovr > oldOvr && (p.breakout.growthTicks === 2 || uIds.includes(p.teamId))) {
           league.news.unshift({
             id: nextId('nw'),
             day: league.currentDay,
