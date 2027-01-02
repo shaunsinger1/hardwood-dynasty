@@ -24,6 +24,7 @@ import {
   setInjuryRecoveryMode, getPlayerBodyHealthReport,
 } from '../game/injuryEngine.js';
 import BodyHealthDiagram from './BodyHealthDiagram.jsx';
+import { PlayerPortrait } from './PlayerPortrait.jsx';
 import { useBackHandler } from '../game/backNavigation.js';
 
 export function TeamSwatch({ team, size = '' }) {
@@ -547,7 +548,8 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
             <button className="btn btn-sm" onClick={onClose} title="Back to Franchise" style={{ flexShrink: 0 }}>
               <ArrowLeft size={15} /> Back
             </button>
-            <TeamSwatch team={team} size="lg" />
+            <PlayerPortrait player={player} team={team} size={64} rounded={12} />
+            <TeamSwatch team={team} size="md" />
             <div style={{ minWidth: 0 }}>
               <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                 <h2 className="font-display" style={{ fontSize: 28, fontWeight: 800, lineHeight: 1 }}>
@@ -1952,6 +1954,46 @@ export function BoxScoreModal({ game, league, onClose }) {
         </div>
 
         <div style={{ padding: '14px 22px 22px' }} className="stack-md">
+          {(() => {
+            const allLines = [
+              ...Object.values(game.boxScore.home || {}).map(l => ({ l, team: home })),
+              ...Object.values(game.boxScore.away || {}).map(l => ({ l, team: away })),
+            ].filter(x => x.l && (x.l.min > 0.1 || x.l.pts > 0));
+            const mvpEntry = allLines.find(x => x.l.playerId === game.mvpId)
+              || allLines.sort((a, b) => calcGameScore(b.l) - calcGameScore(a.l))[0];
+            if (!mvpEntry) return null;
+            const rosterPlayer = league.players?.find(p => p.id === mvpEntry.l.playerId)
+              || { id: mvpEntry.l.playerId, name: mvpEntry.l.name, jersey: mvpEntry.l.jersey ?? 0 };
+            return (
+              <div
+                className="panel row-between row-wrap"
+                style={{
+                  padding: '8px 14px',
+                  gap: 10,
+                  borderLeft: `4px solid ${mvpEntry.team?.primary || '#e5a343'}`,
+                  background: 'linear-gradient(90deg, rgba(229,163,67,0.10), rgba(16,22,34,0.65))',
+                }}
+              >
+                <div className="row" style={{ gap: 10 }}>
+                  <PlayerPortrait player={rosterPlayer} team={mvpEntry.team} size={48} showOvr rounded={10} />
+                  <div>
+                    <div className="row" style={{ gap: 6 }}>
+                      <span className="tag tag-gold" style={{ fontSize: 9.5, padding: '1px 6px' }}>
+                        <Award size={10} /> PLAYER OF THE GAME
+                      </span>
+                      <span className="font-mono text-muted" style={{ fontSize: 11 }}>{mvpEntry.team?.abbr}</span>
+                    </div>
+                    <div className="font-display" style={{ fontSize: 18, fontWeight: 800, marginTop: 1 }}>
+                      {mvpEntry.l.name}
+                    </div>
+                  </div>
+                </div>
+                <div className="font-mono" style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                  <strong className="text-gold">{mvpEntry.l.pts} PTS</strong> · {mvpEntry.l.reb} REB · {mvpEntry.l.ast} AST · {mvpEntry.l.fgm}-{mvpEntry.l.fga} FG
+                </div>
+              </div>
+            );
+          })()}
           {game.officiating?.members?.length > 0 && (
             <div className="panel panel-pad row-between row-wrap" style={{ gap: 8, padding: '10px 14px' }}>
               <div className="row-wrap" style={{ gap: 6, fontSize: 11.5 }}>

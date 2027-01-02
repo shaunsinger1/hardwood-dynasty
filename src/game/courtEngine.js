@@ -22,6 +22,7 @@ import {
 import { sfx } from './soundEngine.js';
 import { loadGamepadConfig } from './gamepadConfig.js';
 import { getPlayerAppearance } from './playerAppearance.js';
+import { paintTeamCourtCanvas } from './teamCourtThemes.js';
 import { loadBallPhysicsConfig } from './ballPhysicsConfig.js';
 import {
   ensureBallPhysicsState,
@@ -79,10 +80,29 @@ export const PLAY_NAMES = Object.keys(PLAYS);
 export const CAMERA_ANGLES = [
   { id: 'broadcast', label: 'Broadcast' },
   { id: '2k', label: '2K Cam' },
+  { id: 'courtside', label: 'Courtside' },
   { id: 'full', label: 'Full Court' },
 ];
 
 const CAMERA_STORAGE_KEY = 'hd_camera_cfg_v1';
+const RENDER_MODE_STORAGE_KEY = 'hd_render_mode_v1';
+
+export function loadRenderMode() {
+  try {
+    const raw = localStorage.getItem(RENDER_MODE_STORAGE_KEY);
+    return raw === '2d' ? '2d' : '3d';
+  } catch {
+    return '3d';
+  }
+}
+
+export function saveRenderMode(mode) {
+  try {
+    localStorage.setItem(RENDER_MODE_STORAGE_KEY, mode === '2d' ? '2d' : '3d');
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function loadCameraConfig() {
   try {
@@ -282,8 +302,10 @@ export class CourtEngine {
     this.screenActive = null; // { screenerId, x, y, timer }
     this.possession = session.possession;
 
-    // Visual effects & Adjustable Camera (Broadcast | 2K Cam | Full Court)
+    // Visual effects & Adjustable Camera (Broadcast | 2K Cam | Courtside | Full Court)
     this.cameraConfig = loadCameraConfig();
+    this.renderMode = loadRenderMode();
+    this.renderer3D = null;
     this.camX = L / 2;
     this.camY = W / 2;
     this.camRot = this.getTargetCamRot();
@@ -480,6 +502,18 @@ export class CourtEngine {
 
   getCameraConfig() {
     return { ...(this.cameraConfig || { angle: 'broadcast', zoom: 1.0 }) };
+  }
+
+  attachRenderer3D(renderer3D) {
+    this.renderer3D = renderer3D || null;
+    this.render();
+  }
+
+  setRenderMode(mode) {
+    const next = mode === '2d' ? '2d' : '3d';
+    this.renderMode = next;
+    saveRenderMode(next);
+    this.render();
   }
 
   screenDirToWorld(ix, iy) {
@@ -4293,145 +4327,7 @@ export class CourtEngine {
     off.width = width;
     off.height = height;
     const ctx = off.getContext('2d');
-    const sx = width / L;
-    const sy = height / W;
-
-    // Rich warm maple hardwood plank floor
-    const plankCount = 26;
-    const plankH = height / plankCount;
-    for (let i = 0; i < plankCount; i++) {
-      const shade = Math.sin(i * 1.7) * 7 + (i % 3 === 0 ? -4 : 3);
-      const r = clamp(202 + shade, 180, 220);
-      const g = clamp(152 + shade * 0.85, 132, 170);
-      const b = clamp(96 + shade * 0.65, 78, 114);
-      ctx.fillStyle = `rgb(${r},${g},${b})`;
-      ctx.fillRect(0, i * plankH, width, plankH + 1);
-      // subtle plank end seams
-      ctx.fillStyle = 'rgba(72,42,16,0.08)';
-      for (let x = ((i * 53) % 140); x < width; x += 140) {
-        ctx.fillRect(x, i * plankH, 1.2, plankH);
-      }
-      ctx.fillStyle = 'rgba(60,34,12,0.06)';
-      ctx.fillRect(0, i * plankH, width, 1);
-    }
-
-    // Center spotlight warmth & subtle edge vignette
-    const rad = ctx.createRadialGradient(width * 0.5, height * 0.5, width * 0.08, width * 0.5, height * 0.5, width * 0.62);
-    rad.addColorStop(0, 'rgba(255,244,210,0.16)');
-    rad.addColorStop(0.65, 'rgba(0,0,0,0)');
-    rad.addColorStop(1, 'rgba(20,12,6,0.34)');
-    ctx.fillStyle = rad;
-    ctx.fillRect(0, 0, width, height);
-
-    const home = this.session.homeTeam;
-    const lineCol = 'rgba(255, 252, 245, 0.9)';
-    ctx.lineWidth = Math.max(2, sx * 0.2);
-
-    // Apron border (subtle dark arena trim)
-    ctx.strokeStyle = home.primary;
-    ctx.lineWidth = Math.max(6, sx * 0.55);
-    ctx.strokeRect(2, 2, width - 4, height - 4);
-
-    // Painted Keys (Left & Right)
-    const keyW = 19 * sx;
-    const keyH = 16 * sy;
-    const keyY = (W - 16) * 0.5 * sy;
-    ctx.fillStyle = home.primary;
-    ctx.globalAlpha = 0.88;
-    ctx.fillRect(0, keyY, keyW, keyH);
-    ctx.fillRect(width - keyW, keyY, keyW, keyH);
-    ctx.globalAlpha = 1;
-
-    // Court lines
-    ctx.strokeStyle = lineCol;
-    ctx.lineWidth = Math.max(2, sx * 0.18);
-
-    // Half-court line
-    ctx.beginPath();
-    ctx.moveTo(width / 2, 0);
-    ctx.lineTo(width / 2, height);
-    ctx.stroke();
-
-    // Center circle & logo medallion
-    ctx.beginPath();
-    ctx.ellipse(width / 2, height / 2, 6 * sx, 6 * sy, 0, 0, Math.PI * 2);
-    ctx.fillStyle = home.primary;
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.ellipse(width / 2, height / 2, 5.1 * sx, 5.1 * sy, 0, 0, Math.PI * 2);
-    ctx.strokeStyle = home.secondary;
-    ctx.lineWidth = Math.max(1.5, Math.min(sx, sy) * 0.14);
-    ctx.stroke();
-
-    ctx.fillStyle = home.text || '#FFFFFF';
-    ctx.font = `800 ${Math.round(Math.min(sx, sy) * 3.1)}px "Barlow Condensed", sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(home.abbr, width / 2, height / 2 + 1);
-
-    ctx.strokeStyle = lineCol;
-    ctx.lineWidth = Math.max(2, Math.min(sx, sy) * 0.18);
-
-    // Keys outline + free throw circles
-    ctx.strokeRect(0, keyY, keyW, keyH);
-    ctx.strokeRect(width - keyW, keyY, keyW, keyH);
-    ctx.beginPath();
-    ctx.ellipse(keyW, height / 2, 6 * sx, 6 * sy, 0, -Math.PI / 2, Math.PI / 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.ellipse(width - keyW, height / 2, 6 * sx, 6 * sy, 0, Math.PI / 2, -Math.PI / 2);
-    ctx.stroke();
-
-    // Restricted areas
-    ctx.beginPath();
-    ctx.ellipse(COURT_DIMS.HOOP_X_LEFT * sx, height / 2, 4 * sx, 4 * sy, 0, -Math.PI / 2, Math.PI / 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.ellipse(COURT_DIMS.HOOP_X_RIGHT * sx, height / 2, 4 * sx, 4 * sy, 0, Math.PI / 2, -Math.PI / 2);
-    ctx.stroke();
-
-    // 3-Point lines (both ends, mathematically exact in court-foot coordinates)
-    const drawThree = (isLeft) => {
-      const hxFt = isLeft ? COURT_DIMS.HOOP_X_LEFT : COURT_DIMS.HOOP_X_RIGHT;
-      const hx = hxFt * sx;
-      const hy = height / 2;
-      const rFt = COURT_DIMS.THREE_RADIUS;
-      const dyFt = W / 2 - COURT_DIMS.CORNER_THREE_Y;
-      const dxFt = Math.sqrt(Math.max(0, rFt * rFt - dyFt * dyFt));
-      const ang = Math.asin(Math.min(1, dyFt / rFt));
-      const cornerY = COURT_DIMS.CORNER_THREE_Y * sy;
-      ctx.beginPath();
-      if (isLeft) {
-        ctx.moveTo(0, cornerY);
-        ctx.lineTo((hxFt + dxFt) * sx, cornerY);
-        ctx.ellipse(hx, hy, rFt * sx, rFt * sy, 0, -ang, ang);
-        ctx.lineTo(0, height - cornerY);
-      } else {
-        ctx.moveTo(width, cornerY);
-        ctx.lineTo((hxFt - dxFt) * sx, cornerY);
-        ctx.ellipse(hx, hy, rFt * sx, rFt * sy, 0, Math.PI + ang, Math.PI - ang, true);
-        ctx.lineTo(width, height - cornerY);
-      }
-      ctx.stroke();
-    };
-    drawThree(true);
-    drawThree(false);
-
-    // Subtle baseline arena branding
-    ctx.fillStyle = 'rgba(255,250,240,0.42)';
-    ctx.font = `700 ${Math.round(sx * 1.4)}px "Barlow Condensed", sans-serif`;
-    ctx.save();
-    ctx.translate(sx * 1.8, height / 2);
-    ctx.rotate(-Math.PI / 2);
-    ctx.fillText(`${home.city.toUpperCase()} ${home.name.toUpperCase()}`, 0, 0);
-    ctx.restore();
-    ctx.save();
-    ctx.translate(width - sx * 1.8, height / 2);
-    ctx.rotate(Math.PI / 2);
-    ctx.fillText(home.arena.toUpperCase(), 0, 0);
-    ctx.restore();
+    paintTeamCourtCanvas(ctx, this.session.homeTeam, 0, 0, width, height, width, height);
 
     this.courtCache = off;
     this.cachedW = width;
@@ -4518,6 +4414,176 @@ export class CourtEngine {
     this.camY += (ty - this.camY) * alpha;
   }
 
+  get clockSec() {
+    return this.liveQuarterClock;
+  }
+
+  renderHudOverlay3D(ctx, cw, ch) {
+    const r3d = this.renderer3D;
+    if (!r3d) return;
+
+    // 1. Controlled player nameplate & stamina bar neatly beneath feet
+    const ctrl = this.getEntity(this.controlledId);
+    if (ctrl) {
+      const p = r3d.projectToScreen(ctrl.x, ctrl.y, 0.1, cw, ch);
+      if (p.visible) {
+        const name = ctrl.player?.name || ctrl.name || '';
+        const pct = clamp((ctrl.turbo ?? 100) / 100, 0, 1);
+        const bw = clamp(56 * p.scale, 42, 74);
+        const bh = 4.5;
+        ctx.save();
+        // Stamina bar
+        ctx.fillStyle = 'rgba(8, 12, 20, 0.82)';
+        ctx.fillRect(p.x - bw / 2, p.y + 12, bw, bh);
+        ctx.fillStyle = pct > 0.35 ? '#35c47a' : '#e35d56';
+        ctx.fillRect(p.x - bw / 2, p.y + 12, bw * pct, bh);
+        // Player surname pill
+        const shortName = name.split(' ').slice(-1)[0] || name;
+        ctx.font = `800 ${Math.round(clamp(12 * p.scale, 10, 16))}px "Barlow Condensed", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(0,0,0,0.88)';
+        ctx.strokeText(shortName, p.x, p.y + 19);
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillText(shortName, p.x, p.y + 19);
+        ctx.restore();
+      }
+    }
+
+    // 2. Shot timing / Free Throw meter projected directly next to 3D shooter!
+    if (this.shotMeter.active) {
+      const shooter = this.getEntity(this.shotMeter.playerId);
+      if (shooter) {
+        const p = r3d.projectToScreen(shooter.x, shooter.y, shooter.z + 4.8, cw, ch);
+        if (p.visible) {
+          const m = this.shotMeter;
+          const isFt = !!m.isFreeThrow;
+          const sc = clamp(p.scale, 0.85, 1.5);
+          const w = Math.round((isFt ? 16 : 13) * sc);
+          const h = Math.round((isFt ? 88 : 72) * sc);
+          const cx = p.x + Math.round((isFt ? 36 : 26) * sc);
+          const top = p.y - h * 0.55;
+          const highPressure = isFt && (m.intensity || 0) >= 70;
+
+          ctx.save();
+          ctx.fillStyle = 'rgba(10,12,16,0.92)';
+          ctx.strokeStyle = highPressure ? 'rgba(249,115,22,0.92)' : isFt ? 'rgba(229,163,67,0.88)' : 'rgba(255,250,240,0.62)';
+          ctx.lineWidth = isFt ? 2.2 : 1.7;
+          ctx.beginPath();
+          ctx.roundRect(cx, top, w, h, 4);
+          ctx.fill();
+          ctx.stroke();
+
+          if (isFt) {
+            ctx.fillStyle = highPressure ? '#f97316' : '#e5a343';
+            ctx.font = `800 ${Math.round(12 * sc)}px "Barlow Condensed", sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.fillText('FT', cx + w / 2, top - 6);
+          }
+
+          const gTop = top + h * (1 - m.greenEnd);
+          const gH = h * (m.greenEnd - m.greenStart);
+          ctx.fillStyle = '#35c47a';
+          ctx.fillRect(cx + 1.5, gTop, w - 3, gH);
+
+          if (isFt) {
+            const midY = top + h * (1 - (m.greenStart + m.greenEnd) / 2);
+            ctx.fillStyle = 'rgba(255,255,255,0.72)';
+            ctx.fillRect(cx + 1.5, midY - 0.8, w - 3, 1.6);
+          }
+
+          const curY = top + h * (1 - m.value);
+          ctx.fillStyle = (m.value >= m.greenStart && m.value <= m.greenEnd) ? '#9effc8' : '#f3f1ed';
+          ctx.fillRect(cx - 2.5, curY - 2.2, w + 5, 4.4);
+          ctx.restore();
+        }
+      }
+    }
+
+    // 3. NBA 2K-style Icon Passing badges projected cleanly above 3D teammates
+    if (this.iconPassMode && this.possession === this.userSide && this.ball.state === 'held') {
+      const map = this.getIconPassMap();
+      for (const item of map) {
+        const p = r3d.projectToScreen(item.entity.x, item.entity.y, item.entity.z + 7.4, cw, ch);
+        if (!p.visible) continue;
+        const br = clamp(16 * p.scale, 13, 24);
+        ctx.save();
+        ctx.fillStyle = 'rgba(10,12,16,0.92)';
+        ctx.strokeStyle = item.color;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, br, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = item.color;
+        ctx.font = `800 ${Math.round(br * 1.1)}px "Barlow Condensed", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(item.label, p.x, p.y + 0.5);
+        ctx.restore();
+      }
+    }
+
+    // 4. Floating event callouts (SWISH!, GREEN!, DEFLECTION!, FOUL!, etc.)
+    for (const f of this.floatTexts) {
+      const p = r3d.projectToScreen(f.x, f.y, 7.2, cw, ch);
+      if (!p.visible) continue;
+      const alpha = clamp(f.life / f.maxLife, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = `800 ${Math.round(clamp(20 * p.scale, 14, 30))}px "Barlow Condensed", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.strokeStyle = 'rgba(0,0,0,0.88)';
+      ctx.lineWidth = 4;
+      ctx.strokeText(f.text, p.x, p.y);
+      ctx.fillStyle = f.color;
+      ctx.fillText(f.text, p.x, p.y);
+      ctx.restore();
+    }
+
+    // 5. Screen-space Icon Pass pill & Center Banner
+    if (this.iconPassMode && this.possession === this.userSide && this.ball.state === 'held') {
+      ctx.save();
+      ctx.fillStyle = 'rgba(10,12,16,0.86)';
+      ctx.strokeStyle = '#e5a343';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(cw / 2 - 90, 14, 180, 30, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#e5a343';
+      ctx.font = '800 15px "Barlow Condensed", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('ICON PASS (A / B / X / Y)', cw / 2, 29);
+      ctx.restore();
+    }
+
+    if (this.banner.timer > 0) {
+      const alpha = Math.min(1, this.banner.timer * 1.6);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = 'rgba(10,12,16,0.82)';
+      ctx.fillRect(cw * 0.22, ch * 0.39, cw * 0.56, ch * 0.22);
+      ctx.strokeStyle = this.banner.color;
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(cw * 0.22, ch * 0.39, cw * 0.56, ch * 0.22);
+      ctx.fillStyle = this.banner.color;
+      ctx.font = `800 ${Math.round(clamp(cw * 0.045, 28, 60))}px "Barlow Condensed", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(this.banner.text, cw / 2, ch * 0.475);
+      if (this.banner.sub) {
+        ctx.fillStyle = '#f3f1ed';
+        ctx.font = `600 ${Math.round(clamp(cw * 0.015, 13, 22))}px "Inter", sans-serif`;
+        ctx.fillText(this.banner.sub, cw / 2, ch * 0.555);
+      }
+      ctx.restore();
+    }
+  }
+
   render() {
     const canvas = this.canvas;
     const ctx = this.ctx;
@@ -4536,6 +4602,15 @@ export class CourtEngine {
 
     const cw = canvas.width;
     const ch = canvas.height;
+
+    // === TRUE 3D ARENA RENDER PATH ===
+    if (this.renderMode === '3d' && this.renderer3D) {
+      ctx.clearRect(0, 0, cw, ch);
+      this.renderer3D.render(this);
+      this.renderHudOverlay3D(ctx, cw, ch);
+      return;
+    }
+
     const { sx, sy } = this.getCameraMetrics(cw, ch);
     const ps = Math.max(sx, sy) * 0.62 + Math.min(sx, sy) * 0.38;
     const worldW = Math.max(120, Math.round(L * sx));

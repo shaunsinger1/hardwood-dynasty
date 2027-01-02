@@ -3,7 +3,11 @@ import {
   Play, Pause, FastForward, Volume2, VolumeX, ArrowLeft, Zap, SlidersHorizontal, Gamepad2,
   BookOpen, CheckCircle2, Circle, GraduationCap, Camera, Flame, Timer, Flag, Video, X,
 } from 'lucide-react';
-import { CourtEngine, PLAY_NAMES, CAMERA_ANGLES, loadCameraConfig } from '../game/courtEngine.js';
+import {
+  CourtEngine, PLAY_NAMES, CAMERA_ANGLES, loadCameraConfig, loadRenderMode,
+} from '../game/courtEngine.js';
+import { CourtRenderer3D, isWebGLAvailable } from '../game/courtRenderer3D.js';
+import { getTeamCourtTheme } from '../game/teamCourtThemes.js';
 import {
   simPossession, simQuarter, simToEnd, finalizeSession,
   getSessionHeat, setSessionStance, callSessionTimeout, adjustHeatForSub,
@@ -15,6 +19,7 @@ import { calcGameScore } from '../game/analytics.js';
 import {
   TeamSwatch, ShotChart, ConfirmDialog, HeatMeterButton, RivalryHeatModal, PregameRefScoutingCard,
 } from './Shared.jsx';
+import { PlayerPortrait } from './PlayerPortrait.jsx';
 import { ControllerSettingsPanel } from './ControllerSettingsPanel.jsx';
 import { ControlsGuideModal } from './ControlsGuideModal.jsx';
 import DeflectionPracticeView from './DeflectionPracticeView.jsx';
@@ -97,10 +102,28 @@ export function LiveGameView({
   const [showTutorialPanel, setShowTutorialPanel] = useState(isTutorial);
   const [touchMode, setTouchMode] = useState(() => getTouchControlsMode());
   const [cameraCfg, setCameraCfg] = useState(() => loadCameraConfig());
+  const [webglOk, setWebglOk] = useState(() => isWebGLAvailable());
+  const [renderMode, setRenderMode] = useState(() => (isWebGLAvailable() ? loadRenderMode() : '2d'));
+  const isFreshTipoff = initialMode === 'play' && !isTutorial && session.quarter === 1 && session.homeScore === 0 && session.awayScore === 0 && (session.clock ?? 720) >= 718;
+  const [showBroadcastIntro, setShowBroadcastIntro] = useState(isFreshTipoff);
+  const [lowerThird, setLowerThird] = useState(null);
   const [, forceTick] = useState(0);
 
   const canvasRef = useRef(null);
+  const canvas3dRef = useRef(null);
   const engineRef = useRef(null);
+  const renderer3dRef = useRef(null);
+  const lastLowerThirdPbpRef = useRef('');
+  const broadcastIntroRef = useRef(isFreshTipoff);
+
+  const dismissBroadcastIntro = () => {
+    broadcastIntroRef.current = false;
+    setShowBroadcastIntro(false);
+    if (engineRef.current && engineRef.current.paused && !showPauseDrawer) {
+      engineRef.current.paused = false;
+      engineRef.current.emitHUD();
+    }
+  };
 
   const updateCameraCfg = (patch) => {
     setCameraCfg(prev => {
@@ -110,12 +133,49 @@ export function LiveGameView({
     });
   };
 
+  const handleToggleRenderMode = (nextMode) => {
+    if (nextMode === '3d' && !webglOk) return;
+    setRenderMode(nextMode);
+    engineRef.current?.setRenderMode(nextMode);
+  };
+
   // Sync audio flag
   useEffect(() => {
     sfx.enabled = soundOn;
   }, [soundOn]);
 
-  // Mount live 5v5 Canvas engine when mode === 'play'
+  // Trigger sleek non-blocking TV lower-third graphic on scoring bursts / 3PT / dunks
+  useEffect(() => {
+    if (mode !== 'play' || !hud.lastPbp || hud.lastPbp === lastLowerThirdPbpRef.current) return;
+    lastLowerThirdPbpRef.current = hud.lastPbp;
+    const txt = hud.lastPbp;
+    const isHighlight = /\b(3PT|dunk|slam|layup|jumper|floater|fadeaway|AND-1|swish|scores|drills|buries|hits)\b/i.test(txt);
+    if (!isHighlight) return;
+    // Match player from home or away box score
+    const allPlayers = [
+      ...(session.homeRoster || []).map(p => ({ p, team: session.homeTeam, side: 'home' })),
+      ...(session.awayRoster || []).map(p => ({ p, team: session.awayTeam, side: 'away' })),
+    ];
+    const match = allPlayers.find(({ p }) => p?.name && txt.includes(p.name));
+    if (!match) return;
+    const line = session.box?.[match.side]?.[match.p.id];
+    if (!line || (line.pts || 0) < 2) return;
+    setLowerThird({
+      player: match.p,
+      team: match.team,
+      pts: line.pts || 0,
+      reb: line.reb || 0,
+      ast: line.ast || 0,
+      fgm: line.fgm || 0,
+      fga: line.fga || 0,
+      isHot: (line.hotStreak || 0) >= 3,
+      tag: (line.hotStreak || 0) >= 3 ? 'ON FIRE' : (/\b3PT\b/i.test(txt) ? '3-POINTER' : 'BUCKET'),
+    });
+    const timer = setTimeout(() => setLowerThird(null), 3400);
+    return () => clearTimeout(timer);
+  }, [mode, hud.lastPbp, hud.homeScore, hud.awayScore, session]);
+
+  // Mount live 5v5 Canvas + Three.js 3D Arena engine when mode === 'play'
   useEffect(() => {
     if (mode !== 'play' || !canvasRef.current) return;
     session.interactiveChallengeSide = null;
@@ -129,22 +189,46 @@ export function LiveGameView({
       difficulty,
       onHUD: (next) => {
         setHud(next);
-        setShowPauseDrawer(next.paused);
+        if (!broadcastIntroRef.current) setShowPauseDrawer(next.paused);
       },
       onGameEnd: () => {
         setHud(h => ({ ...h, ended: true, homeScore: session.homeScore, awayScore: session.awayScore }));
       },
     });
+
+    // Attach true 3D WebGL Renderer underneath transparent 2D HUD overlay canvas
+    let r3d = null;
+    if (canvas3dRef.current && isWebGLAvailable()) {
+      try {
+        r3d = new CourtRenderer3D(canvas3dRef.current, session.homeTeam, session.awayTeam);
+        renderer3dRef.current = r3d;
+        eng.attachRenderer3D(r3d);
+        eng.setRenderMode(renderMode);
+      } catch (err) {
+        console.warn('3D WebGL unavailable, falling back to 2D Classic:', err);
+        setWebglOk(false);
+        setRenderMode('2d');
+        eng.setRenderMode('2d');
+      }
+    } else {
+      eng.setRenderMode('2d');
+    }
+
     if (isTutorial) {
       eng.onTutorialEvent = (evt) => {
         setTutDone(prev => (prev[evt] ? prev : { ...prev, [evt]: true }));
       };
     }
     engineRef.current = eng;
+    if (broadcastIntroRef.current) eng.paused = true;
     eng.start();
     return () => {
       eng.destroy();
       engineRef.current = null;
+      if (r3d) {
+        r3d.dispose();
+        renderer3dRef.current = null;
+      }
     };
   }, [mode, session, userSide, quarterMinutes, difficulty, isTutorial]);
 
@@ -358,6 +442,7 @@ export function LiveGameView({
   // 3) During active live game / simcast, Back opens the Pause Menu instead of quitting
   // 4) On Postgame Recap, Back saves & returns cleanly
   useBackHandler(Boolean(activeChallenge), () => { handleResolveChallenge(false); return true; }, 440);
+  useBackHandler(showBroadcastIntro, () => { dismissBroadcastIntro(); return true; }, 435);
   useBackHandler(showControllerSetup, () => { setShowControllerSetup(false); return true; }, 430);
   useBackHandler(showPauseDrawer && !hud.ended, () => {
     if (mode === 'play' && engineRef.current) engineRef.current.togglePause();
@@ -485,7 +570,173 @@ export function LiveGameView({
       {mode === 'play' && !hud.ended && (
         <>
           <div className="court-stage" style={{ position: 'relative' }}>
-            <canvas ref={canvasRef} width={1128} height={600} className="court-canvas" />
+            <canvas
+              ref={canvas3dRef}
+              className="court-canvas"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                display: renderMode === '3d' && webglOk ? 'block' : 'none',
+                pointerEvents: 'none',
+                zIndex: 1,
+              }}
+            />
+            <canvas
+              ref={canvasRef}
+              width={1128}
+              height={600}
+              className="court-canvas"
+              style={{
+                position: 'relative',
+                zIndex: 2,
+                background: 'transparent',
+              }}
+            />
+            {/* Option 3: Sleek Non-Blocking Live Broadcast Lower-Third Scorer Graphic */}
+            {lowerThird && !hud.paused && !showBroadcastIntro && (
+              <div
+                style={{
+                  position: 'absolute',
+                  bottom: 12,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  zIndex: 16,
+                  pointerEvents: 'none',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  background: 'rgba(10, 14, 24, 0.90)',
+                  backdropFilter: 'blur(8px)',
+                  border: `1.5px solid ${lowerThird.team?.secondary || '#e5a343'}`,
+                  borderLeft: `5px solid ${lowerThird.team?.primary || '#1e4e8c'}`,
+                  borderRadius: 10,
+                  padding: '6px 12px 6px 8px',
+                  boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
+                  maxWidth: '90%',
+                }}
+              >
+                <PlayerPortrait player={lowerThird.player} team={lowerThird.team} size={42} showNumber={false} rounded={8} />
+                <div>
+                  <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+                    <span style={{ fontWeight: 800, fontSize: 13.5, color: '#fff', letterSpacing: 0.2 }}>
+                      {lowerThird.player.name}
+                    </span>
+                    <span className="font-mono" style={{ fontSize: 11, color: lowerThird.team?.secondary || '#fbbf24', fontWeight: 700 }}>
+                      #{lowerThird.player.jersey ?? 0} {lowerThird.team?.abbr}
+                    </span>
+                    <span
+                      className={`tag ${lowerThird.isHot ? 'tag-loss' : 'tag-gold'}`}
+                      style={{ fontSize: 9.5, padding: '1px 5px', fontWeight: 800 }}
+                    >
+                      {lowerThird.tag}
+                    </span>
+                  </div>
+                  <div className="font-mono" style={{ fontSize: 11.5, color: '#cbd5e1', marginTop: 2 }}>
+                    <strong style={{ color: '#fbbf24' }}>{lowerThird.pts} PTS</strong> · {lowerThird.reb} REB · {lowerThird.ast} AST · {lowerThird.fgm}-{lowerThird.fga} FG
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Option 3: Pre-Game TV Broadcast Starting 5 Matchup Intro Card */}
+            {showBroadcastIntro && (
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  zIndex: 24,
+                  background: 'radial-gradient(circle at 50% 35%, rgba(12,18,32,0.72), rgba(7,10,18,0.88))',
+                  backdropFilter: 'blur(4px)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: 12,
+                }}
+              >
+                <div
+                  style={{
+                    width: 'min(760px, 96%)',
+                    maxHeight: '94%',
+                    overflowY: 'auto',
+                    background: 'rgba(13, 18, 30, 0.94)',
+                    border: `1.5px solid ${home.secondary || '#e5a343'}88`,
+                    borderRadius: 14,
+                    padding: '12px 14px',
+                    boxShadow: '0 20px 50px rgba(0,0,0,0.75)',
+                  }}
+                >
+                  <div className="row-between" style={{ marginBottom: 8, flexWrap: 'wrap', gap: 6 }}>
+                    <div>
+                      <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1.4, color: 'var(--accent-gold)', textTransform: 'uppercase' }}>
+                        LIVE BROADCAST · {getTeamCourtTheme(home).arenaTag}
+                      </div>
+                      <div className="font-display" style={{ fontSize: 20, fontWeight: 800, letterSpacing: 0.5 }}>
+                        {away.city} {away.name} <span className="text-muted">@</span> {home.city} {home.name}
+                      </div>
+                    </div>
+                    <div className="row" style={{ gap: 6 }}>
+                      {session.crew?.chief && (
+                        <span className="tag tag-muted" style={{ fontSize: 10.5 }}>
+                          Crew Chief: {session.crew.chief.name}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        style={{ padding: '7px 14px', fontSize: 13, fontWeight: 800 }}
+                        onClick={dismissBroadcastIntro}
+                      >
+                        <Play size={13} /> TIP OFF
+                      </button>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 }}>
+                    {[
+                      { label: 'AWAY STARTING 5', team: away, roster: session.awayRoster || [], ids: session.onCourt.away },
+                      { label: 'HOME STARTING 5', team: home, roster: session.homeRoster || [], ids: session.onCourt.home },
+                    ].map(({ label, team, roster, ids }) => {
+                      const starters = (ids || []).map(id => roster.find(p => p.id === id)).filter(Boolean);
+                      return (
+                        <div
+                          key={label}
+                          style={{
+                            background: 'rgba(20, 27, 42, 0.78)',
+                            borderRadius: 10,
+                            padding: '8px 10px',
+                            borderTop: `3px solid ${team.primary}`,
+                          }}
+                        >
+                          <div className="row-between" style={{ marginBottom: 6 }}>
+                            <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: 0.8, color: 'var(--text-secondary)' }}>
+                              {label}
+                            </span>
+                            <span className="font-mono" style={{ fontSize: 11, fontWeight: 700, color: team.secondary || '#fbbf24' }}>
+                              {team.abbr}
+                            </span>
+                          </div>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 5 }}>
+                            {starters.map(p => (
+                              <div key={p.id} style={{ textAlign: 'center' }}>
+                                <div style={{ display: 'flex', justifyContent: 'center' }}>
+                                  <PlayerPortrait player={p} team={team} size={46} showOvr rounded={8} />
+                                </div>
+                                <div style={{ fontSize: 10, fontWeight: 700, marginTop: 3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                  {p.name.split(' ').slice(-1)[0]}
+                                </div>
+                                <div style={{ fontSize: 9.5, color: 'var(--text-muted)' }}>{p.pos}</div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
             {isTutorial && showTutorialPanel && (
               <div
                 style={{
@@ -791,11 +1042,11 @@ export function LiveGameView({
                   {HEAT_STANCES.find(s => s.id === myStance)?.desc}
                 </div>
               </div>
-              {/* Camera Angle & Zoom Controls (live preview behind drawer!) */}
+              {/* Camera Angle, 3D Visuals & Zoom Controls (live preview behind drawer!) */}
               <div style={{ padding: '10px 12px', borderRadius: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border-subtle)' }} className="stack-sm">
                 <div className="row-between">
                   <div className="row" style={{ gap: 6, fontWeight: 700, fontSize: 13 }}>
-                    <Camera size={14} className="text-gold" /> Camera Angle &amp; Zoom
+                    <Camera size={14} className="text-gold" /> Camera &amp; 3D Visuals
                   </div>
                   <button
                     type="button"
@@ -806,13 +1057,36 @@ export function LiveGameView({
                     Reset
                   </button>
                 </div>
+                {/* 3D Arena vs 2D Classic Toggle */}
+                <div className="row-between" style={{ gap: 8 }}>
+                  <span style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>Court Graphics</span>
+                  <div className="seg-tabs" style={{ width: 'auto' }}>
+                    <button
+                      type="button"
+                      disabled={!webglOk}
+                      className={`seg-tab ${renderMode === '3d' && webglOk ? 'active' : ''}`}
+                      style={{ fontSize: 11.5, padding: '4px 10px' }}
+                      onClick={() => handleToggleRenderMode('3d')}
+                    >
+                      3D Arena
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-tab ${renderMode === '2d' || !webglOk ? 'active' : ''}`}
+                      style={{ fontSize: 11.5, padding: '4px 10px' }}
+                      onClick={() => handleToggleRenderMode('2d')}
+                    >
+                      2D Classic
+                    </button>
+                  </div>
+                </div>
                 <div className="seg-tabs" style={{ width: '100%' }}>
                   {CAMERA_ANGLES.map(cam => (
                     <button
                       key={cam.id}
                       type="button"
                       className={`seg-tab ${cameraCfg.angle === cam.id ? 'active' : ''}`}
-                      style={{ flex: 1, fontSize: 12, padding: '6px 8px' }}
+                      style={{ flex: 1, fontSize: 11.5, padding: '6px 6px' }}
                       onClick={() => updateCameraCfg({ angle: cam.id })}
                     >
                       {cam.label}
@@ -821,10 +1095,12 @@ export function LiveGameView({
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                   {cameraCfg.angle === '2k'
-                    ? '2K Cam: Behind-the-offense vertical view with auto-flip & camera-relative sticks.'
-                    : cameraCfg.angle === 'full'
-                      ? 'Full Court: Entire 94×50 court visible from baseline to baseline.'
-                      : 'Broadcast: Sideline TV view tracking the ball across the court.'}
+                    ? '2K Cam: True behind-the-offense view looking through transparent glass with auto-flip & camera-relative sticks.'
+                    : cameraCfg.angle === 'courtside'
+                      ? 'Courtside: Dramatic low press-row TV perspective right on the wood.'
+                      : cameraCfg.angle === 'full'
+                        ? 'Full Court: Entire 94×50 court visible from baseline to baseline.'
+                        : 'Broadcast: Elevated NBA TV sideline view tracking the ball across the court.'}
                 </div>
                 <div style={{ marginTop: 2 }}>
                   <div className="row-between" style={{ fontSize: 12, marginBottom: 4 }}>
