@@ -44,12 +44,21 @@ export function GameplanView({ league, onUpdateGameplan }) {
               <div><span className="eyebrow">BUY-IN</span><div className="font-display" style={{ fontSize: 24, fontWeight: 800 }}>{Math.round(culture.coachStickiness * 100)}%</div></div>
             </div>
           </div>
-          <button
-            className={`btn ${gp.adaptiveAI ? 'btn-win' : ''}`}
-            onClick={() => onUpdateGameplan({ adaptiveAI: !gp.adaptiveAI })}
-          >
-            <Zap size={14} /> Adaptive In-Game AI: {gp.adaptiveAI ? 'ON' : 'OFF'}
-          </button>
+          <div className="row-wrap" style={{ gap: 8 }}>
+            <button
+              className={`btn ${gp.forceWeakHand ? 'btn-primary' : ''}`}
+              title="Shade ball-handlers & drivers onto their weaker off-hand (strong against one-handed scorers, neutral vs ambidextrous stars)"
+              onClick={() => onUpdateGameplan({ forceWeakHand: !gp.forceWeakHand })}
+            >
+              <Shield size={14} /> Force Weak Hand: {gp.forceWeakHand ? 'ON' : 'OFF'}
+            </button>
+            <button
+              className={`btn ${gp.adaptiveAI ? 'btn-win' : ''}`}
+              onClick={() => onUpdateGameplan({ adaptiveAI: !gp.adaptiveAI })}
+            >
+              <Zap size={14} /> Adaptive In-Game AI: {gp.adaptiveAI ? 'ON' : 'OFF'}
+            </button>
+          </div>
         </div>
         <div className="text-muted" style={{ fontSize: 11.5 }}>
           Roster Basketball IQ &amp; Coachability govern how fast your team masters new schemes ({Math.round(culture.schemeLearningRate * 100)}% learning speed) and how strongly coaching sticks.

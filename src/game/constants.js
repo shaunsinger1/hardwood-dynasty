@@ -29,6 +29,7 @@ export const DEFAULT_GAMEPLAN = {
   transitionPush: 55, // 0..100
   benchDepth: 55,     // 0..100 (tight playoff rotation -> deep 10-man)
   adaptiveAI: true,   // Automatically adjusts against opponent trends
+  forceWeakHand: false, // Shade scorers onto their off-hand (beats one-handed players)
   offScheme: 'Five-Out Motion',
   defScheme: 'Switch & Help',
 };

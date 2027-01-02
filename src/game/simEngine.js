@@ -22,6 +22,7 @@ import {
   generateInjuryEvent, applyInjuryToPlayer, tickPlayerInjury, checkAndApplySimInjury,
   getPlayerInjuryAttrPenalties,
 } from './injuryEngine.js';
+import { computeSimLimbMatchup } from './limbBiomechanics.js';
 
 function emptyGameLine(player) {
   return {
@@ -776,9 +777,10 @@ export function simPossession(session) {
   const handlerSkill = (handler.attrs.handle * 0.56 + handler.attrs.pass * 0.44) / 100;
   const avgSteal = defPlayers.reduce((s, d) => s + d.attrs.steal * 0.7 + (d.tendencies?.gambleSteal ?? 45) * 0.3, 0) / defPlayers.length / 100;
   const handlerMods = session.pMods?.[handler.id];
+  const handlerLimbMatchup = computeSimLimbMatchup(handler, defender, defGP, 'perim');
   const tovProb = clamp(
-    0.116 + (teamDefPress - 0.55) * 0.045 + (offMove - 0.55) * 0.012 + (avgSteal - 0.58) * 0.055 - (handlerSkill - 0.70) * 0.095 + (hasBadge(handler, 'Floor General') ? -0.012 : 0) + (handlerMods?.chemTovMod || 0),
-    0.065, 0.21
+    0.116 + (teamDefPress - 0.55) * 0.045 + (offMove - 0.55) * 0.012 + (avgSteal - 0.58) * 0.055 - (handlerSkill - 0.70) * 0.095 + (hasBadge(handler, 'Floor General') ? -0.012 : 0) + (handlerMods?.chemTovMod || 0) + handlerLimbMatchup.tovMod,
+    0.065, 0.22
   );
 
   if (Math.random() < tovProb) {
@@ -1140,7 +1142,8 @@ export function simPossession(session) {
   }
   const chipShootMod = getChippinessShootMod(shooter, getSessionHeat(session), defStanceId);
   const stanceDefPenalty = -(defStance.defMod || 0) + (offStance.shootPoise || 0);
-  makeProb = clamp(makeProb + fatigueMod + streakMod + formEffMod + clutchMod + personalityEffMod + assistMod + chipShootMod + stanceDefPenalty, isThree ? 0.12 : 0.26, isThree ? 0.475 : 0.79);
+  const shootLimbMatchup = computeSimLimbMatchup(shooter, defender, defGP, isRim ? 'rim' : zone);
+  makeProb = clamp(makeProb + fatigueMod + streakMod + formEffMod + clutchMod + personalityEffMod + assistMod + chipShootMod + stanceDefPenalty + shootLimbMatchup.shootMod, isThree ? 0.12 : 0.26, isThree ? 0.475 : 0.79);
 
   // Shooting / Blocking / Hard vs Touch / Flagrant foul check (first decide true foul, then roll ref accuracy/bias!)
   const foulBase = isThree ? 0.018 : zone === 'mid' ? 0.062 : zone === 'paint' ? 0.140 : 0.195;

@@ -6,6 +6,7 @@ import { generatePersonality, generateInitialRevealedTraits, computeTeamCulture 
 import { generateRefereePool, REF_COUNT } from './refereeEngine.js';
 import { ensureLeagueRivalries } from './heatRivalryEngine.js';
 import { ensurePlayerInjuryData, ensureLeagueInjuryData } from './injuryEngine.js';
+import { ensurePlayerLimbs } from './limbBiomechanics.js';
 import { DEFAULT_INJURY_FREQUENCY } from './injuryConfig.js';
 
 const FIRST_NAMES = [
@@ -429,6 +430,7 @@ export function generatePlayer({
   player.revealedTraits = generateInitialRevealedTraits(player, seasonYear);
   player.personalityEvents = [];
   ensurePlayerInjuryData(player);
+  ensurePlayerLimbs(player);
 
   return player;
 }

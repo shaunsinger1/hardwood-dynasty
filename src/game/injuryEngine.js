@@ -716,12 +716,19 @@ export function generateInjuryEvent({
     ? randIntInclusive(tier.permanentAttrDrop[0], tier.permanentAttrDrop[1])
     : 0;
 
+  const limbSide = (part === 'ankle' || part === 'knee' || part === 'hand_wrist' || part === 'shoulder')
+    ? (Math.random() < 0.5 ? 'left' : 'right')
+    : null;
+  const sidePrefix = limbSide ? (limbSide === 'left' ? 'Left ' : 'Right ') : '';
+  const labeledType = limbSide && !/\b(left|right)\b/i.test(spec.name) ? `${sidePrefix}${spec.name}` : spec.name;
+
   return {
     id: `inj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     catalogId: spec.id,
-    type: spec.name, // backwards-compatible field used by existing UI badges/tables
+    type: labeledType, // backwards-compatible field used by existing UI badges/tables
+    side: limbSide,
     bodyPart: part,
-    bodyPartLabel: BODY_PARTS[part]?.label || part,
+    bodyPartLabel: `${sidePrefix}${BODY_PARTS[part]?.label || part}`,
     severity,
     severityLabel: tier.label,
     commonality: spec.commonality,

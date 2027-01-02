@@ -32,6 +32,15 @@ import {
   computePlayerReactionDelay,
   predictLooseBallSpot,
 } from './ballPhysics.js';
+import {
+  ensurePlayerLimbs,
+  getEffectiveLimbs,
+  evaluateDribbleProtection,
+  evaluateRimFinishBiomech,
+  evaluatePassLimbAngle,
+  evaluateDriveAndFootwork,
+  evaluateDefensiveContestBiomech,
+} from './limbBiomechanics.js';
 
 const L = COURT_DIMS.LENGTH; // 94 ft
 const W = COURT_DIMS.WIDTH;  // 50 ft
@@ -416,7 +425,12 @@ export class CourtEngine {
           actionTimer: 0,
           dribbleMoveDur,
           dribbleHeightFactor,
-          dribbleHand: 'right',
+          dribbleHand: ensurePlayerLimbs(p).dominantHand,
+          pivotFoot: ensurePlayerLimbs(p).dominantHand === 'right' ? 'left' : 'right',
+          activeShootHand: ensurePlayerLimbs(p).dominantHand,
+          activeTakeoffLeg: ensurePlayerLimbs(p).jumpFoot,
+          activePushLeg: ensurePlayerLimbs(p).jumpFoot,
+          handProtected: true,
           runPhase: 0,
           anim: null,
           aiTargetX: L / 2,
@@ -1408,15 +1422,52 @@ export class CourtEngine {
     const dkBonus = (shooter.driveKickBoostTimer || 0) > 0 ? 0.065 : 0;
     shooter.driveKickBoostTimer = 0;
 
-    const fatigueMod = line ? (line.stamina - 85) * 0.0014 : 0;
-    const contestPen = contest * 0.21 * contestResist;
-    let finalProb = clamp(baseProb + typeBonus + spaceBonus + dkBonus + timingMod + userBoost + fatigueMod - contestPen + (guaranteedBoost ? 0.18 : 0), 0.05, guaranteedBoost && contest < 0.7 ? 0.96 : 0.94);
-
-    // Check close-range block (hooks & floaters are harder to block)
     const defList = this.getTeamEntities(shooter.side === 'home' ? 'away' : 'home');
+    const shooterLimbs = getEffectiveLimbs(shooter.player);
+
+    // 4-Limb Biomechanics: inside vs. outside finishing hand, takeoff leg & step-back footwork!
+    let limbFinishMod = 0;
+    let limbBlockMult = 1.0;
+    let rimBio = null;
+    if (!isThree && d < 14) {
+      rimBio = evaluateRimFinishBiomech(shooter, hx, hy, defList);
+      shooter.activeShootHand = rimBio.finishHand;
+      shooter.activeTakeoffLeg = rimBio.takeoffLeg;
+      limbFinishMod += rimBio.finishBonus;
+      limbBlockMult = rimBio.blockRiskMult;
+      if (shooter.vz > 0) shooter.vz *= rimBio.vertScale;
+      if (rimBio.isShielded && rimBio.finishHand !== shooterLimbs.dominantHand && Math.random() < 0.55) {
+        this.addFloat(shooter.x, shooter.y - 2.6, `${rimBio.finishHand.toUpperCase()} HAND!`, '#38bdf8', 0.9);
+      }
+    } else {
+      shooter.activeShootHand = shooterLimbs.dominantHand;
+      shooter.activeTakeoffLeg = shooterLimbs.jumpFoot;
+      const isStepBack = shotType === 'fadeaway' || (Math.hypot(shooter.vx || 0, shooter.vy || 0) > 4.5);
+      const footBio = evaluateDriveAndFootwork(shooter, shooter.vx || 0, shooter.vy || 0, isStepBack);
+      limbFinishMod += footBio.stepBackShootMod;
+      // Dominant shooting hand injury/wear drag on jumpers
+      const domPen = shooterLimbs.dominantHand === 'left' ? shooterLimbs.leftHandPenalty : shooterLimbs.rightHandPenalty;
+      if (domPen > 0) limbFinishMod -= domPen * 0.0022;
+    }
+
+    // Check closest contesting defender's high-hand positioning against shooter's release hand
+    let contestDef = null;
+    let contestDefD = 9.0;
+    for (const df of defList) {
+      const dd = dist(shooter.x, shooter.y, df.x, df.y);
+      if (dd < contestDefD) { contestDefD = dd; contestDef = df; }
+    }
+    const defContestBio = evaluateDefensiveContestBiomech(contestDef, shooter, shooter.activeShootHand);
+    if (contestDef) contestDef.activeContestHand = defContestBio.contestHand;
+
+    const fatigueMod = line ? (line.stamina - 85) * 0.0014 : 0;
+    const contestPen = contest * 0.21 * contestResist * defContestBio.contestMult;
+    let finalProb = clamp(baseProb + typeBonus + spaceBonus + dkBonus + limbFinishMod + timingMod + userBoost + fatigueMod - contestPen + (guaranteedBoost ? 0.18 : 0), 0.05, guaranteedBoost && contest < 0.7 ? 0.96 : 0.94);
+
+    // Check close-range block (hooks, floaters & shielded outside-hand layups are harder to block; exposed inside hand spikes block odds!)
     let blockedBy = null;
     if (!isThree && d < 14 && shotType !== 'floater') {
-      const blkMult = shotType === 'post_hook' ? 0.55 : 1.0;
+      const blkMult = (shotType === 'post_hook' ? 0.55 : 1.0) * limbBlockMult;
       for (const def of defList) {
         if (dist(shooter.x, shooter.y, def.x, def.y) < 3.4 && def.z > 0.7) {
           if (Math.random() < (0.24 + (def.player.attrs.block / 100) * 0.22) * blkMult) {
@@ -1880,11 +1931,19 @@ export class CourtEngine {
     const hx = atkR ? COURT_DIMS.HOOP_X_RIGHT : COURT_DIMS.HOOP_X_LEFT;
     const fromPaint = dist(from.x, from.y, hx, COURT_DIMS.HOOP_Y) < 16.5;
     const toPerim = isThreePointSpot(to.x, to.y, atkR) || dist(to.x, to.y, hx, COURT_DIMS.HOOP_Y) >= 18.5;
+    const opps = this.getTeamEntities(from.side === 'home' ? 'away' : 'home');
+    const passBio = isInbound
+      ? { passHand: from.dribbleHand || 'right', deflectRiskMult: 1.0, speedMult: 1.0 }
+      : evaluatePassLimbAngle(from, to, opps);
+    from.activePassHand = passBio.passHand;
     this.ball.state = 'pass';
     this.ball.holderId = null;
     this.ball.passFromId = from.id;
     this.ball.passTargetId = to.id;
     this.ball.passDist = dist(from.x, from.y, to.x, to.y);
+    this.ball.passHand = passBio.passHand;
+    this.ball.passDeflectMult = passBio.deflectRiskMult;
+    this.ball.passSpeedMult = passBio.speedMult;
     this.ball.isDriveAndKick = !isInbound && fromPaint && toPerim;
     this.ball.isInboundPass = !!isInbound;
     this.lastPasserId = from.id;
@@ -1939,13 +1998,18 @@ export class CourtEngine {
       const dur = e.dribbleMoveDur || 0.28;
       e.anim = { type: pMove === 'post_spin' ? 'spin' : pMove === 'drop_step' ? 'crossover' : 'behind_back', timer: dur, duration: dur, fromHand: e.dribbleHand || 'right', dir: latDir };
 
+      const footBio = evaluateDriveAndFootwork(e, atkRight ? 1 : -1, latDir, false);
+      e.activePushLeg = footBio.pushLeg;
       if (pMove === 'drop_step') {
-        e.vx += (atkRight ? 1 : -1) * 14;
-        e.vy += latDir * 9;
-        this.addFloat(e.x, e.y - 2.2, 'DROP STEP!', '#e5a343', 0.9);
+        // Drop-stepping off the pivot foot into the lane switches ball to outside protected hand!
+        e.dribbleHand = (atkRight ? latDir < 0 : latDir > 0) ? 'left' : 'right';
+        e.vx += (atkRight ? 1 : -1) * 14 * footBio.speedMult;
+        e.vy += latDir * 9 * footBio.speedMult;
+        this.addFloat(e.x, e.y - 2.2, `DROP STEP (${e.dribbleHand.toUpperCase()})!`, '#e5a343', 0.9);
       } else if (pMove === 'post_spin') {
-        e.vx += (atkRight ? 1 : -1) * 15;
-        e.vy += latDir * 11;
+        e.dribbleHand = e.dribbleHand === 'left' ? 'right' : 'left';
+        e.vx += (atkRight ? 1 : -1) * 15 * footBio.speedMult;
+        e.vy += latDir * 11 * footBio.speedMult;
         this.addFloat(e.x, e.y - 2.2, 'POST SPIN!', '#4ea5d9', 0.9);
       } else {
         // Shimmy / pump fake baits defender into jumping!
@@ -1977,8 +2041,13 @@ export class CourtEngine {
     const latDir = e.dribbleHand === 'left' ? -1 : 1;
     e.anim = { type: move, timer: dur, duration: dur, fromHand, dir: latDir };
 
-    // Burst speed scales with handle & tighter dribble (smaller/higher-handle guards burst quicker)
-    const burst = 11.5 + (1 - clamp((e.dribbleHeightFactor || 1) - 0.7, 0, 0.8)) * 5.5;
+    // Burst speed scales with handle, tighter dribble, push-off leg & new dribble hand rating!
+    const crossFoot = evaluateDriveAndFootwork(e, atkRight ? 1 : -1, latDir, false);
+    const crossLimbs = getEffectiveLimbs(e.player);
+    const newHandSkill = e.dribbleHand === 'left' ? crossLimbs.leftHand : crossLimbs.rightHand;
+    e.activePushLeg = crossFoot.pushLeg;
+    const handBurstScale = clamp(0.88 + ((newHandSkill - 60) / 39) * 0.20, 0.84, 1.10);
+    const burst = (11.5 + (1 - clamp((e.dribbleHeightFactor || 1) - 0.7, 0, 0.8)) * 5.5) * crossFoot.speedMult * handBurstScale;
     if (move === 'behind_back') {
       e.vx += (atkRight ? 1 : -1) * (burst * 0.75);
       e.vy += latDir * (burst * 1.05);
@@ -1990,7 +2059,7 @@ export class CourtEngine {
       e.vy += latDir * (burst * 0.95);
     }
 
-    // Shake nearby defender briefly (tighter, faster dribbles break ankles more reliably)
+    // Shake nearby defender briefly (switching to shielded hand away from defender gives extra separation!)
     const opps = this.getTeamEntities(e.side === 'home' ? 'away' : 'home');
     const eLine = this.session.box[e.side]?.[e.id];
     if (eLine) eLine.drives = (eLine.drives || 0) + 1;
@@ -1998,10 +2067,12 @@ export class CourtEngine {
       if (dist(e.x, e.y, d.x, d.y) < 4.8) {
         const dLine = this.session.box[d.side]?.[d.id];
         if (dLine) dLine.poaMatchups = (dLine.poaMatchups || 0) + 1;
+        const protAfter = evaluateDribbleProtection(e, d, W);
+        const shieldEdge = protAfter.shielded ? 0.08 : protAfter.exposed ? -0.08 : 0;
         const tightenBonus = (1.1 - (e.dribbleHeightFactor || 1)) * 0.16;
         const offEdge = (e.player.attrs.handle * 0.55 + (e.player.attrs.firstStep ?? e.player.attrs.speed) * 0.45);
         const defEdge = ((d.player.attrs.poaD ?? d.player.attrs.perimD) * 0.45 + (d.player.attrs.lateral ?? d.player.attrs.speed) * 0.30 + (d.player.attrs.defDiscipline ?? d.player.attrs.defIQ) * 0.25);
-        const stunChance = clamp(0.32 + (offEdge - defEdge) * 0.0085 + tightenBonus, 0.08, 0.72);
+        const stunChance = clamp(0.32 + (offEdge - defEdge) * 0.0085 + tightenBonus + shieldEdge, 0.08, 0.76);
         if (Math.random() < stunChance) {
           d.stunTimer = 0.55;
           if (eLine) eLine.blowBys = (eLine.blowBys || 0) + 1;
@@ -2069,10 +2140,12 @@ export class CourtEngine {
       ? (holder.player.attrs.handle < 72 ? 1.32 : 0.78)
       : 1.0;
 
+    // 4-Limb Dribble Protection: is the active dribble hand exposed to the defender or shielded by the body?
+    const dribbleProt = evaluateDribbleProtection(holder, e, W);
     const baseChance = 0.22 + (e.player.attrs.steal - holder.player.attrs.handle) * 0.0085;
     const angleMult = goodAngle ? 1.0 : 0.55;
     const behindMult = behindHandler ? 0.65 : 1.08;
-    const chance = clamp(baseChance * dhf * midMoveExposure * angleMult * behindMult, 0.07, 0.64);
+    const chance = clamp(baseChance * dhf * midMoveExposure * angleMult * behindMult * dribbleProt.stealRiskMult, 0.06, 0.72);
 
     if (Math.random() < chance) {
       // Realistic steal outcome: 35% clean pick-pocket, 65% physics poke loose into scramble!
@@ -2094,9 +2167,9 @@ export class CourtEngine {
         this.backcourtTimer = 8.0;
         this.crossedHalfcourt = atkR ? e.x > L / 2 + 1.2 : e.x < L / 2 - 1.2;
         this.postBackTimer = 0;
-        this.addFloat(e.x, e.y - 2.2, 'STEAL!', '#35c47a', 1.15);
+        this.addFloat(e.x, e.y - 2.2, dribbleProt.exposed ? 'EXPOSED HAND STEAL!' : 'STEAL!', '#35c47a', 1.15);
         sfx.crowdCheer(0.4);
-        this.logPlay(e.side, `${e.player.name} picks ${holder.player.lastName}'s pocket!`, 'steal');
+        this.logPlay(e.side, `${e.player.name} picks ${holder.player.lastName}'s ${dribbleProt.hand} hand pocket!`, 'steal');
         this.pickBestControlled();
       } else {
         // Physics-based swipe/poke using dribble momentum, hit angle, and defender hand swing speed!
@@ -2133,13 +2206,14 @@ export class CourtEngine {
         holder.stunTimer = 0.38;
         const sLine = this.session.box[e.side]?.[e.id];
         if (sLine) sLine.deflections = (sLine.deflections || 0) + 1;
-        this.addFloat(holder.x, holder.y - 2.2, contactType === 'light_fingertip' ? 'TIPPED LOOSE!' : 'POKE LOOSE!', '#e5a343', 1.1);
+        this.addFloat(holder.x, holder.y - 2.2, dribbleProt.exposed ? 'EXPOSED POKE!' : (contactType === 'light_fingertip' ? 'TIPPED LOOSE!' : 'POKE LOOSE!'), '#e5a343', 1.1);
         sfx.dribble();
       }
     } else {
-      // Reach-in / Take / Clear Path foul check
+      // Reach-in / Take / Clear Path foul check (reaching across a shielded body spikes reach-in foul odds!)
       const disc = e.player.attrs.defDiscipline ?? e.player.attrs.defIQ ?? 60;
-      const foulChance = clamp(0.18 + (behindHandler ? 0.18 : 0) + (holder.player.attrs.handle - e.player.attrs.steal) * 0.004 - (disc - 60) * 0.002, 0.10, 0.45);
+      const baseFoul = 0.18 + (behindHandler ? 0.18 : 0) + (holder.player.attrs.handle - e.player.attrs.steal) * 0.004 - (disc - 60) * 0.002;
+      const foulChance = clamp(baseFoul * dribbleProt.reachFoulMult, 0.09, 0.56);
       if (Math.random() < foulChance) {
         const atkR = this.attackRight(holder.side);
         const oppList = this.getTeamEntities(e.side);
@@ -3492,6 +3566,31 @@ export class CourtEngine {
 
     const nx = rawLen > 1 ? ix / rawLen : ix;
     const ny = rawLen > 1 ? iy / rawLen : iy;
+
+    // 4-Limb Footwork & Dribble Hand Speed Geometry:
+    // Driving right pushes off Left Leg; driving left pushes off Right Leg; weak off-hand slows full-pace drives!
+    if (rawLen > 0.08) {
+      const footBio = evaluateDriveAndFootwork(e, nx, ny, false);
+      e.activePushLeg = footBio.pushLeg;
+      maxSpd *= footBio.speedMult;
+    }
+    if (hasBall) {
+      const opps = this.getTeamEntities(e.side === 'home' ? 'away' : 'home');
+      let nearestDef = null;
+      let bestDefD = 8.0;
+      for (const df of opps) {
+        const dd = dist(e.x, e.y, df.x, df.y);
+        if (dd < bestDefD) { bestDefD = dd; nearestDef = df; }
+      }
+      const prot = evaluateDribbleProtection(e, nearestDef, W);
+      e.handProtected = !prot.exposed;
+      e.handExposed = prot.exposed;
+      maxSpd *= prot.speedMult;
+    } else {
+      e.handProtected = true;
+      e.handExposed = false;
+    }
+
     const tx = rawLen > 0.05 ? nx * maxSpd : 0;
     const ty = rawLen > 0.05 ? ny * maxSpd : 0;
     e.vx += (tx - e.vx) * Math.min(1, accel * dt);
@@ -3872,21 +3971,22 @@ export class CourtEngine {
       }
       const dx = to.x - b.x, dy = to.y - b.y;
       const d = Math.hypot(dx, dy);
-      const spd = b.isDriveAndKick ? 52 : 46;
+      const spd = (b.isDriveAndKick ? 52 : 46) * (b.passSpeedMult || 1.0);
       b.spinAngle = (b.spinAngle || 0) + dt * 14;
       b.trail.push({ x: b.x, y: b.y, z: b.z });
       if (b.trail.length > 8) b.trail.shift();
 
-      // Passing lane deflection & steal check!
+      // Passing lane deflection & steal check! (Cross-body/blocked-hand passes are more vulnerable)
       const fromEnt = b.passFromId ? this.getEntity(b.passFromId) : null;
       const isInboundPass = !!b.isInboundPass || (fromEnt && (fromEnt.x < 1.5 || fromEnt.x > L - 1.5 || fromEnt.y < 1.5 || fromEnt.y > W - 1.5));
       if (!isInboundPass) {
         const opps = this.getTeamEntities(to.side === 'home' ? 'away' : 'home');
         const isSkipPass = (b.passDist || 12) > 24;
         const laneRadius = isSkipPass ? 2.65 : 2.0;
+        const handDeflectMult = b.passDeflectMult || 1.0;
         for (const opp of opps) {
           const dOpp = dist(b.x, b.y, opp.x, opp.y);
-          const touchChance = (opp.player.attrs.steal / 100) * 0.24 + 0.05 + (isSkipPass ? 0.06 : 0);
+          const touchChance = ((opp.player.attrs.steal / 100) * 0.24 + 0.05 + (isSkipPass ? 0.06 : 0)) * handDeflectMult;
           if (dOpp < laneRadius && Math.random() < touchChance) {
             if (Math.random() < 0.42 && dOpp < 1.75) {
               // Clean interception
@@ -4437,16 +4537,18 @@ export class CourtEngine {
         ctx.fillRect(p.x - bw / 2, p.y + 12, bw, bh);
         ctx.fillStyle = pct > 0.35 ? '#35c47a' : '#e35d56';
         ctx.fillRect(p.x - bw / 2, p.y + 12, bw * pct, bh);
-        // Player surname pill
+        // Player surname pill + live Left/Right dribble-hand protection badge when holding ball
         const shortName = name.split(' ').slice(-1)[0] || name;
+        const holding = this.ball?.state === 'held' && this.ball?.holderId === ctrl.id;
+        const handTag = holding ? (ctrl.dribbleHand === 'left' ? ' [L]' : ' [R]') : '';
         ctx.font = `800 ${Math.round(clamp(12 * p.scale, 10, 16))}px "Barlow Condensed", sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'top';
         ctx.lineWidth = 3;
         ctx.strokeStyle = 'rgba(0,0,0,0.88)';
-        ctx.strokeText(shortName, p.x, p.y + 19);
-        ctx.fillStyle = '#f8fafc';
-        ctx.fillText(shortName, p.x, p.y + 19);
+        ctx.strokeText(shortName + handTag, p.x, p.y + 19);
+        ctx.fillStyle = holding && ctrl.handExposed ? '#f97316' : '#f8fafc';
+        ctx.fillText(shortName + handTag, p.x, p.y + 19);
         ctx.restore();
       }
     }

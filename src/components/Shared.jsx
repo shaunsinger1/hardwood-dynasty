@@ -25,6 +25,7 @@ import {
 } from '../game/injuryEngine.js';
 import BodyHealthDiagram from './BodyHealthDiagram.jsx';
 import { PlayerPortrait } from './PlayerPortrait.jsx';
+import { ensurePlayerLimbs, getEffectiveLimbs } from '../game/limbBiomechanics.js';
 import { useBackHandler } from '../game/backNavigation.js';
 
 export function TeamSwatch({ team, size = '' }) {
@@ -347,12 +348,15 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
   const [careerView, setCareerView] = useState('traditional'); // 'traditional' | 'advanced'
   const [careerMode, setCareerMode] = useState('perGame'); // 'perGame' | 'totals'
   const playerPersonality = ensurePlayerPersonality(player, league.seasonYear);
+  const playerLimbs = ensurePlayerLimbs(player);
+  const effLimbs = getEffectiveLimbs(player);
 
   const [confirmCfg, setConfirmCfg] = useState(null);
   const [editSubTab, setEditSubTab] = useState('attrs'); // 'attrs' | 'tendencies' | 'personality' | 'bio'
   const [editAttrs, setEditAttrs] = useState(() => buildEditableAttrs(player.attrs));
   const [editTend, setEditTend] = useState(() => buildEditableTendencies(player.tendencies));
   const [editPersonality, setEditPersonality] = useState(() => ({ ...playerPersonality }));
+  const [editLimbs, setEditLimbs] = useState(() => ({ ...playerLimbs }));
   const [editBio, setEditBio] = useState(() => ({
     name: player.name || '',
     pos: player.pos || 'SF',
@@ -371,10 +375,12 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
 
   useEffect(() => {
     const pers = ensurePlayerPersonality(player, league.seasonYear);
+    const lmb = ensurePlayerLimbs(player);
     setTab(initialTab);
     setEditAttrs(buildEditableAttrs(player.attrs));
     setEditTend(buildEditableTendencies(player.tendencies));
     setEditPersonality({ ...pers });
+    setEditLimbs({ ...lmb });
     setEditBio({
       name: player.name || '',
       pos: player.pos || 'SF',
@@ -400,9 +406,11 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
 
   const resetEdits = () => {
     const pers = ensurePlayerPersonality(player, league.seasonYear);
+    const lmb = ensurePlayerLimbs(player);
     setEditAttrs(buildEditableAttrs(player.attrs));
     setEditTend(buildEditableTendencies(player.tendencies));
     setEditPersonality({ ...pers });
+    setEditLimbs({ ...lmb });
     setEditBio({
       name: player.name || '',
       pos: player.pos || 'SF',
@@ -442,6 +450,14 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
     for (const k of ALL_TRAIT_KEYS) {
       cleanPersonality[k] = clamp(Math.round(Number(editPersonality[k]) || 50), 1, 99);
     }
+    const cleanLimbs = {
+      dominantHand: editLimbs.dominantHand === 'left' ? 'left' : 'right',
+      leftHand: clamp(Math.round(Number(editLimbs.leftHand) || 75), 1, 99),
+      rightHand: clamp(Math.round(Number(editLimbs.rightHand) || 75), 1, 99),
+      leftLeg: clamp(Math.round(Number(editLimbs.leftLeg) || 75), 1, 99),
+      rightLeg: clamp(Math.round(Number(editLimbs.rightLeg) || 75), 1, 99),
+      jumpFoot: ['left', 'right', 'two_foot'].includes(editLimbs.jumpFoot) ? editLimbs.jumpFoot : 'left',
+    };
     const newOvr = calcOverall(cleanAttrs, editBio.pos);
     onSavePlayer(player.id, {
       name: cleanName,
@@ -458,6 +474,7 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
       attrs: cleanAttrs,
       tendencies: cleanTend,
       personality: cleanPersonality,
+      limbs: cleanLimbs,
       ovr: newOvr,
       archetype: detectArchetype(cleanAttrs, editBio.pos),
       badges: deriveBadges(cleanAttrs, newOvr),
@@ -589,6 +606,10 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
                 <span>{fmtHeight(player.heightIn)}, {player.weight} lb</span>
                 <span>•</span>
                 <span>Wingspan {fmtHeight(player.wingspanIn)}</span>
+                <span>•</span>
+                <span style={{ color: playerLimbs.dominantHand === 'left' ? 'var(--accent-gold)' : 'var(--text-secondary)', fontWeight: 600 }}>
+                  {playerLimbs.dominantHand === 'left' ? 'Left-Handed' : 'Right-Handed'} ({playerLimbs.jumpFoot === 'two_foot' ? '2-Foot' : `${playerLimbs.jumpFoot === 'left' ? 'L' : 'R'}-Foot`} Jump)
+                </span>
                 <span>•</span>
                 <span>{player.college}</span>
               </div>
@@ -1088,21 +1109,64 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
           })()}
 
           {tab === 'attributes' && (
-            <div className="grid-2">
-              {attrGroups.map(g => (
-                <div key={g.title} className="panel panel-pad stack-sm">
-                  <div className="eyebrow">{g.title}</div>
-                  {g.items.map(([label, val]) => (
-                    <div key={label} className="stack-sm" style={{ gap: 3 }}>
-                      <div className="row-between" style={{ fontSize: 12.5 }}>
-                        <span className="text-secondary">{label}</span>
-                        <span className="font-mono tabular" style={{ fontWeight: 600 }}>{val}</span>
+            <div className="stack-md">
+              <div className="panel panel-pad stack-sm" style={{ borderLeft: '3px solid var(--accent-gold)' }}>
+                <div className="row-between row-wrap" style={{ gap: 8 }}>
+                  <div className="row" style={{ gap: 8 }}>
+                    <span className="eyebrow text-gold">4-Limb Biomechanics</span>
+                    <span className="tag tag-gold" style={{ fontSize: 10 }}>
+                      {playerLimbs.dominantHand === 'left' ? 'LEFT-HANDED' : 'RIGHT-HANDED'}
+                    </span>
+                    <span className="tag tag-info" style={{ fontSize: 10 }}>
+                      {playerLimbs.jumpFoot === 'two_foot' ? '2-FOOT LEAPER' : `${playerLimbs.jumpFoot.toUpperCase()}-LEG TAKEOFF`}
+                    </span>
+                  </div>
+                  <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                    {Math.abs(playerLimbs.leftHand - playerLimbs.rightHand) <= 6
+                      ? 'Scouting: Elite ambidextrous — comfortable finishing & passing either way'
+                      : `Scouting: ${playerLimbs.dominantHand === 'left' ? 'Left-dominant (force right!)' : 'Right-dominant (force left!)'}`}
+                  </span>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, marginTop: 4 }}>
+                  {[
+                    { key: 'leftHand', label: 'Left Hand', base: playerLimbs.leftHand, eff: effLimbs.leftHand, pen: effLimbs.leftHandPenalty, isDom: playerLimbs.dominantHand === 'left' },
+                    { key: 'rightHand', label: 'Right Hand', base: playerLimbs.rightHand, eff: effLimbs.rightHand, pen: effLimbs.rightHandPenalty, isDom: playerLimbs.dominantHand === 'right' },
+                    { key: 'leftLeg', label: 'Left Leg (Plant/Burst)', base: playerLimbs.leftLeg, eff: effLimbs.leftLeg, pen: effLimbs.leftLegPenalty, isDom: playerLimbs.jumpFoot === 'left' },
+                    { key: 'rightLeg', label: 'Right Leg (Plant/Burst)', base: playerLimbs.rightLeg, eff: effLimbs.rightLeg, pen: effLimbs.rightLegPenalty, isDom: playerLimbs.jumpFoot === 'right' },
+                  ].map(item => (
+                    <div key={item.key} className="stack-sm" style={{ gap: 3 }}>
+                      <div className="row-between" style={{ fontSize: 12 }}>
+                        <span className="text-secondary">
+                          {item.label} {item.isDom && <strong className="text-gold" style={{ fontSize: 10 }}>★</strong>}
+                        </span>
+                        <span className="font-mono tabular" style={{ fontWeight: 700 }}>
+                          {item.eff}
+                          {item.pen > 0 && (
+                            <span className="text-loss" style={{ fontSize: 10.5, marginLeft: 4 }}>(-{item.pen})</span>
+                          )}
+                        </span>
                       </div>
-                      <div className="meter"><div style={{ width: `${val}%`, background: barColor(val) }} /></div>
+                      <div className="meter"><div style={{ width: `${item.eff}%`, background: barColor(item.eff) }} /></div>
                     </div>
                   ))}
                 </div>
-              ))}
+              </div>
+              <div className="grid-2">
+                {attrGroups.map(g => (
+                  <div key={g.title} className="panel panel-pad stack-sm">
+                    <div className="eyebrow">{g.title}</div>
+                    {g.items.map(([label, val]) => (
+                      <div key={label} className="stack-sm" style={{ gap: 3 }}>
+                        <div className="row-between" style={{ fontSize: 12.5 }}>
+                          <span className="text-secondary">{label}</span>
+                          <span className="font-mono tabular" style={{ fontWeight: 600 }}>{val}</span>
+                        </div>
+                        <div className="meter"><div style={{ width: `${val}%`, background: barColor(val) }} /></div>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 
@@ -1699,6 +1763,49 @@ export function PlayerModal({ player, league, initialTab = 'overview', onClose, 
                     <div className="stack-sm">
                       <span className="eyebrow">Wingspan ({fmtHeight(editBio.wingspanIn)})</span>
                       <input type="range" className="slider" min={68} max={98} value={editBio.wingspanIn} onChange={e => setEditBio(b => ({ ...b, wingspanIn: Number(e.target.value) }))} />
+                    </div>
+                  </div>
+                  <div style={{ gridColumn: '1 / -1', borderTop: '1px solid var(--border-subtle)', paddingTop: 12 }} className="stack-sm">
+                    <div className="eyebrow text-gold">4-Limb Biomechanics (Hands &amp; Legs)</div>
+                    <div className="grid-2" style={{ gap: 10 }}>
+                      <div className="stack-sm">
+                        <span className="eyebrow">Dominant Hand</span>
+                        <select className="select" value={editLimbs.dominantHand} onChange={e => setEditLimbs(l => ({ ...l, dominantHand: e.target.value }))}>
+                          <option value="right">Right-Handed</option>
+                          <option value="left">Left-Handed</option>
+                        </select>
+                      </div>
+                      <div className="stack-sm">
+                        <span className="eyebrow">Preferred Takeoff Foot</span>
+                        <select className="select" value={editLimbs.jumpFoot} onChange={e => setEditLimbs(l => ({ ...l, jumpFoot: e.target.value }))}>
+                          <option value="left">Left-Leg 1-Foot Takeoff</option>
+                          <option value="right">Right-Leg 1-Foot Takeoff</option>
+                          <option value="two_foot">Two-Foot Power Gather</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="grid-2" style={{ gap: 10, marginTop: 4 }}>
+                      {[
+                        ['leftHand', 'Left Hand'],
+                        ['rightHand', 'Right Hand'],
+                        ['leftLeg', 'Left Leg (Plant/Burst)'],
+                        ['rightLeg', 'Right Leg (Plant/Burst)'],
+                      ].map(([k, lbl]) => (
+                        <div key={k} className="stack-sm" style={{ gap: 3 }}>
+                          <div className="row-between" style={{ fontSize: 12 }}>
+                            <span className="text-secondary">{lbl}</span>
+                            <span className="font-mono text-gold" style={{ fontWeight: 700 }}>{editLimbs[k]}</span>
+                          </div>
+                          <input
+                            type="range"
+                            className="slider"
+                            min={25}
+                            max={99}
+                            value={editLimbs[k]}
+                            onChange={e => setEditLimbs(l => ({ ...l, [k]: Number(e.target.value) }))}
+                          />
+                        </div>
+                      ))}
                     </div>
                   </div>
                 </div>
