@@ -753,8 +753,8 @@ export class CourtRenderer3D {
         root.add(hip);
         return hip;
       };
-      const leftLeg = makeRefLeg(-1);
-      const rightLeg = makeRefLeg(1);
+      const leftLeg = makeRefLeg(1);
+      const rightLeg = makeRefLeg(-1);
 
       const makeRefArm = (sideSign) => {
         const sh = new THREE.Group();
@@ -768,8 +768,8 @@ export class CourtRenderer3D {
         root.add(sh);
         return sh;
       };
-      const leftArm = makeRefArm(-1);
-      const rightArm = makeRefArm(1);
+      const leftArm = makeRefArm(1);
+      const rightArm = makeRefArm(-1);
 
       const head = new THREE.Mesh(new THREE.SphereGeometry(0.39, 12, 10), skinMat);
       head.position.y = 5.38;
@@ -848,7 +848,7 @@ export class CourtRenderer3D {
     waistband.position.y = 3.12;
     body.add(waistband);
 
-    // Articulated Legs
+    // Articulated Legs: facing +Z with +Y up -> anatomical LEFT is +X, anatomical RIGHT is -X!
     const makeLeg = (sideSign) => {
       const hip = new THREE.Group();
       hip.position.set(sideSign * 0.24, 2.38, 0);
@@ -870,10 +870,11 @@ export class CourtRenderer3D {
       body.add(hip);
       return hip;
     };
-    const leftLeg = makeLeg(-1);
-    const rightLeg = makeLeg(1);
+    const leftLeg = makeLeg(1);
+    const rightLeg = makeLeg(-1);
 
     // Articulated Arms (scaled by wingspan!) with rounded deltoid shoulder joints
+    // Facing +Z with +Y up -> anatomical LEFT arm is at +X, anatomical RIGHT arm is at -X!
     const makeArm = (sideSign, hasSleeve) => {
       const shoulder = new THREE.Group();
       shoulder.position.set(sideSign * 0.66, 4.98, 0);
@@ -903,8 +904,8 @@ export class CourtRenderer3D {
       body.add(shoulder);
       return { shoulder, elbow };
     };
-    const leftArm = makeArm(-1, app.armSleeve === 'left');
-    const rightArm = makeArm(1, app.armSleeve === 'right');
+    const leftArm = makeArm(1, app.armSleeve === 'left' || app.armSleeve === 'both');
+    const rightArm = makeArm(-1, app.armSleeve === 'right' || app.armSleeve === 'both');
 
     // Head + Hair + Facial Hair + Headband
     const headGroup = new THREE.Group();
@@ -1035,7 +1036,18 @@ export class CourtRenderer3D {
 
       // CourtEngine facing: angle in world (x, y) where 0 = +X, PI/2 = +Y (+Z in Three.js)
       // Our player torso faces +Z in local space -> yaw = Math.PI/2 - e.facing
-      rig.body.rotation.y = Math.PI / 2 - (e.facing || 0);
+      const baseYaw = Math.PI / 2 - (e.facing || 0);
+
+      // Cleanly reset all procedural joint transforms each frame so no pose leaks between moves
+      rig.body.position.set(0, 0, 0);
+      rig.body.rotation.set(0, baseYaw, 0);
+      rig.headGroup.rotation.set(0, 0, 0);
+      rig.leftLeg.rotation.set(0, 0, 0);
+      rig.rightLeg.rotation.set(0, 0, 0);
+      rig.leftArm.shoulder.rotation.set(0, 0, 0);
+      rig.leftArm.elbow.rotation.set(0, 0, 0);
+      rig.rightArm.shoulder.rotation.set(0, 0, 0);
+      rig.rightArm.elbow.rotation.set(0, 0, 0);
 
       // Ground rings stay glued to hardwood floor even when player jumps!
       rig.ctrlRing.position.y = -pos.y + 0.07;
@@ -1049,12 +1061,14 @@ export class CourtRenderer3D {
       const runSwing = spd > 0.9 ? Math.sin(e.runPhase || 0) * Math.min(0.52, spd * 0.036) : 0;
       const hasBall = engine.ball?.state === 'held' && engine.ball?.holderId === e.id;
       const isShooting = hasBall && engine.shotMeter?.active;
-      const isDunk = e.anim?.type === 'dunk' || e.anim?.type === 'layup';
-      const isBlock = e.anim?.type === 'block';
-      const isSteal = e.anim?.type === 'steal';
+      const anim = e.anim && e.anim.duration > 0 ? e.anim : null;
+      const animType = anim?.type || null;
+      const isDunk = animType === 'dunk' || animType === 'layup';
+      const isBlock = animType === 'block';
+      const isSteal = animType === 'steal';
       const isJump = e.z > 0.35;
 
-      // Defensive / post crouch
+      // Base stance crouch & athletic running legs (may be overridden by full-body move choreography below)
       const crouch = (e.isDefStance || e.isPosting) && !isJump ? 0.32 : 0;
       rig.body.position.y = -crouch;
       rig.body.rotation.x = spd > 2 ? 0.1 : crouch > 0 ? 0.14 : 0;
@@ -1077,37 +1091,401 @@ export class CourtRenderer3D {
         rig.rightLeg.rotation.x = -runSwing;
       }
 
-      // Arms (true Left Hand vs Right Hand shooting, layups, dribbling, and contests!)
+      // Full-body move choreography helper:
+      // In local 3D space (facing +Z, +Y up): left = +X (+1), right = -X (-1).
+      // For arm on side sX: shoulder.x < 0 swings forward/up; shoulder.y = -sX*(+) swings forward arm ACROSS midline;
+      // shoulder.z = +sX*(+) abducts hanging arm outward; body.rotation.z = -sX*(+) leans torso toward sX.
+      const isFullBodyMove = Boolean(
+        anim && !isShooting && !isDunk && !isBlock && !isSteal && (
+          animType === 'crossover' || animType === 'between_legs' || animType === 'behind_back'
+          || animType === 'spin' || animType === 'in_and_out' || animType === 'hesitation'
+          || animType === 'shammgod' || animType === 'snatch_back' || animType === 'stutter_step'
+          || animType === 'pump_fake' || animType === 'pivot_drag'
+          || animType === 'shoulder_drive' || animType === 'shoulder_post' || animType === 'bump'
+        )
+      );
+
       if (isShooting || isDunk) {
         const shootLeft = e.activeShootHand === 'left';
         if (shootLeft) {
-          // Left-hand release / left-hand layup + right guide hand
           rig.leftArm.shoulder.rotation.x = -2.72;
-          rig.leftArm.shoulder.rotation.z = 0.14;
+          rig.leftArm.shoulder.rotation.z = -0.12;
           rig.leftArm.elbow.rotation.x = -0.32;
           rig.rightArm.shoulder.rotation.x = -2.18;
-          rig.rightArm.shoulder.rotation.z = -0.22;
+          rig.rightArm.shoulder.rotation.z = 0.22;
           rig.rightArm.elbow.rotation.x = -0.52;
         } else {
-          // Right-hand release / right-hand layup + left guide hand
           rig.rightArm.shoulder.rotation.x = -2.72;
-          rig.rightArm.shoulder.rotation.z = -0.14;
+          rig.rightArm.shoulder.rotation.z = 0.12;
           rig.rightArm.elbow.rotation.x = -0.32;
           rig.leftArm.shoulder.rotation.x = -2.18;
-          rig.leftArm.shoulder.rotation.z = 0.22;
+          rig.leftArm.shoulder.rotation.z = -0.22;
           rig.leftArm.elbow.rotation.x = -0.52;
         }
       } else if (isBlock) {
         const highLeft = e.activeContestHand === 'left';
         rig.leftArm.shoulder.rotation.x = highLeft ? -2.95 : -2.35;
         rig.rightArm.shoulder.rotation.x = highLeft ? -2.35 : -2.95;
-        rig.rightArm.shoulder.rotation.z = 0;
-        rig.leftArm.shoulder.rotation.z = 0;
       } else if (isSteal) {
-        rig.rightArm.shoulder.rotation.x = -1.4;
-        rig.rightArm.shoulder.rotation.z = -0.4;
-        rig.leftArm.shoulder.rotation.x = -0.5;
-        rig.leftArm.shoulder.rotation.z = 0.3;
+        rig.rightArm.shoulder.rotation.x = -1.45;
+        rig.rightArm.shoulder.rotation.y = 0.35;
+        rig.rightArm.elbow.rotation.x = -0.25;
+        rig.leftArm.shoulder.rotation.x = -0.55;
+        rig.leftArm.shoulder.rotation.z = 0.32;
+      } else if (isFullBodyMove) {
+        const t = clamp(1 - anim.timer / anim.duration, 0, 1);
+        const bell = Math.sin(t * Math.PI);
+        const fromHand = anim.fromHand || e.dribbleHand || 'right';
+        const toHand = anim.toHand || e.dribbleHand || (fromHand === 'left' ? 'right' : 'left');
+        const fromX = fromHand === 'left' ? 1 : -1; // local +X = left, -X = right
+        const toX = toHand === 'left' ? 1 : -1;
+        const fromSign = fromHand === 'left' ? -1 : 1; // CourtEngine world sign (-1 left, +1 right)
+        const fromArm = fromHand === 'left' ? rig.leftArm : rig.rightArm;
+        const toArm = toHand === 'left' ? rig.leftArm : rig.rightArm;
+        const otherHand = fromHand === 'left' ? 'right' : 'left';
+        const otherX = -fromX;
+        const otherArm = otherHand === 'left' ? rig.leftArm : rig.rightArm;
+        const fromLeg = fromHand === 'left' ? rig.leftLeg : rig.rightLeg;
+        const toLeg = fromHand === 'left' ? rig.rightLeg : rig.leftLeg;
+
+        if (animType === 'crossover') {
+          // Sharp low V-crossover: quick shoulder fake toward ball side, then explosive lean & cross-midline whip!
+          rig.body.position.y = -0.64 * bell;
+          rig.body.rotation.x = 0.36 * bell;
+          const leanPhase = t < 0.36 ? Math.sin((t / 0.36) * Math.PI) * fromX : Math.sin(((t - 0.36) / 0.64) * Math.PI) * toX;
+          rig.body.rotation.z = -leanPhase * 0.30;
+          rig.body.rotation.y = baseYaw + (t < 0.4 ? -fromX * 0.22 * bell : toX * 0.20 * bell);
+          rig.headGroup.rotation.y = leanPhase * 0.38;
+
+          // Wide crossover lunge step
+          fromLeg.rotation.x = 0.44 * bell;
+          fromLeg.rotation.z = fromX * 0.26 * bell;
+          toLeg.rotation.x = -0.62 * bell;
+          toLeg.rotation.z = toX * 0.24 * bell;
+
+          if (t < 0.50) {
+            const p = t / 0.50;
+            fromArm.shoulder.rotation.x = -0.78 - 0.38 * Math.sin(p * Math.PI);
+            fromArm.shoulder.rotation.y = -fromX * (0.15 + 0.72 * p);
+            fromArm.shoulder.rotation.z = -fromX * 0.22 * p;
+            fromArm.elbow.rotation.x = -0.52 - 0.28 * p;
+            toArm.shoulder.rotation.x = -0.82;
+            toArm.shoulder.rotation.y = -toX * 0.42 * p;
+            toArm.elbow.rotation.x = -0.85;
+          } else {
+            const p = (t - 0.50) / 0.50;
+            toArm.shoulder.rotation.x = -1.02 + 0.35 * p;
+            toArm.shoulder.rotation.y = -toX * (0.55 - 0.85 * p);
+            toArm.shoulder.rotation.z = toX * 0.22 * p;
+            toArm.elbow.rotation.x = -0.88 + 0.15 * p;
+            fromArm.shoulder.rotation.x = -0.62;
+            fromArm.shoulder.rotation.z = fromX * 0.45 * (1 - p * 0.4);
+            fromArm.elbow.rotation.x = -0.92;
+          }
+        } else if (animType === 'between_legs') {
+          // Authentic athletic NBA scissor-lunge stride: front leg steps forward, ball snaps right underneath the thigh!
+          rig.body.position.y = -0.58 * bell;
+          rig.body.rotation.x = 0.38 * bell;
+          rig.body.rotation.y = baseYaw + fromX * 0.24 * bell;
+          rig.body.rotation.z = -toX * 0.18 * bell;
+
+          // Natural athletic forward-back scissor stride opening clear tunnel under front thigh
+          toLeg.rotation.x = -0.72 * bell;
+          toLeg.rotation.z = toX * 0.18 * bell;
+          fromLeg.rotation.x = 0.62 * bell;
+          fromLeg.rotation.z = fromX * 0.16 * bell;
+
+          if (t < 0.48) {
+            const p = t / 0.48;
+            fromArm.shoulder.rotation.x = -0.55 - 0.22 * p;
+            fromArm.shoulder.rotation.y = -fromX * 0.68 * p;
+            fromArm.shoulder.rotation.z = -fromX * 0.48 * p;
+            fromArm.elbow.rotation.x = -0.35;
+            toArm.shoulder.rotation.x = -0.38;
+            toArm.shoulder.rotation.y = -toX * 0.35 * p;
+            toArm.shoulder.rotation.z = -toX * 0.25 * p;
+            toArm.elbow.rotation.x = -0.75;
+          } else {
+            const p = (t - 0.48) / 0.52;
+            toArm.shoulder.rotation.x = -0.58 - 0.22 * p;
+            toArm.shoulder.rotation.y = -toX * (0.48 - 0.72 * p);
+            toArm.shoulder.rotation.z = toX * (-0.32 + 0.58 * p);
+            toArm.elbow.rotation.x = -0.85;
+            fromArm.shoulder.rotation.x = -0.42;
+            fromArm.shoulder.rotation.z = fromX * 0.38 * p;
+            fromArm.elbow.rotation.x = -0.82;
+          }
+        } else if (animType === 'behind_back') {
+          // Wrap-around behind the hips: torso counter-twists, fromArm whips BACK behind pelvis into toArm!
+          rig.body.position.y = -0.52 * bell;
+          rig.body.rotation.x = 0.28 * bell;
+          rig.body.rotation.y = baseYaw - fromX * 0.46 * bell;
+          rig.body.rotation.z = -toX * 0.24 * bell;
+          rig.headGroup.rotation.y = fromX * 0.35 * bell;
+
+          fromLeg.rotation.x = 0.50 * bell;
+          fromLeg.rotation.z = fromX * 0.20 * bell;
+          toLeg.rotation.x = -0.58 * bell;
+          toLeg.rotation.z = toX * 0.24 * bell;
+
+          if (t < 0.50) {
+            const p = t / 0.50;
+            // Swing fromArm strongly BACKWARD (+x) and across lower back (ry = +fromX, rz = -fromX)
+            fromArm.shoulder.rotation.x = 0.96 * Math.sin(p * Math.PI * 0.5);
+            fromArm.shoulder.rotation.y = fromX * 0.56 * p;
+            fromArm.shoulder.rotation.z = -fromX * 0.36 * p;
+            fromArm.elbow.rotation.x = -1.08 * p;
+            // toArm reaches behind lower back to receive!
+            toArm.shoulder.rotation.x = 0.68 * p;
+            toArm.shoulder.rotation.y = toX * 0.48 * p;
+            toArm.shoulder.rotation.z = -toX * 0.28 * p;
+            toArm.elbow.rotation.x = -0.98 * p;
+          } else {
+            const p = (t - 0.50) / 0.50;
+            // toArm whips forward from behind the back to the new front hip pocket!
+            toArm.shoulder.rotation.x = 0.68 * (1 - p) - 0.78 * p;
+            toArm.shoulder.rotation.y = toX * (0.48 * (1 - p) + 0.12 * p);
+            toArm.shoulder.rotation.z = toX * (-0.28 * (1 - p) + 0.24 * p);
+            toArm.elbow.rotation.x = -0.96;
+            fromArm.shoulder.rotation.x = 0.82 * (1 - p) - 0.45 * p;
+            fromArm.shoulder.rotation.z = fromX * 0.35 * p;
+            fromArm.elbow.rotation.x = -0.72;
+          }
+        } else if (animType === 'spin') {
+          // Full silky 360° body spin synced mathematically to updateBall()'s rotating pocket!
+          // worldFacing(t) = e.facing + fromSign * t * 2π  ==>  body.rotation.y = baseYaw - fromSign * t * 2π
+          rig.body.rotation.y = baseYaw - fromSign * t * Math.PI * 2;
+          rig.body.position.y = -0.52 * bell;
+          rig.body.rotation.x = 0.30 * bell;
+          rig.body.rotation.z = fromX * 0.24 * bell;
+
+          // Pivot foot plants while swing leg whips through the turn
+          toLeg.rotation.x = -0.22 * bell;
+          toLeg.rotation.z = toX * 0.20 * bell;
+          fromLeg.rotation.x = 0.58 * Math.sin(t * Math.PI * 2);
+          fromLeg.rotation.z = fromX * 0.24 * bell;
+
+          if (t < 0.56) {
+            // Cradle ball tucked tight in front of spinning torso
+            fromArm.shoulder.rotation.x = -1.02;
+            fromArm.shoulder.rotation.y = -fromX * 0.48;
+            fromArm.elbow.rotation.x = -1.16;
+            toArm.shoulder.rotation.x = -0.82;
+            toArm.shoulder.rotation.z = toX * 0.36;
+            toArm.elbow.rotation.x = -0.98;
+          } else {
+            const p = (t - 0.56) / 0.44;
+            toArm.shoulder.rotation.x = -1.02 + 0.32 * p;
+            toArm.shoulder.rotation.y = -toX * (0.42 - 0.52 * p);
+            toArm.elbow.rotation.x = -1.05 + 0.22 * p;
+            fromArm.shoulder.rotation.x = -0.58;
+            fromArm.shoulder.rotation.z = fromX * 0.44;
+            fromArm.elbow.rotation.x = -0.85;
+          }
+        } else if (animType === 'in_and_out') {
+          // Convincing shoulder + head crossover fake, then violent snap back to the SAME outside hand!
+          if (t < 0.46) {
+            const p = Math.sin((t / 0.46) * Math.PI);
+            rig.body.position.y = -0.48 * p;
+            rig.body.rotation.x = 0.28 * p;
+            rig.body.rotation.z = -otherX * 0.34 * p; // Drop shoulder hard toward off-hand!
+            rig.body.rotation.y = baseYaw + otherX * 0.28 * p;
+            rig.headGroup.rotation.y = otherX * 0.52 * p; // Head fake!
+            toLeg.rotation.x = -0.52 * p;
+            toLeg.rotation.z = otherX * 0.30 * p;
+            fromLeg.rotation.x = 0.32 * p;
+
+            fromArm.shoulder.rotation.x = -0.95;
+            fromArm.shoulder.rotation.y = -fromX * 0.72 * p; // Carry ball across midline!
+            fromArm.elbow.rotation.x = -0.76;
+            otherArm.shoulder.rotation.x = -0.85;
+            otherArm.shoulder.rotation.z = otherX * 0.42;
+            otherArm.elbow.rotation.x = -0.88;
+          } else {
+            const p = Math.sin(((t - 0.46) / 0.54) * Math.PI);
+            rig.body.position.y = -0.54 * p;
+            rig.body.rotation.x = 0.34 * p;
+            rig.body.rotation.z = -fromX * 0.28 * p; // Snap back & burst!
+            rig.headGroup.rotation.y = fromX * 0.24 * p;
+            fromLeg.rotation.x = -0.60 * p;
+            fromLeg.rotation.z = fromX * 0.26 * p;
+            toLeg.rotation.x = 0.46 * p;
+
+            fromArm.shoulder.rotation.x = -0.78;
+            fromArm.shoulder.rotation.y = fromX * 0.38 * p; // Whip back OUTSIDE!
+            fromArm.shoulder.rotation.z = fromX * 0.28 * p;
+            fromArm.elbow.rotation.x = -0.74;
+            otherArm.shoulder.rotation.x = -0.62;
+            otherArm.shoulder.rotation.z = otherX * 0.46;
+            otherArm.elbow.rotation.x = -0.90;
+          }
+        } else if (animType === 'hesitation') {
+          // Hard braking upright rise + rim-look shooting threat with guide hand hovering near ball!
+          rig.body.position.y = 0.26 * bell;
+          rig.body.rotation.x = -0.10 * bell;
+          rig.headGroup.rotation.x = -0.24 * bell; // Look up at rim!
+
+          fromLeg.rotation.x = -0.34 * bell;
+          fromLeg.rotation.z = fromX * 0.22 * bell;
+          toLeg.rotation.x = 0.24 * bell;
+          toLeg.rotation.z = otherX * 0.22 * bell;
+
+          // Ball floats high near ribs/chest; off-arm rises like a jumper guide hand!
+          fromArm.shoulder.rotation.x = -0.65 - 0.82 * bell;
+          fromArm.shoulder.rotation.y = -fromX * 0.14 * bell;
+          fromArm.elbow.rotation.x = -1.08;
+          otherArm.shoulder.rotation.x = -0.62 - 0.88 * bell;
+          otherArm.shoulder.rotation.y = -otherX * 0.48 * bell;
+          otherArm.elbow.rotation.x = -0.96;
+        } else if (animType === 'shammgod') {
+          // Signature 2-phase Shammgod: Phase 1 extends bait hand WAY forward; Phase 2 opposite arm whips it across!
+          if (t < 0.48) {
+            const p = t / 0.48;
+            rig.body.position.y = -0.58 * p;
+            rig.body.rotation.x = 0.44 * p;
+            rig.body.rotation.z = -fromX * 0.24 * p;
+            rig.body.rotation.y = baseYaw - fromX * 0.24 * p;
+            rig.headGroup.rotation.y = fromX * 0.30 * p;
+
+            fromLeg.rotation.x = -0.72 * p;
+            fromLeg.rotation.z = fromX * 0.20 * p;
+            toLeg.rotation.x = 0.56 * p;
+
+            // Bait arm stretches ALL THE WAY FORWARD!
+            fromArm.shoulder.rotation.x = -0.65 - 0.98 * p; // reaches -1.63 rad (full forward push!)
+            fromArm.shoulder.rotation.y = fromX * 0.14 * p;
+            fromArm.elbow.rotation.x = -0.72 + 0.54 * p;   // straightens forearm to push ball out!
+            // Whip arm coils ready!
+            toArm.shoulder.rotation.x = -0.82;
+            toArm.shoulder.rotation.y = -toX * 0.35 * p;
+            toArm.elbow.rotation.x = -1.12;
+          } else {
+            const p = (t - 0.48) / 0.52;
+            const snapBell = Math.sin(p * Math.PI);
+            rig.body.position.y = -0.58 * (1 - p * 0.5);
+            rig.body.rotation.x = 0.40 * (1 - p * 0.4);
+            rig.body.rotation.z = -toX * 0.38 * snapBell; // Violent lateral snap!
+            rig.body.rotation.y = baseYaw + toX * 0.34 * snapBell;
+            rig.headGroup.rotation.y = toX * 0.44 * snapBell;
+
+            toLeg.rotation.x = -0.64 * snapBell;
+            toLeg.rotation.z = toX * 0.32 * snapBell;
+            fromLeg.rotation.x = 0.54 * snapBell;
+
+            // Opposite arm shoots straight across front of body and WHIPS the ball back!
+            toArm.shoulder.rotation.x = -1.52 + 0.72 * p;
+            toArm.shoulder.rotation.y = -toX * (0.82 - 1.24 * p); // sweeps from across midline -> wide outside!
+            toArm.elbow.rotation.x = -0.26 - 0.66 * p;
+            // Original bait arm recoils up & back!
+            fromArm.shoulder.rotation.x = -1.45 * (1 - p) - 0.48 * p;
+            fromArm.shoulder.rotation.z = fromX * 0.52 * p;
+            fromArm.elbow.rotation.x = -0.88;
+          }
+        } else if (animType === 'snatch_back') {
+          // Explosive hop-back separation + hard snatch pull into squared jumper stance!
+          const hop = t < 0.65 ? Math.sin((t / 0.65) * Math.PI) * 0.52 : -Math.sin(((t - 0.65) / 0.35) * Math.PI) * 0.36;
+          rig.body.position.y = hop;
+          rig.body.rotation.x = -0.24 * bell; // Lean back on the hop!
+          rig.body.rotation.z = -fromX * 0.14 * bell;
+
+          // Both legs kick forward slightly in air, then stick wide squared base on landing!
+          const airKick = t < 0.62 ? Math.sin((t / 0.62) * Math.PI) : 0;
+          const stickBase = t >= 0.55 ? 0.30 : 0.14;
+          rig.leftLeg.rotation.x = -0.46 * airKick;
+          rig.rightLeg.rotation.x = -0.46 * airKick;
+          rig.leftLeg.rotation.z = stickBase;
+          rig.rightLeg.rotation.z = -stickBase;
+
+          // Ball hand slams low then yanks back tight to hip; off-hand flares for balance
+          fromArm.shoulder.rotation.x = -1.18 * (1 - t) - 0.42 * t;
+          fromArm.shoulder.rotation.z = fromX * 0.22;
+          fromArm.elbow.rotation.x = -0.55 - 0.58 * t;
+          otherArm.shoulder.rotation.x = -0.78 - 0.35 * bell;
+          otherArm.shoulder.rotation.z = otherX * (0.58 * bell + 0.18);
+          otherArm.elbow.rotation.x = -0.72;
+        } else if (animType === 'stutter_step') {
+          // High-frequency choppy pitter-patter steps + twitchy shoulder/head shimmy + rapid double-pound!
+          rig.body.position.y = -0.46 * bell;
+          rig.body.rotation.x = 0.26 * bell;
+          const shimmy = Math.sin(t * Math.PI * 4) * bell;
+          rig.body.rotation.z = shimmy * 0.26;
+          rig.headGroup.rotation.y = -shimmy * 0.34;
+
+          const chop = Math.sin(t * Math.PI * 6) * 0.60 * bell;
+          rig.leftLeg.rotation.x = chop;
+          rig.rightLeg.rotation.x = -chop;
+          rig.leftLeg.rotation.z = 0.22 * bell;
+          rig.rightLeg.rotation.z = -0.22 * bell;
+
+          const dblPound = Math.sin(t * Math.PI * 4) * 0.38;
+          fromArm.shoulder.rotation.x = -0.72 + dblPound;
+          fromArm.shoulder.rotation.z = fromX * 0.16;
+          fromArm.elbow.rotation.x = -0.88;
+          otherArm.shoulder.rotation.x = -0.70 - dblPound * 0.35;
+          otherArm.shoulder.rotation.z = otherX * 0.42;
+          otherArm.elbow.rotation.x = -0.94;
+        } else if (animType === 'pump_fake') {
+          // Crisp two-hand shot fake up to shooting pocket and right back down!
+          rig.body.position.y = 0.30 * bell;
+          rig.body.rotation.x = -0.08 * bell;
+          rig.headGroup.rotation.x = -0.22 * bell;
+          const shootLeft = e.activeShootHand === 'left';
+          if (shootLeft) {
+            rig.leftArm.shoulder.rotation.x = -0.88 - 1.58 * bell;
+            rig.leftArm.shoulder.rotation.z = -0.14 * bell;
+            rig.leftArm.elbow.rotation.x = -0.92 + 0.45 * bell;
+            rig.rightArm.shoulder.rotation.x = -0.88 - 1.25 * bell;
+            rig.rightArm.shoulder.rotation.z = 0.24 * bell;
+            rig.rightArm.elbow.rotation.x = -0.96 + 0.36 * bell;
+          } else {
+            rig.rightArm.shoulder.rotation.x = -0.88 - 1.58 * bell;
+            rig.rightArm.shoulder.rotation.z = 0.14 * bell;
+            rig.rightArm.elbow.rotation.x = -0.92 + 0.45 * bell;
+            rig.leftArm.shoulder.rotation.x = -0.88 - 1.25 * bell;
+            rig.leftArm.shoulder.rotation.z = -0.24 * bell;
+            rig.leftArm.elbow.rotation.x = -0.96 + 0.36 * bell;
+          }
+        } else if (animType === 'pivot_drag') {
+          // Legal dead-dribble pivot jab step: pinned pivot foot stays straight, free foot jabs sharply!
+          const jabLeft = e.pivotFoot === 'right';
+          const jabX = jabLeft ? 1 : -1;
+          const jabLeg = jabLeft ? rig.leftLeg : rig.rightLeg;
+          const pivLeg = jabLeft ? rig.rightLeg : rig.leftLeg;
+          rig.body.position.y = -0.44 * bell;
+          rig.body.rotation.x = 0.30 * bell;
+          rig.body.rotation.z = -jabX * 0.24 * bell;
+          rig.headGroup.rotation.y = jabX * 0.28 * bell;
+
+          pivLeg.rotation.x = 0.12 * bell;
+          jabLeg.rotation.x = -0.80 * bell;
+          jabLeg.rotation.z = jabX * 0.34 * bell;
+
+          // Both arms rip the ball decisively into the jab pocket
+          rig.leftArm.shoulder.rotation.x = -1.16;
+          rig.leftArm.shoulder.rotation.y = jabX * 0.34 * bell;
+          rig.leftArm.shoulder.rotation.z = -0.22;
+          rig.leftArm.elbow.rotation.x = -0.86;
+          rig.rightArm.shoulder.rotation.x = -1.16;
+          rig.rightArm.shoulder.rotation.y = jabX * 0.34 * bell;
+          rig.rightArm.shoulder.rotation.z = 0.22;
+          rig.rightArm.elbow.rotation.x = -0.86;
+        } else if (animType === 'shoulder_drive' || animType === 'shoulder_post') {
+          const dX = anim.dir >= 0 ? -1 : 1;
+          rig.body.position.y = -0.48 * bell;
+          rig.body.rotation.x = 0.40 * bell;
+          rig.body.rotation.y = baseYaw + dX * 0.42 * bell;
+          rig.body.rotation.z = -dX * 0.22 * bell;
+          rig.leftArm.shoulder.rotation.x = -0.95;
+          rig.leftArm.elbow.rotation.x = -1.15;
+          rig.rightArm.shoulder.rotation.x = -0.95;
+          rig.rightArm.elbow.rotation.x = -1.15;
+        } else if (animType === 'bump') {
+          rig.body.rotation.x = -0.34 * bell;
+          rig.leftArm.shoulder.rotation.x = -1.05 * bell;
+          rig.leftArm.shoulder.rotation.z = 0.72 * bell;
+          rig.rightArm.shoulder.rotation.x = -1.05 * bell;
+          rig.rightArm.shoulder.rotation.z = -0.72 * bell;
+        }
       } else if (hasBall) {
         const isTwoHandHold = e.dribbleState === 'picked_up' || (e.dribbleState === 'triple_threat' && spd < 1.6);
         if (isTwoHandHold) {
@@ -1119,25 +1497,25 @@ export class CourtRenderer3D {
           rig.leftArm.elbow.rotation.x = -1.05;
           rig.leftArm.shoulder.rotation.z = -0.25;
         } else {
-          // Tight close-to-hip NBA dribble synced to ball bounce phase (off-arm shields defender!)
+          // Tight close-to-hip NBA dribble synced bounce-for-bounce to ball height (off-arm shields defender!)
           const bPhase = engine.ball?.dribblePhase || 0;
           const u = bPhase - Math.floor(bPhase);
-          const dribblePulse = Math.sin(u * Math.PI * 2) * 0.28;
+          const peak = 4 * u * (1 - u); // 0 = ball on hardwood, 1 = ball at hand apex
           const rightDrib = e.dribbleHand !== 'left';
           if (rightDrib) {
-            rig.rightArm.shoulder.rotation.x = -0.62 + dribblePulse;
-            rig.rightArm.elbow.rotation.x = -0.82;
+            rig.rightArm.shoulder.rotation.x = -0.36 - peak * 0.56;
+            rig.rightArm.elbow.rotation.x = -0.44 - peak * 0.68;
             rig.rightArm.shoulder.rotation.z = -0.14;
-            rig.leftArm.shoulder.rotation.x = -0.58;
-            rig.leftArm.elbow.rotation.x = -0.88;
-            rig.leftArm.shoulder.rotation.z = 0.36;
+            rig.leftArm.shoulder.rotation.x = -0.62;
+            rig.leftArm.elbow.rotation.x = -0.92;
+            rig.leftArm.shoulder.rotation.z = 0.38;
           } else {
-            rig.leftArm.shoulder.rotation.x = -0.62 + dribblePulse;
-            rig.leftArm.elbow.rotation.x = -0.82;
+            rig.leftArm.shoulder.rotation.x = -0.36 - peak * 0.56;
+            rig.leftArm.elbow.rotation.x = -0.44 - peak * 0.68;
             rig.leftArm.shoulder.rotation.z = 0.14;
-            rig.rightArm.shoulder.rotation.x = -0.58;
-            rig.rightArm.elbow.rotation.x = -0.88;
-            rig.rightArm.shoulder.rotation.z = -0.36;
+            rig.rightArm.shoulder.rotation.x = -0.62;
+            rig.rightArm.elbow.rotation.x = -0.92;
+            rig.rightArm.shoulder.rotation.z = -0.38;
           }
         }
       } else if (e.isDefStance) {

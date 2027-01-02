@@ -1377,11 +1377,11 @@ export class CourtEngine {
       // Pivot Drag / Gather step on a drive
       shooter.vx *= 0.35;
       shooter.vy *= 0.35;
-      shooter.anim = { type: 'pivot_drag', timer: 0.34, duration: 0.34, fromHand: shooter.dribbleHand || 'right', dir: 1 };
+      shooter.anim = { type: 'pivot_drag', timer: 0.38, duration: 0.38, fromHand: shooter.dribbleHand || 'right', dir: 1, startFacing: shooter.facing };
       this.addFloat(shooter.x, shooter.y - 2.2, pickedUpNow ? 'GATHER · DEAD DRIBBLE' : 'PIVOT DRAG!', '#4ea5d9', 0.95);
     } else {
       // Pump Fake / Shot Fake
-      shooter.anim = { type: 'pump_fake', timer: 0.28, duration: 0.28, fromHand: shooter.dribbleHand || 'right', dir: 1 };
+      shooter.anim = { type: 'pump_fake', timer: 0.36, duration: 0.36, fromHand: shooter.dribbleHand || 'right', dir: 1, startFacing: shooter.facing };
       this.addFloat(shooter.x, shooter.y - 2.2, pickedUpNow ? 'SHOT FAKE · PICKUP' : 'SHOT FAKE!', '#e5a343', 0.9);
     }
 
@@ -2049,7 +2049,7 @@ export class CourtEngine {
       if (!e.deadDribbleJabUsed && !e.isPosting) {
         // First flick while dead-dribble performs a legal Pivot Jab fake without bouncing the ball
         e.deadDribbleJabUsed = true;
-        e.anim = { type: 'pivot_drag', timer: 0.28, duration: 0.28, fromHand: e.dribbleHand || 'right', dir: e.pivotFoot === 'left' ? 1 : -1 };
+        e.anim = { type: 'pivot_drag', timer: 0.36, duration: 0.36, fromHand: e.dribbleHand || 'right', dir: e.pivotFoot === 'left' ? 1 : -1, startFacing: e.facing };
         this.addFloat(e.x, e.y - 2.3, 'PIVOT JAB (DEAD DRIBBLE)', '#e5a343', 0.95);
         return;
       }
@@ -2073,9 +2073,8 @@ export class CourtEngine {
         ? moveType
         : postMoves[(e.slot + Math.floor(performance.now() / 220)) % postMoves.length];
       const latDir = e.y > 25 ? -1 : 1;
-      const dur = e.dribbleMoveDur || 0.28;
-      e.anim = { type: pMove === 'post_spin' ? 'spin' : pMove === 'drop_step' ? 'crossover' : 'behind_back', timer: dur, duration: dur, fromHand: e.dribbleHand || 'right', dir: latDir };
-
+      const dur = pMove === 'post_spin' ? 0.44 : 0.38;
+      const prevHand = e.dribbleHand || 'right';
       const footBio = evaluateDriveAndFootwork(e, atkRight ? 1 : -1, latDir, false);
       e.activePushLeg = footBio.pushLeg;
       if (pMove === 'drop_step') {
@@ -2091,6 +2090,15 @@ export class CourtEngine {
       } else {
         this.addFloat(e.x, e.y - 2.2, 'SHIMMY!', '#35c47a', 0.85);
       }
+      e.anim = {
+        type: pMove === 'post_spin' ? 'spin' : pMove === 'drop_step' ? 'crossover' : 'behind_back',
+        timer: dur,
+        duration: dur,
+        fromHand: prevHand,
+        toHand: e.dribbleHand,
+        dir: latDir,
+        startFacing: e.facing,
+      };
 
       const opps = this.getTeamEntities(e.side === 'home' ? 'away' : 'home');
       for (const d of opps) {
@@ -2110,10 +2118,15 @@ export class CourtEngine {
     }
 
     // Select one of the 9 real dribble moves (Flowing vs. Pace-Change/Plant)
-    const fallbackCycle = ['crossover', 'between_legs', 'in_and_out', 'hesitation', 'behind_back', 'stutter_step'];
-    const moveId = (moveType && DRIBBLE_MOVES[moveType])
-      ? moveType
-      : fallbackCycle[(e.slot + Math.floor(performance.now() / 240)) % fallbackCycle.length];
+    const fallbackCycle = ['crossover', 'between_legs', 'behind_back', 'spin', 'in_and_out', 'hesitation', 'snatch_back', 'stutter_step', 'shammgod'];
+    let moveId;
+    if (moveType && DRIBBLE_MOVES[moveType]) {
+      moveId = moveType;
+    } else {
+      const idx = (e._moveCycleIdx || 0) % fallbackCycle.length;
+      e._moveCycleIdx = idx + 1;
+      moveId = fallbackCycle[idx];
+    }
     const moveSpec = DRIBBLE_MOVES[moveId];
 
     if (e.turbo < Math.max(4, moveSpec.turboCost - 3)) return;
@@ -2141,8 +2154,9 @@ export class CourtEngine {
 
     const fromHand = battle.fromHand;
     e.dribbleHand = battle.toHand;
-    const dur = moveSpec.duration * clamp(e.dribbleHeightFactor || 1.0, 0.86, 1.15);
+    const dur = moveSpec.duration * clamp(e.dribbleHeightFactor || 1.0, 0.88, 1.14);
     const latSign = e.dribbleHand === 'left' ? -1 : 1; // relative to player facing
+    const baseFacing = e.facing ?? (atkRight ? 0 : Math.PI);
     e.anim = {
       type: moveId,
       category: moveSpec.category,
@@ -2152,6 +2166,7 @@ export class CourtEngine {
       toHand: e.dribbleHand,
       dir: latSign,
       outcome: battle.outcome,
+      startFacing: baseFacing,
     };
 
     // Apply Flow (keeps moving) vs. Plant (slows / brakes / plants) kinetics!
@@ -3512,12 +3527,19 @@ export class CourtEngine {
       e.x = clamp(e.x + e.vx * dt, minX, maxX);
       e.y = clamp(e.y + e.vy * dt, minY, maxY);
       const spd = Math.hypot(e.vx, e.vy);
+      const lockMoveFacing = Boolean(
+        e.anim && e.anim.timer > 0 && typeof e.anim.startFacing === 'number'
+        && (DRIBBLE_MOVES[e.anim.type] || e.anim.type === 'pump_fake' || e.anim.type === 'pivot_drag')
+      );
       if (e.isPosting) {
         e.facing = this.attackRight(e.side) ? Math.PI : 0;
         e.runPhase = spd > 0.8 ? (e.runPhase || 0) + spd * dt * 0.35 : 0;
       } else if (e.isDefStance) {
         e.facing = Math.atan2(this.ball.y - e.y, this.ball.x - e.x);
         e.runPhase = spd > 0.8 ? (e.runPhase || 0) + spd * dt * 0.48 : 0;
+      } else if (lockMoveFacing) {
+        e.facing = e.anim.startFacing;
+        e.runPhase = spd > 1.2 ? (e.runPhase || 0) + spd * dt * 0.32 : 0;
       } else if (spd > 1.2) {
         e.facing = Math.atan2(e.vy, e.vx);
         e.runPhase = (e.runPhase || 0) + spd * dt * 0.42;
@@ -3768,14 +3790,18 @@ export class CourtEngine {
     }
 
     // Plant / pace-change dribble moves (Hesi, Shammgod, Snatch Back, Stutter) intentionally slow/plant the player!
-    if (e.anim && e.anim.timer > 0 && e.anim.category === 'plant') {
+    const inDribbleMove = Boolean(e.anim && e.anim.timer > 0 && DRIBBLE_MOVES[e.anim.type]);
+    if (inDribbleMove && e.anim.category === 'plant') {
       maxSpd *= 0.25;
     }
 
     const tx = rawLen > 0.05 ? nx * maxSpd : 0;
     const ty = rawLen > 0.05 ? ny * maxSpd : 0;
-    e.vx += (tx - e.vx) * Math.min(1, accel * dt);
-    e.vy += (ty - e.vy) * Math.min(1, accel * dt);
+    const effectiveAccel = inDribbleMove
+      ? (e.anim.type === 'snatch_back' ? 2.4 : e.anim.type === 'spin' ? 3.2 : 4.6)
+      : accel;
+    e.vx += (tx - e.vx) * Math.min(1, effectiveAccel * dt);
+    e.vy += (ty - e.vy) * Math.min(1, effectiveAccel * dt);
 
     // Post-up bully back-down against nearby defender (only legal if dribble is NOT picked up!)
     if (postHeld && len > 0.1 && e.dribbleState !== 'picked_up') {
@@ -4108,13 +4134,17 @@ export class CourtEngine {
 
       if (h.anim && activeMoveId === 'pump_fake') {
         const t = clamp(1 - h.anim.timer / h.anim.duration, 0, 1);
-        b.x = h.x + fx * 0.92;
-        b.y = h.y + fy * 0.92;
-        b.z = 3.1 + Math.sin(t * Math.PI) * 2.2;
+        const bell = Math.sin(t * Math.PI);
+        b.x = h.x + fx * (0.85 + 0.18 * bell);
+        b.y = h.y + fy * (0.85 + 0.18 * bell);
+        b.z = 3.0 + bell * 2.55;
       } else if (h.anim && activeMoveId === 'pivot_drag') {
-        b.x = h.x + fx * 0.65 + rx * handSign * 0.65;
-        b.y = h.y + fy * 0.65 + ry * handSign * 0.65;
-        b.z = 2.7;
+        const t = clamp(1 - h.anim.timer / h.anim.duration, 0, 1);
+        const bell = Math.sin(t * Math.PI);
+        const jabSign = h.pivotFoot === 'right' ? -1 : 1; // world sign: -1 left, +1 right
+        b.x = h.x + fx * (0.72 + 0.56 * bell) + rx * jabSign * (0.42 + 0.52 * bell);
+        b.y = h.y + fy * (0.72 + 0.56 * bell) + ry * jabSign * (0.42 + 0.52 * bell);
+        b.z = 2.65 + 0.35 * bell;
       } else if (isInboundHold) {
         b.x = h.x + fx * 0.95;
         b.y = h.y + fy * 0.95;
@@ -4130,67 +4160,72 @@ export class CourtEngine {
         b.z = isDeadDribble ? 3.25 : 2.85;
       } else if (isDribbleAnim) {
         const t = clamp(1 - h.anim.timer / h.anim.duration, 0, 1);
+        const bell = Math.sin(t * Math.PI);
         const fromSign = h.anim.fromHand === 'left' ? -1 : 1;
-        const toSign = h.anim.toHand === 'left' ? -1 : 1;
+        const toSign = (h.anim.toHand || h.dribbleHand) === 'left' ? -1 : 1;
         const lat = fromSign + (toSign - fromSign) * t;
-        const tightW = sideOffset * 0.96;
+        const tightW = sideOffset * 0.98;
 
         if (activeMoveId === 'behind_back') {
-          // Tight lower-back hip wrap
-          const backArc = Math.sin(t * Math.PI) * (tightW * 0.92);
-          b.x = h.x - fx * backArc + rx * lat * tightW;
-          b.y = h.y - fy * backArc + ry * lat * tightW;
-          b.z = 0.42 + Math.abs(t - 0.5) * 2.9 * dhf;
-          if (t > 0.16 && t < 0.84) b.behindPlayerId = h.id;
+          // Tight lower-back hip wrap synced directly with behind-the-back arm sweep!
+          const backArc = bell * 1.12;
+          b.x = h.x - fx * backArc + rx * lat * (tightW * 1.04);
+          b.y = h.y - fy * backArc + ry * lat * (tightW * 1.04);
+          b.z = 0.40 + Math.abs(t - 0.5) * 3.1 * dhf;
+          if (t > 0.14 && t < 0.86) b.behindPlayerId = h.id;
         } else if (activeMoveId === 'between_legs') {
-          // Ultra-tight protected diagonal bounce right underneath hips/stride!
-          const fwdArc = (0.5 - t) * 0.45;
-          b.x = h.x + fx * fwdArc + rx * lat * (tightW * 0.82);
-          b.y = h.y + fy * fwdArc + ry * lat * (tightW * 0.82);
-          b.z = 0.40 + Math.abs(t - 0.5) * 2.5 * dhf;
+          // Crisp protected diagonal bounce right underneath the front thigh stride!
+          const fwdArc = 0.18 + (0.48 - t) * 0.74;
+          b.x = h.x + fx * fwdArc + rx * lat * (tightW * 0.94);
+          b.y = h.y + fy * fwdArc + ry * lat * (tightW * 0.94);
+          b.z = 0.42 + Math.abs(t - 0.48) * 2.85 * dhf;
         } else if (activeMoveId === 'spin') {
-          // Ball tucked close against spinning hip
-          const spinAng = h.facing + t * Math.PI * 2 * fromSign;
-          b.x = h.x + Math.cos(spinAng) * (tightW * 1.02);
-          b.y = h.y + Math.sin(spinAng) * (tightW * 1.02);
-          b.z = 0.48 + 4 * t * (1 - t) * 1.85 * dhf;
+          // Mathematically synced to CourtRenderer3D's 360° body spin: stays tucked in front of rotating torso!
+          const baseF = typeof h.anim.startFacing === 'number' ? h.anim.startFacing : h.facing;
+          const worldFacingT = baseF + fromSign * t * Math.PI * 2;
+          const pocketAng = worldFacingT + fromSign * 1.12 * (1 - 2 * t);
+          const orbitR = tightW * 1.08;
+          b.x = h.x + Math.cos(pocketAng) * orbitR;
+          b.y = h.y + Math.sin(pocketAng) * orbitR;
+          b.z = 0.46 + 4 * t * (1 - t) * 1.95 * dhf;
         } else if (activeMoveId === 'in_and_out') {
-          // Quick feint toward midline then snap right back to SAME hip!
-          const feintLat = fromSign * (1 - Math.sin(t * Math.PI) * 1.25);
-          b.x = h.x + fx * (0.62 + Math.sin(t * Math.PI) * 0.35) + rx * feintLat * tightW;
-          b.y = h.y + fy * (0.62 + Math.sin(t * Math.PI) * 0.35) + ry * feintLat * tightW;
-          b.z = 0.42 + Math.abs(t - 0.5) * 2.9 * dhf;
+          // Convincing sweep inward across midline on the fake, then snaps right back outside to SAME hand!
+          const feintLat = fromSign * (1 - bell * 1.28);
+          b.x = h.x + fx * (0.64 + bell * 0.42) + rx * feintLat * (tightW * 1.02);
+          b.y = h.y + fy * (0.64 + bell * 0.42) + ry * feintLat * (tightW * 1.02);
+          b.z = 0.40 + Math.abs(t - 0.48) * 3.0 * dhf;
         } else if (activeMoveId === 'shammgod') {
-          // Flashy extended bait push (t < 0.48) then lightning whip across to opposite hand!
-          const reachFwd = t < 0.48 ? (t / 0.48) * 1.45 : (1 - (t - 0.48) / 0.52) * 1.45 + 0.35;
-          const whipLat = t < 0.48 ? fromSign * 1.05 : fromSign + (toSign - fromSign) * ((t - 0.48) / 0.52);
+          // Phase 1 (t < 0.48): extended bait push out in front of stretched arm!
+          // Phase 2 (t >= 0.48): lightning diagonal whip straight across to opposite hand!
+          const reachFwd = t < 0.48 ? 0.52 + (t / 0.48) * 1.32 : 1.84 - ((t - 0.48) / 0.52) * 1.32;
+          const whipLat = t < 0.48 ? fromSign * 1.08 : fromSign * 1.08 + (toSign * 1.04 - fromSign * 1.08) * ((t - 0.48) / 0.52);
           b.x = h.x + fx * reachFwd + rx * whipLat * tightW;
           b.y = h.y + fy * reachFwd + ry * whipLat * tightW;
-          b.z = 0.42 + (t < 0.48 ? (1 - t / 0.48) : ((t - 0.48) / 0.52)) * 1.75 * dhf;
+          b.z = 0.40 + (t < 0.48 ? (1 - t / 0.48) * 1.65 : ((t - 0.48) / 0.52) * 1.85) * dhf;
         } else if (activeMoveId === 'hesitation') {
-          // Hesi hang: rises briefly into shooting-threat palm while braking, then snaps down
-          b.x = h.x + fx * 0.65 + rx * fromSign * tightW;
-          b.y = h.y + fy * 0.65 + ry * fromSign * tightW;
-          b.z = 1.65 + Math.sin(t * Math.PI) * 1.35;
+          // Hesi hang: floats visibly up into shooting-threat chest pocket while braking, then snaps down
+          b.x = h.x + fx * (0.72 + bell * 0.14) + rx * fromSign * (tightW * (1 - 0.25 * bell));
+          b.y = h.y + fy * (0.72 + bell * 0.14) + ry * fromSign * (tightW * (1 - 0.25 * bell));
+          b.z = 1.95 + bell * 1.55;
         } else if (activeMoveId === 'snatch_back') {
-          // Hard low pound dribble pulled right back under hip during hop-back!
-          b.x = h.x + fx * (0.75 - t * 0.45) + rx * fromSign * (tightW * 0.92);
-          b.y = h.y + fy * (0.75 - t * 0.45) + ry * fromSign * (tightW * 0.92);
-          b.z = 0.40 + Math.abs(t - 0.45) * 3.1 * dhf;
+          // Hard low pound out front, then yanked tightly backward under hip during the hop-back!
+          b.x = h.x + fx * (1.05 - t * 1.15) + rx * fromSign * (tightW * 0.96);
+          b.y = h.y + fy * (1.05 - t * 1.15) + ry * fromSign * (tightW * 0.96);
+          b.z = 0.39 + Math.abs(t - 0.44) * 3.25 * dhf;
         } else if (activeMoveId === 'stutter_step') {
-          // Rapid low double-pound right beside hip pocket
+          // Rapid low double-pound right beside hip pocket matching choppy footwork
           const dbl = Math.abs(Math.sin(t * Math.PI * 2));
-          b.x = h.x + fx * 0.58 + rx * fromSign * (tightW * 0.90);
-          b.y = h.y + fy * 0.58 + ry * fromSign * (tightW * 0.90);
-          b.z = 0.40 + dbl * 1.55 * dhf;
+          b.x = h.x + fx * 0.62 + rx * fromSign * (tightW * 0.94);
+          b.y = h.y + fy * 0.62 + ry * fromSign * (tightW * 0.94);
+          b.z = 0.39 + dbl * 1.68 * dhf;
         } else {
           // Crisp, tight low V-crossover bounce right across the knees
-          const fwdArc = 0.42 + Math.sin(t * Math.PI) * 0.55;
-          b.x = h.x + fx * fwdArc + rx * lat * tightW;
-          b.y = h.y + fy * fwdArc + ry * lat * tightW;
-          b.z = 0.39 + Math.abs(t - 0.5) * 3.0 * dhf;
+          const fwdArc = 0.56 + bell * 0.46;
+          b.x = h.x + fx * fwdArc + rx * lat * (tightW * 1.02);
+          b.y = h.y + fy * fwdArc + ry * lat * (tightW * 1.02);
+          b.z = 0.39 + Math.abs(t - 0.48) * 3.15 * dhf;
         }
-        b.spinAngle = (b.spinAngle || 0) + dt * 13;
+        b.spinAngle = (b.spinAngle || 0) + dt * 14;
       } else {
         // Tight, realistic close-to-hip live NBA dribble pocket!
         const fwdPocket = 0.48 + (moveSpd > 8 ? 0.14 : 0);
@@ -5207,30 +5242,81 @@ export class CourtEngine {
     const faceRight = Math.cos(e.facing + this.camRot) >= 0;
     const faceDir = faceRight ? 1 : -1;
 
-    // Spin visual lean/rotation
+    // Dribble / move visual choreography for 2D Classic mode (matches 3D Arena!)
+    const animType = e.anim?.type || null;
+    const animT = e.anim && e.anim.duration > 0 ? clamp(1 - e.anim.timer / e.anim.duration, 0, 1) : 0;
+    const animProg = e.anim ? Math.sin(animT * Math.PI) : 0;
     let spinScaleX = 1;
-    if (e.anim && e.anim.type === 'spin') {
-      const t = clamp(1 - e.anim.timer / e.anim.duration, 0, 1);
-      spinScaleX = Math.cos(t * Math.PI * 2);
+    if (animType === 'spin') {
+      spinScaleX = Math.cos(animT * Math.PI * 2);
     }
-    const isShoulderDrive = e.anim && e.anim.type === 'shoulder_drive';
-    const isShoulderPost = e.anim && e.anim.type === 'shoulder_post';
-    const isBumped = e.anim && e.anim.type === 'bump';
-    const animProg = e.anim ? Math.sin((1 - e.anim.timer / e.anim.duration) * Math.PI) : 0;
+    const isShoulderDrive = animType === 'shoulder_drive';
+    const isShoulderPost = animType === 'shoulder_post';
+    const isBumped = animType === 'bump';
+    const isDribbleMove = Boolean(animType && DRIBBLE_MOVES[animType]);
+    const isPivotJab = animType === 'pivot_drag';
+    const moveDir = (e.anim?.dir || faceDir);
 
-    const leanX = (e.anim && (e.anim.type === 'crossover' || e.anim.type === 'behind_back'))
-      ? animProg * e.anim.dir * (r * 0.25)
-      : isShoulderDrive ? animProg * e.anim.dir * (r * 0.42)
-      : isShoulderPost ? animProg * e.anim.dir * (r * 0.30)
-      : isBumped ? -animProg * e.anim.dir * (r * 0.38)
-      : 0;
-    const tiltAng = isShoulderDrive ? e.anim.dir * animProg * 0.28
-      : isShoulderPost ? e.anim.dir * animProg * 0.18
-      : isBumped ? -e.anim.dir * animProg * 0.24
-      : 0;
+    let leanX = 0;
+    let leanY = 0;
+    let tiltAng = 0;
+    if (animType === 'crossover') {
+      leanX = (animT < 0.36 ? -1 : 1) * animProg * moveDir * (r * 0.36);
+      leanY = animProg * r * 0.22;
+      tiltAng = (animT < 0.36 ? -1 : 1) * animProg * moveDir * 0.20;
+    } else if (animType === 'between_legs') {
+      leanX = animProg * moveDir * (r * 0.22);
+      leanY = animProg * r * 0.30;
+      tiltAng = animProg * moveDir * 0.14;
+    } else if (animType === 'behind_back') {
+      leanX = animProg * moveDir * (r * 0.32);
+      leanY = animProg * r * 0.18;
+      tiltAng = -animProg * moveDir * 0.18;
+    } else if (animType === 'in_and_out') {
+      const fDir = animT < 0.46 ? -1 : 1;
+      leanX = fDir * Math.sin((animT < 0.46 ? animT / 0.46 : (animT - 0.46) / 0.54) * Math.PI) * moveDir * (r * 0.34);
+      tiltAng = fDir * animProg * moveDir * 0.22;
+    } else if (animType === 'hesitation') {
+      leanY = -animProg * r * 0.20; // rises upright!
+    } else if (animType === 'shammgod') {
+      if (animT < 0.48) {
+        const p = animT / 0.48;
+        leanX = faceDir * p * (r * 0.36);
+        leanY = p * r * 0.24;
+        tiltAng = faceDir * p * 0.22;
+      } else {
+        const p = Math.sin(((animT - 0.48) / 0.52) * Math.PI);
+        leanX = moveDir * p * (r * 0.42);
+        leanY = (1 - (animT - 0.48) / 0.52) * r * 0.18;
+        tiltAng = moveDir * p * 0.26;
+      }
+    } else if (animType === 'snatch_back') {
+      leanX = -faceDir * animProg * (r * 0.32);
+      leanY = -Math.sin(Math.min(1, animT / 0.65) * Math.PI) * (r * 0.34); // hop-back arc!
+      tiltAng = -faceDir * animProg * 0.18;
+    } else if (animType === 'stutter_step') {
+      leanX = Math.sin(animT * Math.PI * 4) * animProg * (r * 0.24);
+      leanY = animProg * r * 0.18;
+      tiltAng = Math.sin(animT * Math.PI * 4) * animProg * 0.16;
+    } else if (isPivotJab) {
+      leanX = faceDir * animProg * (r * 0.28);
+      leanY = animProg * r * 0.18;
+      tiltAng = faceDir * animProg * 0.16;
+    } else if (isShoulderDrive) {
+      leanX = animProg * e.anim.dir * (r * 0.42);
+      leanY = animProg * r * 0.16;
+      tiltAng = e.anim.dir * animProg * 0.28;
+    } else if (isShoulderPost) {
+      leanX = animProg * e.anim.dir * (r * 0.30);
+      leanY = animProg * r * 0.16;
+      tiltAng = e.anim.dir * animProg * 0.18;
+    } else if (isBumped) {
+      leanX = -animProg * e.anim.dir * (r * 0.38);
+      tiltAng = -e.anim.dir * animProg * 0.24;
+    }
 
     ctx.save();
-    ctx.translate(leanX, dy + (isShoulderDrive || isShoulderPost ? animProg * r * 0.16 : 0));
+    ctx.translate(leanX, dy + leanY);
     if (tiltAng) ctx.rotate(tiltAng);
 
     // Kinetic shoulder-bump shockwave arc
@@ -5253,8 +5339,18 @@ export class CourtEngine {
     const shoeCol = shoeMap[ap.shoeColor] || '#f3f1ed';
 
     // 1. Animated Legs, Compression Sleeves & Multi-Tone Sneakers
-    const stanceSpread = (e.isDefStance || e.isPosting || isShoulderPost) ? r * 0.20 : 0;
-    const legSwing = stride * r * 0.45;
+    let stanceSpread = (e.isDefStance || e.isPosting || isShoulderPost) ? r * 0.20 : 0;
+    let legSwing = stride * r * 0.45;
+    if (animType === 'between_legs') {
+      stanceSpread = r * 0.44 * animProg; // Deep scissor split!
+    } else if (animType === 'stutter_step') {
+      stanceSpread = r * 0.22 * animProg;
+      legSwing = Math.sin(animT * Math.PI * 6) * r * 0.46 * animProg; // Rapid choppy steps!
+    } else if (animType === 'crossover' || animType === 'shammgod' || animType === 'snatch_back') {
+      stanceSpread = r * 0.30 * animProg;
+    } else if (isPivotJab) {
+      stanceSpread = r * 0.34 * animProg;
+    }
     const lFootX = -r * 0.24 * ws - stanceSpread - legSwing * 0.5;
     const lFootY = r * 0.90 * hs - Math.max(0, -stride) * r * 0.18;
     const rFootX = r * 0.24 * ws + stanceSpread + legSwing * 0.5;
@@ -5345,8 +5441,8 @@ export class CourtEngine {
     const leftSlv = ap.armSleeve === 'left' || ap.armSleeve === 'both';
     const rightSlv = ap.armSleeve === 'right' || ap.armSleeve === 'both';
     const armSwing = stride * r * 0.38;
-    const isStealing = e.anim && e.anim.type === 'steal';
-    const isPumpFake = e.anim && e.anim.type === 'pump_fake';
+    const isStealing = animType === 'steal';
+    const isPumpFake = animType === 'pump_fake';
     const isJumping = e.z > 0.8;
 
     if (isShooting || isJumping || isPumpFake) {
@@ -5363,9 +5459,35 @@ export class CourtEngine {
       drawArm(-r * 0.56 * ws, -r * 0.36 * hs, -r * 1.08 * ws, -r * 0.28 * hs, leftSlv);
       drawArm(r * 0.56 * ws, -r * 0.36 * hs, r * 1.08 * ws, -r * 0.28 * hs, rightSlv);
     } else if (isStealing) {
-      const reach = Math.sin((1 - e.anim.timer / e.anim.duration) * Math.PI) * r * 0.9;
+      const reach = animProg * r * 0.9;
       drawArm(faceDir * r * 0.5 * ws, -r * 0.32 * hs, faceDir * (r * 0.7 + reach), -r * 0.12 * hs, faceDir < 0 ? leftSlv : rightSlv);
       drawArm(-faceDir * r * 0.52 * ws, -r * 0.32 * hs, -faceDir * r * 0.72 * ws, r * 0.1, faceDir < 0 ? rightSlv : leftSlv);
+    } else if (isDribbleMove || isPivotJab) {
+      if (animType === 'hesitation') {
+        // Both hands hover high in shooting threat!
+        drawArm(-r * 0.56 * ws, -r * 0.35 * hs, -r * 0.42 * ws, -r * 0.68 * hs, leftSlv);
+        drawArm(r * 0.56 * ws, -r * 0.35 * hs, r * 0.42 * ws, -r * 0.68 * hs, rightSlv);
+      } else if (animType === 'shammgod') {
+        const reach = animT < 0.48 ? (animT / 0.48) * r * 0.85 : (1 - (animT - 0.48) / 0.52) * r * 0.85;
+        drawArm(faceDir * r * 0.52 * ws, -r * 0.34 * hs, faceDir * (r * 0.55 + reach), r * 0.08, faceDir < 0 ? leftSlv : rightSlv);
+        drawArm(-faceDir * r * 0.52 * ws, -r * 0.34 * hs, (animT >= 0.48 ? faceDir * r * 0.35 : -faceDir * r * 0.78), r * 0.12, faceDir < 0 ? rightSlv : leftSlv);
+      } else if (animType === 'between_legs') {
+        // Reach low between the knees!
+        drawArm(-r * 0.56 * ws, -r * 0.34 * hs, -r * 0.14 * ws, r * 0.42 * hs, leftSlv);
+        drawArm(r * 0.56 * ws, -r * 0.34 * hs, r * 0.14 * ws, r * 0.42 * hs, rightSlv);
+      } else if (animType === 'behind_back') {
+        // Wrap hands behind torso!
+        drawArm(-r * 0.56 * ws, -r * 0.34 * hs, -r * 0.18 * ws, r * 0.24 * hs, leftSlv);
+        drawArm(r * 0.56 * ws, -r * 0.34 * hs, r * 0.18 * ws, r * 0.24 * hs, rightSlv);
+      } else if (isPivotJab) {
+        drawArm(-r * 0.56 * ws, -r * 0.34 * hs, faceDir * r * 0.48 * ws, -r * 0.08 * hs, leftSlv);
+        drawArm(r * 0.56 * ws, -r * 0.34 * hs, faceDir * r * 0.62 * ws, -r * 0.08 * hs, rightSlv);
+      } else {
+        // Crossover, spin, in-and-out, snatch-back, stutter-step dynamic cross-body reach!
+        const sweep = (animT - 0.5) * 2 * moveDir * r * 0.58;
+        drawArm(-r * 0.56 * ws, -r * 0.35 * hs, -r * 0.52 * ws + sweep * 0.5, r * 0.22 - animProg * r * 0.18, leftSlv);
+        drawArm(r * 0.56 * ws, -r * 0.35 * hs, r * 0.52 * ws + sweep * 0.5, r * 0.22 - animProg * r * 0.18, rightSlv);
+      }
     } else {
       const handSign = e.dribbleHand === 'left' ? -1 : 1;
       const uBounce = (this.ball.dribblePhase || 0) - Math.floor(this.ball.dribblePhase || 0);
